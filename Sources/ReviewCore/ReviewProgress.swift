@@ -49,6 +49,17 @@ public struct ReportedFindings: Sendable, Equatable {
     }
 }
 
+/// One finding line of a reviewer's report.
+public struct ReportedFinding: Sendable, Equatable {
+    public var severity: FindingSeverity
+    public var path: String
+    public var line: Int?
+    public var title: String
+    /// "Security 2": the reviewer that wrote it.
+    public var reviewer: String
+    public var area: String
+}
+
 public struct ReviewerRowInfo: Sendable, Equatable {
     public var area: String
     public var chunk: Int
@@ -150,6 +161,8 @@ public struct ReviewProgress: Sendable, Equatable {
     /// The merge gate `gate.json` states, and when the file was written.
     public var gate: MergeGate?
     public var gateAt: Double?
+    /// The findings the reviewers have reported so far, from their report files (not yet checked by the final check).
+    public var reported: [ReportedFinding] = []
 
     public var reviewersDone: Int { reviewers.filter { $0.state == .done }.count }
     public var reviewersTotal: Int { reviewers.count }
@@ -264,6 +277,8 @@ public struct ReviewProgress: Sendable, Equatable {
         var findings = ReportedFindings()
         /// The file each finding sits on, with its severity.
         var found: [(path: String, severity: FindingSeverity)] = []
+        /// Each finding line in full: what the reviewer said and where.
+        var items: [(severity: FindingSeverity, path: String, line: Int?, title: String)] = []
     }
 
     /// A reviewer's report: the paths on its `FILES:` lines and the severity words on its `FINDINGS:` lines.
@@ -290,7 +305,13 @@ public struct ReviewProgress: Sendable, Equatable {
                     let rest = raw[raw.index(after: close)...].trimmingCharacters(in: .whitespaces)
                     let spot = rest.components(separatedBy: " ").first ?? ""
                     let path = spot.range(of: #":\d+.*$"#, options: .regularExpression).map { String(spot[..<$0.lowerBound]) } ?? spot
-                    if !path.isEmpty { report.found.append((path, severity)) }
+                    if !path.isEmpty {
+                        report.found.append((path, severity))
+                        let lineNumber = spot.range(of: #":(\d+)"#, options: .regularExpression).flatMap { Int(spot[$0].dropFirst()) }
+                        var title = rest.dropFirst(spot.count).trimmingCharacters(in: .whitespaces)
+                        for dash in ["— ", "- ", "– "] where title.hasPrefix(dash) { title = String(title.dropFirst(dash.count)); break }
+                        report.items.append((severity, path, lineNumber, title))
+                    }
                 }
             }
         }
@@ -316,6 +337,7 @@ public struct ReviewProgress: Sendable, Equatable {
         var reviewers: [ReviewerRowInfo] = []
         var reported = Set<String>()
         var liveFindings = ReportedFindings()
+        var reportedList: [ReportedFinding] = []
         var cells: [String: ReviewFileCell] = [:]
         if let ledger { for path in ledger.ordered { cells[path] = ReviewFileCell(path: path, chunk: ledger.chunkOf[path] ?? 1) } }
         let names = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
@@ -346,6 +368,7 @@ public struct ReviewProgress: Sendable, Equatable {
                     reported.formUnion(listed)
                     liveFindings = liveFindings + report.findings
                     for p in listed { cells[p]?.reportedBy.append(row.shortTitle) }
+                    for item in report.items { reportedList.append(ReportedFinding(severity: item.severity, path: item.path, line: item.line, title: item.title, reviewer: row.shortTitle, area: row.area)) }
                     for item in report.found where cells[item.path] != nil { cells[item.path]!.severity = max(cells[item.path]!.severity ?? .nit, item.severity) }
                     row.state = .done
                     row.filesReported = report.paths.count
@@ -387,6 +410,7 @@ public struct ReviewProgress: Sendable, Equatable {
                                       liveFindings: liveFindings, checked: names.contains("comments.json"), activity: activity)
         progress.fileMap = (ledger?.ordered ?? []).compactMap { cells[$0] }
         progress.live = live
+        progress.reported = reportedList
         progress.gateWritten = names.contains("gate.json")
         if progress.gateWritten {
             let url = folder.appendingPathComponent("gate.json")

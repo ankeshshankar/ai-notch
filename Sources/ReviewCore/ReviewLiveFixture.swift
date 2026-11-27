@@ -54,7 +54,7 @@ public enum ReviewLiveFixture {
         return Scenario(files: 168, chunks: 6, reviewers: list)
     }
 
-    /// 24 files in 3 chunks and 9 reviewers, four done and three at work: the picture the circuit was drawn from.
+    /// 24 files in 3 chunks and 9 reviewers, four done and three at work: the picture the core is drawn from.
     public static func medium() -> Scenario {
         let rows: [(String, Int, Spec)] = [
             ("correctness", 1, .done(findings: [])), ("security", 1, .done(findings: ["SHOULD-FIX", "NIT"])), ("data", 1, .done(findings: ["BLOCKING"])),

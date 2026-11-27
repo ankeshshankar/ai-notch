@@ -745,7 +745,13 @@ enum PRReviewDev {
                 continue
             }
             ledger.set(record)
-            writeFolder(PRReviewStore.folder(fixture.ref, head: record.head), fixture: fixture.ref.id, record: record, followup: followup, suggestion: suggestion)
+            let folder = PRReviewStore.folder(fixture.ref, head: record.head)
+            writeFolder(folder, fixture: fixture.ref.id, record: record, followup: followup, suggestion: suggestion)
+            // `--finished [scenario]`: the run behind PR 214's finished review (its ledger and every reviewer's report).
+            if args.contains("--finished"), fixture.ref.id == 214 {
+                let name = value("--finished").flatMap { $0.hasPrefix("--") ? nil : $0 } ?? "medium"
+                writeFinishedRun(name, into: folder)
+            }
         }
         if let own = ownFixtures(args) { ledger.set(own) }
         if let mode = value("--queue") { queuePreview(mode: mode, ledger: &ledger, heads: heads, env: env) }
@@ -962,6 +968,34 @@ enum PRReviewDev {
          "messages":[],
          "followUps":[{"id":"f1","fromHead":"9f8e7d6c5b4a","toHead":"\(record.head)","commits":2,"at":2,"verdict":"REQUEST CHANGES","summary":"The owner check is in. The photo is still cleared.","fixed":1,"stillOpen":1,"unclear":0,"newCards":1}]}
         """
+    }
+
+    /// A finished full run's ledger and lens reports in `folder`: every reviewer of the scenario done; the first
+    /// correctness and data reviewers report the findings the fixture's cards are about.
+    static func writeFinishedRun(_ name: String, into folder: URL) {
+        guard var scenario = ReviewLiveFixture.named(name) else { return }
+        for i in scenario.reviewers.indices {
+            if case .done = scenario.reviewers[i].spec { continue }
+            scenario.reviewers[i].spec = .done(findings: [])
+        }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-finished-preview", isDirectory: true)
+        let run = work.appendingPathComponent("run", isDirectory: true)
+        _ = ReviewLiveFixture.write(scenario, folder: run, transcriptDir: work.appendingPathComponent("t", isDirectory: true), now: Date().timeIntervalSince1970)
+        let fm = FileManager.default
+        for file in (try? fm.contentsOfDirectory(atPath: run.path)) ?? [] where file == "ledger.json" || file.hasPrefix("lens-") {
+            try? fm.removeItem(at: folder.appendingPathComponent(file))
+            try? fm.copyItem(at: run.appendingPathComponent(file), to: folder.appendingPathComponent(file))
+        }
+        func lens(_ area: String, _ findings: [String]) {
+            guard let r = scenario.reviewers.first(where: { $0.area == area && $0.chunk == 1 }) else { return }
+            let file = folder.appendingPathComponent(LensReportName(area: area, chunk: 1).file)
+            let text = "AREA: \(area)   CHUNK: 1/\(scenario.chunks)   RANGE: bbbb..aaaa\nFILES:\n- src/profile/photo.service.ts — read — checked: the call sites\n- src/profile/photo.test.ts — nothing found — checked: the names\nFINDINGS:\n" + findings.joined(separator: "\n") + "\nTRACE: none\n"
+            _ = r
+            try? Data(text.utf8).write(to: file)
+        }
+        lens("correctness", ["- R1 [BLOCKING] src/profile/photo.service.ts:42 — Any user can delete another user's file.\n  fix: check the owner", "- R2 [NIT] src/profile/photo.test.ts:12 — the test names repeat the file name.\n  fix: shorten"])
+        lens("data", ["- R1 [SHOULD-FIX] src/profile/photo.service.ts:77 — Clearing the photo breaks two older screens.\n  fix: set the default avatar"])
+        try? fm.removeItem(at: work)
     }
 
     static func writeFolder(_ folder: URL, fixture id: Int, record: ReviewRecord, followup: Bool = false, suggestion: Bool = false) {

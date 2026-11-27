@@ -1,13 +1,12 @@
 import ReviewCore
 import SwiftUI
 
-// The live review view: a pipeline strip, the circuit (a pad per changed file, a chip per reviewer, the final check
-// and the merge gate; see ReviewCircuitView), an activity graph and counters for the findings. Below the circuit's
-// minimum width the circuit gives way to one tile per reviewer and a map of the files. Every moving part follows
-// real work: a ring pulses only while a reviewer's session is open, a pad fills when a session opens that file, a
-// pulse on a trace marks a step or a report that just happened, and the graph is the tool calls of the run. Frozen
-// means nothing happened, and after a minute the view says so in words. Reduce Motion turns the pulses into
-// still marks. Colour is never the only sign: every colour has a mark or a word beside it.
+// The compact live view: a pipeline strip, one tile per reviewer, a map of the files, an activity graph and counters
+// for the findings. It is the form inside the PR header and the fallback of the core page (ReviewCorePage) for a
+// pane too small for the picture. Every moving part follows real work: a ring pulses only while a reviewer's session
+// is open, a square fills when a session opens that file, and the graph is the tool calls of the run. Frozen means
+// nothing happened, and after a minute the view says so in words. Reduce Motion turns the loops into still marks.
+// Colour is never the only sign: every colour has a mark or a word beside it.
 
 enum ReviewTone {
     static func severity(_ s: FindingSeverity) -> Color {
@@ -42,7 +41,10 @@ struct ReviewProgressPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PipelineStrip(steps: progress.steps, stopped: stopped)
-            if !progress.reviewers.isEmpty || !progress.fileMap.isEmpty { ReviewLiveVisuals(progress: progress, stopped: stopped, fixedNow: fixedNow) }
+            if !progress.reviewers.isEmpty, progress.steps.first(where: { $0.id == "reviewers" })?.state != .pending {
+                ReviewerTiles(rows: progress.tiles, stopped: stopped)
+            }
+            if !progress.fileMap.isEmpty { FileMapView(cells: progress.fileMap, reported: progress.filesReported, stopped: stopped) }
             if !stopped { liveBlock }
             else if let step = progress.current {
                 Text("Stopped at: \(step.title)" + (step.id == "reviewers" ? " · \(progress.reviewersDone) of \(progress.reviewersTotal) reviewers done" : ""))
