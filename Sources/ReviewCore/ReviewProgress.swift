@@ -58,6 +58,8 @@ public struct ReportedFinding: Sendable, Equatable {
     /// "Security 2": the reviewer that wrote it.
     public var reviewer: String
     public var area: String
+    /// The line after the finding in the report ("fix: …"), when it has one.
+    public var detail: String = ""
 }
 
 public struct ReviewerRowInfo: Sendable, Equatable {
@@ -278,7 +280,7 @@ public struct ReviewProgress: Sendable, Equatable {
         /// The file each finding sits on, with its severity.
         var found: [(path: String, severity: FindingSeverity)] = []
         /// Each finding line in full: what the reviewer said and where.
-        var items: [(severity: FindingSeverity, path: String, line: Int?, title: String)] = []
+        var items: [(severity: FindingSeverity, path: String, line: Int?, title: String, detail: String)] = []
     }
 
     /// A reviewer's report: the paths on its `FILES:` lines and the severity words on its `FINDINGS:` lines.
@@ -290,6 +292,10 @@ public struct ReviewProgress: Sendable, Equatable {
             if line == "FILES:" { section = "files"; continue }
             if line == "FINDINGS:" { section = "findings"; continue }
             if raw.range(of: #"^[A-Z][A-Z-]+:"#, options: .regularExpression) != nil { section = ""; continue }
+            if section == "findings", raw.hasPrefix(" "), !report.items.isEmpty, report.items[report.items.count - 1].detail.isEmpty, !line.isEmpty {
+                report.items[report.items.count - 1].detail = line
+                continue
+            }
             guard raw.hasPrefix("- ") else { continue }
             if section == "files" {
                 let body = String(raw.dropFirst(2))
@@ -310,7 +316,7 @@ public struct ReviewProgress: Sendable, Equatable {
                         let lineNumber = spot.range(of: #":(\d+)"#, options: .regularExpression).flatMap { Int(spot[$0].dropFirst()) }
                         var title = rest.dropFirst(spot.count).trimmingCharacters(in: .whitespaces)
                         for dash in ["— ", "- ", "– "] where title.hasPrefix(dash) { title = String(title.dropFirst(dash.count)); break }
-                        report.items.append((severity, path, lineNumber, title))
+                        report.items.append((severity, path, lineNumber, title, ""))
                     }
                 }
             }
@@ -368,7 +374,7 @@ public struct ReviewProgress: Sendable, Equatable {
                     reported.formUnion(listed)
                     liveFindings = liveFindings + report.findings
                     for p in listed { cells[p]?.reportedBy.append(row.shortTitle) }
-                    for item in report.items { reportedList.append(ReportedFinding(severity: item.severity, path: item.path, line: item.line, title: item.title, reviewer: row.shortTitle, area: row.area)) }
+                    for item in report.items { reportedList.append(ReportedFinding(severity: item.severity, path: item.path, line: item.line, title: item.title, reviewer: row.shortTitle, area: row.area, detail: item.detail)) }
                     for item in report.found where cells[item.path] != nil { cells[item.path]!.severity = max(cells[item.path]!.severity ?? .nit, item.severity) }
                     row.state = .done
                     row.filesReported = report.paths.count

@@ -310,6 +310,7 @@ final class ReviewCoreDiagramTests: XCTestCase {
         XCTAssertEqual(first?.title, "a finding")
         XCTAssertNotNil(first?.line)
         XCTAssertEqual(first?.reviewer, "Data 1")
+        XCTAssertEqual(first?.detail, "fix: a fix", "the report's indented line under a finding")
         let shown = p.reportedFindings(limit: 1)
         XCTAssertEqual(shown.shown.first?.severity, .blocking, "worst first")
         XCTAssertEqual(shown.more, 1, "nits are not listed; the should-fix is the second")
