@@ -895,20 +895,20 @@ struct PRReviewDetail: View {
                 .padding(.horizontal, 14).padding(.top, 10)
                 .ax(ReviewQueueRules.newCommitLine(newHead: pr.head ?? running.head, restarts: restarts))
                 if let live = progress.progress[pr.ref.key] {
-                    ReviewCorePage(progress: live, since: running.startedAt ?? running.queuedAt)
+                    ReviewPipelinePage(progress: live, since: running.startedAt ?? running.queuedAt, prURL: pr.url)
                 } else {
                     ProgressView().controlSize(.small).padding(14)
                 }
             })
         }
         if record?.phase == .reviewing, let live = progress.progress[pr.ref.key] {
-            return AnyView(ReviewCorePage(progress: live, since: record?.startedAt ?? record?.queuedAt))
+            return AnyView(ReviewPipelinePage(progress: live, since: record?.startedAt ?? record?.queuedAt, prURL: pr.url))
         }
         // A run that ended without a result keeps its picture, with the reason and Re-review, from the top of the pane.
         if let phase = record?.phase, phase == .failed || phase == .cancelled, let reached = progress.progress[pr.ref.key], !reached.reviewers.isEmpty || !reached.fileMap.isEmpty {
-            return AnyView(ReviewCorePage(progress: reached, since: nil, stopped: phase == .failed, cancelled: phase == .cancelled,
-                                          reason: phase == .failed ? (record?.error ?? "It did not finish.") : nil,
-                                          onReReview: { model.reReview(pr) }))
+            return AnyView(ReviewPipelinePage(progress: reached, since: record?.startedAt, stopped: phase == .failed, cancelled: phase == .cancelled,
+                                              reason: phase == .failed ? (record?.error ?? "It did not finish.") : nil, prURL: pr.url,
+                                              onReReview: { model.reReview(pr) }))
         }
         return AnyView(VStack(spacing: 8) {
             Spacer(minLength: 0)

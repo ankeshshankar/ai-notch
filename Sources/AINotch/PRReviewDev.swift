@@ -695,8 +695,11 @@ enum PRReviewDev {
             return r
         }
         let web = { (id: Int) in PullRequestRef(workspace: "acme", repo: "web-app", id: id) }
+        // The pipeline runs (`--progress pipeline…`, `--finished pipeline-…`) are about another sample change.
+        let pipelineName = [value("--progress"), value("--finished")].compactMap { $0 }.first { ReviewPipelineFixture.names.contains($0) }
         let fixtures: [Fixture] = [
-            Fixture(ref: web(214), title: "Let users remove their profile photo", author: "Jane Doe", source: "feature/remove-photo", head: heads[0], build: .succeeded,
+            Fixture(ref: web(214), title: pipelineName != nil ? "Split the payment fixes out of the booking change" : "Let users remove their profile photo", author: "Jane Doe",
+                    source: pipelineName != nil ? "fix/payment-fixes" : "feature/remove-photo", head: heads[0], build: .succeeded,
                     record: record(web(214), head: heads[0], verdict: .requestChanges, findings: ReviewFindings(blocking: 1, shouldFix: 1, nits: 1, preExisting: args.contains("--gates") ? 1 : 0))),
             Fixture(ref: web(207), title: "Fix the off-by-one in the invoice list pagination", author: "John Roe", source: "fix/invoice-pagination", head: heads[1], build: .succeeded,
                     record: record(web(207), head: heads[1], verdict: .approve, findings: ReviewFindings(nits: 1))),
@@ -722,7 +725,14 @@ enum PRReviewDev {
                 record = ReviewRecord(key: record.key, head: record.head, phase: stage == "failed" ? .failed : .reviewing, auto: true, queuedAt: now() - 300)
                 record.startedAt = now() - (stage == "final" ? 1260 : stage == "gather" ? 35 : 252)
                 if stage == "failed" { record.error = "claude stopped (exit 1)" }
-                if stage == "followup" {
+                if let run = ReviewPipelineFixture.run(stage) {
+                    // A realistic run for the pipeline view: timed reads, reports, file times.
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-pipeline-preview", isDirectory: true)
+                    try? FileManager.default.removeItem(at: dir)
+                    record.startedAt = now() - run.elapsed
+                    previewTranscript = ReviewPipelineFixture.write(run, folder: folder, transcriptDir: dir, start: now() - run.elapsed).path
+                    previewQuiet = 3
+                } else if stage == "followup" {
                     record.baseHead = "9f8e7d6c5b4a"
                     ReviewProgressFixture.writeFollowUp(started: true, to: folder)
                 } else if let scenario = ReviewLiveFixture.named(stage) {
@@ -750,7 +760,12 @@ enum PRReviewDev {
             // `--finished [scenario]`: the run behind PR 214's finished review (its ledger and every reviewer's report).
             if args.contains("--finished"), fixture.ref.id == 214 {
                 let name = value("--finished").flatMap { $0.hasPrefix("--") ? nil : $0 } ?? "medium"
-                writeFinishedRun(name, into: folder)
+                if let run = ReviewPipelineFixture.run(name) {
+                    record = writeFinishedPipeline(run, title: fixture.title, record: record, folder: folder, env: env)
+                    ledger.set(record)
+                } else {
+                    writeFinishedRun(name, into: folder)
+                }
             }
         }
         if let own = ownFixtures(args) { ledger.set(own) }
@@ -968,6 +983,30 @@ enum PRReviewDev {
          "messages":[],
          "followUps":[{"id":"f1","fromHead":"9f8e7d6c5b4a","toHead":"\(record.head)","commits":2,"at":2,"verdict":"REQUEST CHANGES","summary":"The owner check is in. The photo is still cleared.","fixed":1,"stillOpen":1,"unclear":0,"newCards":1}]}
         """
+    }
+
+    /// `--finished pipeline-…`: the whole run behind PR 214's finished review, its session files under
+    /// `CLAUDE_NOTCH_PROJECTS` (found by the record's session id, as a real run's are), the report, cards, drops and gate.
+    static func writeFinishedPipeline(_ run: ReviewPipelineFixture.Run, title: String, record: ReviewRecord, folder: URL, env: [String: String]) -> ReviewRecord {
+        var record = record
+        let finished = record.finishedAt ?? now()
+        let start = finished - run.elapsed
+        record.startedAt = start
+        record.queuedAt = start - 20
+        record.verdict = run.gate == "READY" ? .approve : .requestChanges
+        let projects = URL(fileURLWithPath: env["CLAUDE_NOTCH_PROJECTS"] ?? FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-pipeline-projects").path)
+        let sessionID = record.sessionID ?? "preview-pipeline-214"
+        record.sessionID = sessionID
+        let dir = projects.appendingPathComponent("-preview-web-app", isDirectory: true)
+        ReviewPipelineFixture.write(run, folder: folder, transcriptDir: dir, sessionName: sessionID, start: start)
+        func write(_ name: String, _ text: String) { try? Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+        write("report.md", ReviewPipelineFixture.reportText(run, title: "Pull request #214: " + title.prefix(1).lowercased() + title.dropFirst()))
+        write("chat.json", ReviewPipelineFixture.chatJSON(run, sessionID: sessionID))
+        record.mergeGate = (try? Data(contentsOf: folder.appendingPathComponent("gate.json"))).flatMap { GateFile.parse($0) }
+        let kept = run.kept
+        record.findings = ReviewFindings(blocking: kept.filter { $0.severity == "blocking" }.count, shouldFix: kept.filter { $0.severity == "should-fix" }.count,
+                                         nits: kept.filter { $0.severity == "nit" }.count)
+        return record
     }
 
     /// A finished full run's ledger and lens reports in `folder`: every reviewer of the scenario done; the first

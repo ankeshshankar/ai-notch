@@ -60,6 +60,8 @@ public struct ReportedFinding: Sendable, Equatable {
     public var area: String
     /// The line after the finding in the report ("fix: …"), when it has one.
     public var detail: String = ""
+    /// The chunk of the reviewer that wrote it.
+    public var chunk: Int = 1
 }
 
 public struct ReviewerRowInfo: Sendable, Equatable {
@@ -81,6 +83,12 @@ public struct ReviewerRowInfo: Sendable, Equatable {
     public var lastAt: Double = 0
     /// The ledger path of the newest file its session opened; nil when it has opened none (or has no session file).
     public var currentFile: String?
+    /// When its session began (the prompt's time); nil without a session file.
+    public var startedAt: Double?
+    /// When its report was written (the file's time); nil before there is one.
+    public var reportAt: Double?
+    /// The ledger files its session opened, each at the first time, oldest first.
+    public var reads: [LiveRead] = []
 
     public var title: String {
         let name = area.prefix(1).uppercased() + area.dropFirst()
@@ -165,6 +173,16 @@ public struct ReviewProgress: Sendable, Equatable {
     public var gateAt: Double?
     /// The findings the reviewers have reported so far, from their report files (not yet checked by the final check).
     public var reported: [ReportedFinding] = []
+    /// When the ledger was written (the plan); nil before.
+    public var ledgerAt: Double?
+    /// What the final check dropped (`drops.json`), and when it wrote that and `comments.json`.
+    public var drops: [DroppedFinding] = []
+    public var dropsAt: Double?
+    public var commentsAt: Double?
+    /// How many findings the final check kept (`comments.json`); nil before it wrote it.
+    public var keptCount: Int?
+    /// The findings the final check kept, as `comments.json` lists them.
+    public var kept: [KeptFinding] = []
 
     public var reviewersDone: Int { reviewers.filter { $0.state == .done }.count }
     public var reviewersTotal: Int { reviewers.count }
@@ -368,13 +386,16 @@ public struct ReviewProgress: Sendable, Equatable {
                 row.doing = agent?.doing
                 row.lastAt = agent?.lastAt ?? 0
                 row.currentFile = agent?.lastRead.flatMap { ledgerPath($0, in: ledger.paths) }
+                row.startedAt = agent.flatMap { $0.firstAt > 0 ? $0.firstAt : nil }
+                row.reads = (agent?.readLog ?? []).compactMap { read in ledgerPath(read.file, in: ledger.paths).map { LiveRead(at: read.at, file: $0) } }
                 if reportPass == pass, let text = try? String(contentsOf: folder.appendingPathComponent(LensReportName(area: area, chunk: dispatch.chunk, pass: pass).file), encoding: .utf8) {
                     let report = lens(text)
                     let listed = report.paths.filter { ledger.paths.contains($0) }
                     reported.formUnion(listed)
                     liveFindings = liveFindings + report.findings
                     for p in listed { cells[p]?.reportedBy.append(row.shortTitle) }
-                    for item in report.items { reportedList.append(ReportedFinding(severity: item.severity, path: item.path, line: item.line, title: item.title, reviewer: row.shortTitle, area: row.area, detail: item.detail)) }
+                    for item in report.items { reportedList.append(ReportedFinding(severity: item.severity, path: item.path, line: item.line, title: item.title, reviewer: row.shortTitle, area: row.area, detail: item.detail, chunk: row.chunk)) }
+                    row.reportAt = modified(folder.appendingPathComponent(LensReportName(area: area, chunk: dispatch.chunk, pass: pass).file))
                     for item in report.found where cells[item.path] != nil { cells[item.path]!.severity = max(cells[item.path]!.severity ?? .nit, item.severity) }
                     row.state = .done
                     row.filesReported = report.paths.count
@@ -417,6 +438,16 @@ public struct ReviewProgress: Sendable, Equatable {
         progress.fileMap = (ledger?.ordered ?? []).compactMap { cells[$0] }
         progress.live = live
         progress.reported = reportedList
+        progress.ledgerAt = ledger == nil ? nil : modified(folder.appendingPathComponent("ledger.json"))
+        if names.contains("drops.json") {
+            progress.drops = DroppedFinding.parse((try? Data(contentsOf: folder.appendingPathComponent("drops.json"))) ?? Data())
+            progress.dropsAt = modified(folder.appendingPathComponent("drops.json"))
+        }
+        if names.contains("comments.json") {
+            progress.commentsAt = modified(folder.appendingPathComponent("comments.json"))
+            progress.kept = KeptFinding.parse((try? Data(contentsOf: folder.appendingPathComponent("comments.json"))) ?? Data())
+            progress.keptCount = progress.kept.count
+        }
         progress.gateWritten = names.contains("gate.json")
         if progress.gateWritten {
             let url = folder.appendingPathComponent("gate.json")
@@ -424,6 +455,10 @@ public struct ReviewProgress: Sendable, Equatable {
             progress.gateAt = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date)?.timeIntervalSince1970
         }
         return progress
+    }
+
+    static func modified(_ url: URL) -> Double? {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date)?.timeIntervalSince1970
     }
 
     private static func finalFact(_ folder: URL) -> String? {
