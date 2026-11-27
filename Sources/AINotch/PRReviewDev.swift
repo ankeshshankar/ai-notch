@@ -824,7 +824,7 @@ enum PRReviewDev {
         controller.quitsOnClose = true
         controller.show(model: model)
         if let size = value("--size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
-            controller.resize(to: NSSize(width: size[0], height: size[1]))
+            if args.contains("--exact-size") { controller.resizeExact(to: NSSize(width: size[0], height: size[1])) } else { controller.resize(to: NSSize(width: size[0], height: size[1])) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             guard let info = controller.windowInfo else { return }

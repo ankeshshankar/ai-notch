@@ -293,6 +293,13 @@ final class PRReviewWindowController: NSObject, NSWindowDelegate {
         window.setContentSize(size)
     }
 
+    /// Dev: a borderless window of exactly `size`, even larger than the screen (a screenshot of a pane the screen cannot hold).
+    func resizeExact(to size: NSSize) {
+        guard let window else { return }
+        window.styleMask = [.borderless]
+        window.setFrame(NSRect(x: 0, y: 0, width: size.width, height: size.height), display: true)
+    }
+
     func windowWillClose(_ notification: Notification) {
         model?.markCurrentSeen()
         if quitsOnClose { NSApp.terminate(nil) }

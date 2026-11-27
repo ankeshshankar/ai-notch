@@ -46,8 +46,10 @@ final class ReviewCoreDiagramTests: XCTestCase {
 
     func testArcsFillTheCircleAndFollowReviewerCountWithAMinimum() {
         let (d, p) = diagram(ReviewLiveFixture.huge())
-        XCTAssertEqual(d.arcs.map(\.name), ["Correctness", "Security"])
-        XCTAssertEqual(d.arcs.map(\.total), [44, 6])
+        XCTAssertEqual(d.arcs.map(\.name), ["Correctness", "Security", "Data", "Tests", "Compat", "Conventions"], "every kind of the run has its own labelled arc")
+        XCTAssertEqual(d.arcs.map(\.total), [38, 4, 2, 3, 2, 1])
+        for (a, b) in zip(d.arcs, d.arcs.dropFirst()) { XCTAssertEqual(a.end, b.start, accuracy: 0.001, "arcs follow each other, the gap is drawn between them") }
+        for arc in d.arcs { XCTAssertGreaterThanOrEqual(arc.end - arc.start, 20, "\(arc.name) has room for its dot and its label") }
         XCTAssertEqual(d.arcs.reduce(0) { $0 + ($1.end - $1.start) }, 360, accuracy: 0.001)
         XCTAssertGreaterThan(d.arcs[0].end - d.arcs[0].start, d.arcs[1].end - d.arcs[1].start)
         XCTAssertTrue(d.arcs[0].labelInside)
@@ -132,11 +134,41 @@ final class ReviewCoreDiagramTests: XCTestCase {
             let file = p.reviewers[beam.reviewer].currentFile!
             let index = p.fileMap.firstIndex { $0.path == file }!
             let tick = d.ticks.first { $0.files.contains(index) }!
-            XCTAssertEqual(hypot(beam.from.x - tick.inner.x, beam.from.y - tick.inner.y), 2, accuracy: 0.01)
+            // Either it runs to the tick of the file, or it is a radial stub on the dot's own angle: never a long chord.
+            let toTick = hypot(beam.from.x - tick.inner.x, beam.from.y - tick.inner.y) < 3
+            let stub = abs(atan2(beam.from.y, beam.from.x) - atan2(dot.at.y, dot.at.x)) < 0.001
+            XCTAssertTrue(toTick || stub)
+            XCTAssertLessThan(hypot(beam.from.x - beam.to.x, beam.from.y - beam.to.y), 110, "a short line")
         }
         let (stopped, _) = diagram(ReviewLiveFixture.medium(), stopped: true)
         XCTAssertTrue(stopped.beams.isEmpty)
         XCTAssertFalse(stopped.dots.contains { $0.flow == .working })
+    }
+
+    func testNoBeamRunsAcrossTheDiagramOrNearTheCore() {
+        for s in [ReviewLiveFixture.small([.working(reads: 2), .working(reads: 1), .done(findings: []), .waiting, .waiting, .working(reads: 3)]), ReviewLiveFixture.medium(),
+                  ReviewLiveFixture.large(working: 5, done: 6), ReviewLiveFixture.huge()] {
+            let (d, _) = diagram(s)
+            XCTAssertFalse(d.beams.isEmpty)
+            for beam in d.beams {
+                XCTAssertLessThan(hypot(beam.from.x - beam.to.x, beam.from.y - beam.to.y), 110, "a beam is a short line")
+                for i in 0...20 {
+                    let q = beam.from.lerp(beam.to, Double(i) / 20)
+                    XCTAssertGreaterThan(hypot(q.x, q.y), CoreDiagram.dotRadius - 8, "a beam never goes inside the reviewer ring")
+                }
+            }
+        }
+    }
+
+    func testTheFileRingFollowsTheChunkOrder() {
+        let (d, p) = diagram(ReviewLiveFixture.huge())
+        var last = 0
+        for t in d.ticks {
+            let chunk = p.fileMap[t.files[0]].chunk
+            XCTAssertGreaterThanOrEqual(chunk, last)
+            last = chunk
+        }
+        XCTAssertEqual(last, 44)
     }
 
     func testTheStagesFollowTheRun() throws {
@@ -240,7 +272,7 @@ final class ReviewCoreDiagramTests: XCTestCase {
         let a = CoreFit.scale(width: 700, height: .infinity), b = CoreFit.scale(width: 1200, height: .infinity)
         XCTAssertGreaterThan(b, a)
         XCTAssertEqual(CoreFit.scale(width: 9000, height: .infinity), CoreFit.maxScale)
-        XCTAssertEqual(CoreFit.scale(width: 2000, height: 500), (500 - 60) / 692, accuracy: 0.0001, "limited by the height")
+        XCTAssertEqual(CoreFit.scale(width: 2000, height: 500), (500 / 2 - 22) / 346, accuracy: 0.0001, "limited by the height")
     }
 
     // MARK: Cards

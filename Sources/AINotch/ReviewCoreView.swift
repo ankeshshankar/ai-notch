@@ -60,10 +60,12 @@ struct ReviewCoreView: View {
     /// A finished review's badge: no motion, no labels, no hover.
     var badge = false
     @State private var hovered: Hover?
+    @Environment(\.colorScheme) private var scheme
 
     enum Hover: Equatable { case dot(Int), tick(Int) }
 
-    private var size: CGSize { let (w, h) = CoreFit.size(scale: scale); return CGSize(width: w, height: h) }
+    private var size: CGSize { let (w, h) = CoreFit.size(scale: scale, labelY: badge ? 0 : diagram.labelReach); return CGSize(width: w, height: h) }
+    private var light: Bool { scheme == .light }
     private var center: CGPoint { CGPoint(x: size.width / 2, y: size.height / 2) }
     private var live: Bool {
         switch diagram.stage { case .preparing, .reviewing, .checking: return true; default: return false }
@@ -83,6 +85,18 @@ struct ReviewCoreView: View {
         let r = CoreDiagram.coreRadius * scale
         let emphasised: Bool = { if case .checking = diagram.stage { return true }; return false }()
         ZStack {
+            if !badge {
+                // The soft light behind the whole picture, brightest at the core and taking the core's colour.
+                Circle()
+                    .fill(RadialGradient(colors: [core.opacity(light ? 0.14 : 0.24), core.opacity(light ? 0.05 : 0.08), .clear], center: .center, startRadius: r * 0.6, endRadius: 360 * scale))
+                    .frame(width: 720 * scale, height: 720 * scale)
+                    .position(center)
+            }
+            // The glow under the core.
+            Circle()
+                .fill(RadialGradient(colors: [core.opacity(light ? 0.4 : 0.55), core.opacity(0.0)], center: .center, startRadius: r * 0.7, endRadius: r * 2.6))
+                .frame(width: r * 5.2, height: r * 5.2)
+                .position(center)
             if live, !badge {
                 // The core breathing, and a dashed ring turning slowly around it.
                 LoopLayer(kind: .halo, color: NSColor(core).withAlphaComponent(emphasised ? 0.5 : 0.3), animated: !Motion.reduce)
@@ -94,9 +108,10 @@ struct ReviewCoreView: View {
                     .position(center)
             }
             Circle()
-                .fill(RadialGradient(colors: [core.opacity(0.95), core.opacity(0.62)], center: .center, startRadius: 0, endRadius: r))
+                .fill(RadialGradient(colors: [core.opacity(1), core.opacity(0.66)], center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: r * 1.15))
+                .overlay(Circle().fill(RadialGradient(colors: [Color.white.opacity(0.24), .clear], center: UnitPoint(x: 0.38, y: 0.28), startRadius: 0, endRadius: r * 0.9)))
                 .frame(width: r * 2, height: r * 2)
-                .shadow(color: core.opacity(live ? 0.5 : 0.35), radius: r * 0.3)
+                .shadow(color: core.opacity(live ? 0.6 : 0.45), radius: r * 0.35)
                 .position(center)
                 .animation(Motion.easeInOut(0.8), value: diagram.stage)
             if badge { canvas(now: 0) }
@@ -145,7 +160,7 @@ struct ReviewCoreView: View {
         case .tick(let i)?:
             let t = diagram.ticks[i]
             if t.aggregate { return "\(t.files.count) files · \(t.files.filter { progress.fileMap[$0].state == .reported }.count) checked" }
-            return progress.fileMap[t.files.lowerBound].tooltip.replacingOccurrences(of: "\n", with: " · ")
+            return progress.fileMap[t.files[0]].tooltip.replacingOccurrences(of: "\n", with: " · ")
         case nil: return nil
         }
     }
@@ -171,12 +186,48 @@ struct ReviewCoreView: View {
         let s = scale
         let stopped = diagram.stopped
 
-        // The reviewer arcs: one faint stroke per kind, in the state of its reviewers.
+        // Faint guide circles.
+        if !badge {
+            for radius in [118.0, 164.0, 262.0] {
+                gc.stroke(Path(ellipseIn: CGRect(x: center.x - radius * s, y: center.y - radius * s, width: radius * 2 * s, height: radius * 2 * s)),
+                          with: .color(Palette.ink3.opacity(light ? 0.18 : 0.14)), lineWidth: 0.8)
+            }
+        }
+
+        // The reviewer arcs: one faint stroke per kind, in the state of its reviewers, with a mark where one kind ends and the next starts.
         for arc in diagram.arcs {
             var p = Path()
-            p.addArc(center: center, radius: CoreDiagram.arcRadius * s, startAngle: .degrees(arc.start + 2), endAngle: .degrees(arc.end - 2), clockwise: false)
+            p.addArc(center: center, radius: CoreDiagram.arcRadius * s, startAngle: .degrees(arc.start + 3), endAngle: .degrees(arc.end - 3), clockwise: false)
             let tone = CoreTone.arc(arc.state)
-            gc.stroke(p, with: .color(tone.opacity(arc.state == .waiting ? 0.35 : 0.6)), style: StrokeStyle(lineWidth: max(1.2, 1.6 * s), lineCap: .round))
+            gc.stroke(p, with: .color(tone.opacity(arc.state == .waiting ? 0.4 : 0.7)), style: StrokeStyle(lineWidth: max(1.2, 1.6 * s), lineCap: .round))
+            if diagram.arcs.count > 1 {
+                var m = Path()
+                m.move(to: pt(.polar(CoreDiagram.arcRadius - 9, arc.start))); m.addLine(to: pt(.polar(CoreDiagram.arcRadius + 9, arc.start)))
+                gc.stroke(m, with: .color(Palette.ink3.opacity(0.6)), style: StrokeStyle(lineWidth: max(1, 1.2 * s), lineCap: .round))
+            }
+        }
+
+        // Thin spokes from the reviewers that reported into the core.
+        if !badge {
+            for dot in diagram.dots where dot.flow == .done || dot.flow == .warning || dot.flow == .blocking {
+                var p = Path()
+                p.move(to: pt(dot.at)); p.addLine(to: pt(.polar(CoreDiagram.progressRadius + 8, dot.angle)))
+                gc.stroke(p, with: .color(CoreTone.color(dot.flow).opacity(light ? 0.22 : 0.16)), lineWidth: 0.8)
+            }
+        }
+
+        // The glow of what is lit: ticks, reading dots and dots with a finding.
+        gc.drawLayer { layer in
+            layer.addFilter(.blur(radius: max(2, 3.2 * s)))
+            for t in diagram.ticks where t.flow != .waiting {
+                var p = Path()
+                p.move(to: pt(t.inner)); p.addLine(to: pt(t.outer))
+                layer.stroke(p, with: .color(CoreTone.color(t.flow).opacity(light ? 0.3 : 0.55)), style: StrokeStyle(lineWidth: max(3, 5.5 * s), lineCap: .round))
+            }
+            for dot in diagram.dots where dot.flow == .working || dot.flow == .blocking || dot.flow == .warning {
+                let r = max(2.2, dot.radius * s * 1.15) * 1.9, c = pt(dot.at)
+                layer.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)), with: .color(CoreTone.color(dot.flow).opacity(light ? 0.4 : 0.6)))
+            }
         }
 
         // Ticks, one per file (or per group).
@@ -188,17 +239,11 @@ struct ReviewCoreView: View {
             gc.stroke(p, with: .color(tone.opacity(t.flow == .waiting ? 0.42 : t.partial ? 0.6 : 1)), style: StrokeStyle(lineWidth: width, lineCap: .round))
         }
 
-        // Beams: from the file being read to the reviewer reading it.
+        // Beams: short dashed lines from a reviewer dot out to the file it reads (or to the ring when the file is far).
         for b in diagram.beams {
-            // The part of a beam that would cross the core is left out: it would run over the numbers.
             var p = Path()
-            var pen = false
-            for i in 0...48 {
-                let q = b.from.lerp(b.to, Double(i) / 48)
-                if hypot(q.x, q.y) < CoreDiagram.progressRadius + 14 { pen = false; continue }
-                if pen { p.addLine(to: pt(q)) } else { p.move(to: pt(q)); pen = true }
-            }
-            gc.stroke(p, with: .color(Palette.claude.opacity(diagram.beams.count > 8 ? 0.45 : 0.7)), style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [3, 4]))
+            p.move(to: pt(b.from)); p.addLine(to: pt(b.to))
+            gc.stroke(p, with: .color(Palette.claude.opacity(0.8)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round, dash: [3, 3]))
         }
 
         // Dots.
@@ -206,7 +251,6 @@ struct ReviewCoreView: View {
             let tone = CoreTone.color(dot.flow)
             let r = max(2.2, dot.radius * s * 1.15), c = pt(dot.at)
             let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-            if dot.flow == .working { gc.fill(Path(ellipseIn: rect.insetBy(dx: -r * 0.7, dy: -r * 0.7)), with: .color(tone.opacity(0.22))) }
             if dot.flow == .waiting { gc.fill(Path(ellipseIn: rect), with: .color(tone.opacity(0.5))) }
             else { gc.fill(Path(ellipseIn: rect), with: .color(tone)) }
             if dot.flow == .blocking, r >= 3.5 { gc.stroke(Path(ellipseIn: rect.insetBy(dx: -2, dy: -2)), with: .color(tone.opacity(0.6)), lineWidth: 1) }
