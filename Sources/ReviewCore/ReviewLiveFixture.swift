@@ -54,6 +54,33 @@ public enum ReviewLiveFixture {
         return Scenario(files: 168, chunks: 6, reviewers: list)
     }
 
+    /// 24 files in 3 chunks and 9 reviewers, four done and three at work: the picture the circuit was drawn from.
+    public static func medium() -> Scenario {
+        let rows: [(String, Int, Spec)] = [
+            ("correctness", 1, .done(findings: [])), ("security", 1, .done(findings: ["SHOULD-FIX", "NIT"])), ("data", 1, .done(findings: ["BLOCKING"])),
+            ("correctness", 2, .working(reads: 3)), ("security", 2, .done(findings: [])), ("compat", 2, .working(reads: 5)),
+            ("correctness", 3, .waiting), ("security", 3, .working(reads: 2)), ("tests", 3, .waiting),
+        ]
+        return Scenario(files: 24, chunks: 3, reviewers: rows.map { Reviewer(area: $0.0, chunk: $0.1, spec: $0.2) })
+    }
+
+    /// 176 files in 44 chunks and 50 reviewers (a correctness reviewer on every chunk, security on six).
+    public static func huge() -> Scenario {
+        var list = (1...44).map { Reviewer(area: "correctness", chunk: $0, spec: .waiting) }
+        list += [3, 9, 15, 22, 30, 41].map { Reviewer(area: "security", chunk: $0, spec: .waiting) }
+        for i in 0..<18 { list[i].spec = .done(findings: i == 2 ? ["BLOCKING"] : i == 5 ? ["SHOULD-FIX"] : i == 8 ? ["NIT", "NIT"] : []) }
+        for (n, i) in [18, 19, 20, 21, 46, 47].enumerated() { list[i].spec = .working(reads: 1 + n % 3) }
+        return Scenario(files: 176, chunks: 44, reviewers: list)
+    }
+
+    /// The same medium run with every reviewer done: the final check is under way.
+    public static func finalCheck() -> Scenario {
+        var s = medium()
+        for i in s.reviewers.indices { s.reviewers[i].spec = .done(findings: i == 1 ? ["SHOULD-FIX"] : []) }
+        s.stage = .finalCheck
+        return s
+    }
+
     public static func paths(_ count: Int, chunks: Int) -> [String] {
         let per = max(1, (count + chunks - 1) / chunks)
         return (0..<count).map { "src/module-\($0 / per + 1)/unit-\($0 + 1).ts" }
@@ -120,7 +147,8 @@ public enum ReviewLiveFixture {
                 switch spec { case .waiting: return; case .working(let r): reads = min(r, mine.count); case .done, .failed: reads = mine.count }
                 for i in 0..<reads {
                     // Spread over the pass, so the activity graph has a steady beat up to the newest step.
-                    let t = start + (end - 1 - start) * Double(i + 1) / Double(reads + 1)
+                    // The newest step of a session lands at the end of its window.
+                    let t = i == reads - 1 ? end - 1 : start + (end - 1 - start) * Double(i + 1) / Double(reads + 1)
                     out.append(tool(i % 4 == 3 ? "Grep" : "Read", ["file_path": "\(folder.path)/wt/\(mine[i])", "pattern": "x"], at: t))
                 }
                 switch spec {
@@ -154,7 +182,7 @@ public enum ReviewLiveFixture {
             main.append(tool("Write", ["file_path": "\(folder.path)/gate.json"], at: end - 2))
             main.append(line("assistant", at: end - 1, content: [["type": "text", "text": "done"]], stop: "end_turn"))
         } else {
-            main.append(tool("Bash", ["command": "git -C x log"], at: end - 4))
+            main.append(tool("Bash", ["command": "git -C x log"], at: end - 0.2))
         }
         let transcript = transcriptDir.appendingPathComponent("session.jsonl")
         try? (main.joined(separator: "\n") + "\n").write(to: transcript, atomically: true, encoding: .utf8)
@@ -180,6 +208,11 @@ public enum ReviewLiveFixture {
             var s = small([.done(findings: (["SHOULD-FIX"])), .working(reads: 3), .done(findings: ([])), .working(reads: 5), .done(findings: (["NIT"])), .done(findings: ([]))])
             for i in s.reviewers.indices { s.reviewers[i].secondPass = true }
             return s
+        case "medium": return medium()
+        case "huge": return huge()
+        case "finalcheck": return finalCheck()
+        case "listing": return Scenario(files: 24, chunks: 3, reviewers: [])
+        case "few": return Scenario(files: 2, chunks: 1, reviewers: [Reviewer(area: "correctness", chunk: 1, spec: .working(reads: 1)), Reviewer(area: "security", chunk: 1, spec: .waiting), Reviewer(area: "tests", chunk: 1, spec: .waiting)])
         case "tilefail": return small([.done(findings: ([])), .failed, .working(reads: 2), .done(findings: (["NIT"])), .waiting, .waiting])
         default: return nil
         }

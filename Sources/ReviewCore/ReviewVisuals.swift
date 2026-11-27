@@ -47,6 +47,10 @@ public struct ReviewFileCell: Sendable, Equatable {
     /// Reviewer names that opened it, and that listed it in their report.
     public var readers: [String] = []
     public var reportedBy: [String] = []
+    /// The ledger's chunk of the file (1 when the ledger has none).
+    public var chunk = 1
+
+    public init(path: String, chunk: Int = 1) { self.path = path; self.chunk = chunk }
 
     /// The tooltip: the path and who has been through it.
     public var tooltip: String {
