@@ -13,9 +13,10 @@ struct PRReviewChip: View {
 
     var body: some View {
         if let found = store.record(for: pr) {
-            let (text, color, help) = Self.describe(found.record, outdated: found.outdated, progress: found.record.phase == .reviewing ? progress.progress[found.record.key] : nil)
+            let queue = store.queueView(for: pr)
+            let (text, color, help) = Self.describe(found.record, outdated: found.outdated, progress: found.record.phase == .reviewing ? progress.progress[found.record.key] : nil, queue: queue)
             HStack(spacing: 3) {
-                Image(systemName: Self.symbol(found.record)).font(Typo.micro(.bold)).decorative()
+                Image(systemName: queue.previousCommitText != nil ? "ellipsis" : Self.symbol(found.record)).font(Typo.micro(.bold)).decorative()
                 Text(text).font(Typo.label(.medium)).lineLimit(1).truncationMode(.tail)
             }
             .foregroundStyle(color)
@@ -35,10 +36,15 @@ struct PRReviewChip: View {
         }
     }
 
-    static func describe(_ record: ReviewRecord, outdated: Bool, progress: ReviewProgress? = nil) -> (String, Color, String) {
+    static func describe(_ record: ReviewRecord, outdated: Bool, progress: ReviewProgress? = nil, queue: PRQueueView = .plain) -> (String, Color, String) {
         let older = outdated ? " · older commit" : ""
         switch record.phase {
-        case .queued: return ("Review queued", Palette.ink3, "Waits for the review in progress; one runs at a time.")
+        case .queued:
+            if case .previousRunning(let running, let restarts) = queue, let text = queue.previousCommitText {
+                return (text, Palette.claude, ReviewQueueRules.newCommitLine(newHead: record.head, restarts: restarts)
+                        + " The review of \(running.head.prefix(7)) is still shown.")
+            }
+            return ("Review queued", Palette.ink3, queue.behindText ?? "Waits for the review in progress; one runs at a time.")
         case .reviewing:
             let now = Date().timeIntervalSince1970
             let suffix = progress.map { $0.suffix(elapsed: max(0, now - (record.startedAt ?? record.queuedAt))) } ?? ""

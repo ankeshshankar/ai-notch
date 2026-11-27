@@ -210,6 +210,9 @@ public struct ReviewRecord: Codable, Sendable, Equatable {
     public var commentsPosted: Int?
     /// The "review finished" notification was sent.
     public var notified: Bool?
+    /// A newer commit of the pull request replaced this run while it was still early: it was stopped for that, not failed
+    /// (the commit that replaced it). Never an interruption, never an alert.
+    public var supersededBy: String?
     /// The merge gate the run wrote (`gate.json`, or a follow-up's `gate` and `reasons`); nil = none, so today's rules apply.
     public var mergeGate: GateFile?
 
@@ -287,14 +290,21 @@ public enum ReviewPlan: Equatable, Sendable {
 }
 
 public enum ReviewPolicy {
+    /// The finished reviews of another commit that a follow-up on `head` could build on, newest first.
+    public static func baseCandidates(key: String, head: String, ledger: ReviewLedger) -> [ReviewRecord] {
+        ledger.records.values.filter {
+            $0.key == key && $0.phase == .done && $0.verdict != nil && !ReviewGate.sameCommit($0.head, head)
+        }.sorted { ($0.finishedAt ?? $0.queuedAt) > ($1.finishedAt ?? $1.queuedAt) }
+    }
+
     /// A pull request with a finished review of another commit gets a follow-up (its diff, its
     /// findings and comments); `full` forces a whole review. A branch review follows up on its own branch only.
-    public static func plan(key: String, head: String, ledger: ReviewLedger, full: Bool = false) -> ReviewPlan {
+    /// `ancestry` says, by the base's commit as the ledger holds it, whether that commit is an ancestor of `head`:
+    /// a base that is not (the branch was rebased or force-pushed) cannot be followed up, so the next finished review that
+    /// is one is used, else a full review. A base missing from `ancestry` (not known) is used, as before.
+    public static func plan(key: String, head: String, ledger: ReviewLedger, full: Bool = false, ancestry: [String: Bool] = [:]) -> ReviewPlan {
         if full { return .full }
-        let bases = ledger.records.values.filter {
-            $0.key == key && $0.phase == .done && $0.verdict != nil && !ReviewGate.sameCommit($0.head, head)
-        }
-        guard let base = bases.max(by: { ($0.finishedAt ?? $0.queuedAt) < ($1.finishedAt ?? $1.queuedAt) }) else { return .full }
+        guard let base = baseCandidates(key: key, head: head, ledger: ledger).first(where: { ancestry[$0.head] != false }) else { return .full }
         return .followUp(base: base)
     }
 

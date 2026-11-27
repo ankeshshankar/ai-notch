@@ -152,6 +152,7 @@ enum PRReviewDev {
             await selfCheckFollowGate(scratch: scratch, expect: expect)
             await selfCheckLessons(scratch: scratch, expect: expect)
             await selfCheckHandoff(scratch: scratch, expect: expect)
+            await selfCheckQueue(expect: expect)
             done = true
         }
         let limit = Date().addingTimeInterval(20)
@@ -747,6 +748,7 @@ enum PRReviewDev {
             writeFolder(PRReviewStore.folder(fixture.ref, head: record.head), fixture: fixture.ref.id, record: record, followup: followup, suggestion: suggestion)
         }
         if let own = ownFixtures(args) { ledger.set(own) }
+        if let mode = value("--queue") { queuePreview(mode: mode, ledger: &ledger, heads: heads, env: env) }
         let ledgerData = (try? JSONEncoder().encode(ledger)) ?? Data()
         try? ledgerData.write(to: PRReviewStore.ledgerURL)
         PRReviewAPI.fixtureBehind = 3
@@ -760,6 +762,7 @@ enum PRReviewDev {
         if args.contains("--own") || args.contains("--own-moved") || args.contains("--own-comments") { store.meUUID = { "u-me" } }
         // A run under way is not "interrupted" at launch: put it in the store as it stands.
         if let stage = value("--progress"), stage != "failed" { store.injectLedgerForCheck(ledger) }
+        if value("--queue") != nil { store.injectLedgerForCheck(ledger) }
         if args.contains("--replies") { replyFixtures(store: store, ref: web(214), head: heads[0]) }
         if args.contains("--resolve-all") { resolveAllFixtures(store: store, ref: web(214), head: heads[0]) }
         if args.contains("--override") { overrideFixtures(store: store, ref: web(214), head: heads[0], resolved: !args.contains("--unresolved")) }

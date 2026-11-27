@@ -618,11 +618,13 @@ struct PRReviewReviewerChip: View {
 
 /// The review's state in a few words, for the sidebar.
 enum PRReviewBadge {
-    static func short(_ record: ReviewRecord?, outdated: Bool, progress: ReviewProgress? = nil) -> (text: String, color: Color, symbol: String) {
+    static func short(_ record: ReviewRecord?, outdated: Bool, progress: ReviewProgress? = nil, queue: PRQueueView = .plain) -> (text: String, color: Color, symbol: String) {
         guard let record else { return ("Not reviewed", Palette.ink3, "circle.dashed") }
         let older = outdated ? " · older" : ""
         switch record.phase {
-        case .queued: return ("Queued", Palette.ink3, "clock")
+        case .queued:
+            if let text = queue.previousCommitText { return (text, Palette.claude, "ellipsis") }
+            return ("Queued", Palette.ink3, "clock")
         case .reviewing:
             let suffix = progress.map { $0.suffix(elapsed: max(0, Date().timeIntervalSince1970 - (record.startedAt ?? record.queuedAt))) } ?? ""
             return ("Reviewing" + (suffix.isEmpty ? "" : " · " + suffix), Palette.claude, "ellipsis")
@@ -724,8 +726,9 @@ private struct PRReviewSidebarRow: View {
 
     var body: some View {
         let found = store.record(for: pr)
-        let live = found?.record.phase == .reviewing ? progress.progress[pr.ref.key] : nil
-        let badge = PRReviewBadge.short(found?.record, outdated: found?.outdated ?? false, progress: live)
+        let queue = found?.record.phase == .queued ? store.queueView(for: pr) : .plain
+        let live = found?.record.phase == .reviewing || queue.previousCommitText != nil ? progress.progress[pr.ref.key] : nil
+        let badge = PRReviewBadge.short(found?.record, outdated: found?.outdated ?? false, progress: live, queue: queue)
         let pipeline = PRReviewBadge.pipeline(pr)
         let reviewers = ReviewerSummary(pr.reviewerRows)
         VStack(alignment: .leading, spacing: 3) {
@@ -798,8 +801,13 @@ struct PRReviewDetail: View {
     var session: PRChatSession?
     @ObservedObject private var progress = ReviewProgressCenter.shared
 
+    /// The run whose live view the page shows: the newest commit's, or, while it waits, the older commit's that is running.
+    private var watched: ReviewRecord? {
+        if case .previousRunning(let running, _) = store.queueView(for: pr) { return running }
+        return store.record(for: pr)?.record
+    }
+
     var body: some View {
-        let found = store.record(for: pr)
         VStack(spacing: 0) {
             header
             Divider()
@@ -809,7 +817,7 @@ struct PRReviewDetail: View {
                 status
             }
         }
-        .reviewProgress(record: found?.record, folder: found.flatMap { store.folder(for: $0.record) }, replies: store.autoReading[pr.ref.key])
+        .reviewProgress(record: watched, folder: watched.flatMap { store.folder(for: $0) }, replies: store.autoReading[pr.ref.key])
         .onAppear {
             store.refreshWriteToken()
             model.loadBehind(pr)
@@ -821,6 +829,25 @@ struct PRReviewDetail: View {
     private var status: some View {
         let found = store.record(for: pr)
         let record = found?.record
+        if case .previousRunning(let running, let restarts) = store.queueView(for: pr) {
+            // The newest commit waits: the run that is going on stays on screen, with one line about the new commit.
+            return AnyView(ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: restarts ? "arrow.counterclockwise" : "arrow.turn.down.right").font(Typo.micro(.bold)).decorative()
+                        Text(ReviewQueueRules.newCommitLine(newHead: pr.head ?? running.head, restarts: restarts)).font(Typo.label(.medium)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(Palette.waiting)
+                    .ax(ReviewQueueRules.newCommitLine(newHead: pr.head ?? running.head, restarts: restarts))
+                    if let live = progress.progress[pr.ref.key] {
+                        ReviewProgressPanel(progress: live, since: running.startedAt ?? running.queuedAt)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .padding(14)
+            })
+        }
         if record?.phase == .reviewing, let live = progress.progress[pr.ref.key] {
             return AnyView(ScrollView {
                 ReviewProgressPanel(progress: live, since: record?.startedAt ?? record?.queuedAt)
@@ -838,7 +865,9 @@ struct PRReviewDetail: View {
             case .queued?, .reviewing?:
                 ProgressView().controlSize(.small)
                 Text(record?.phase == .queued ? "Review queued" : "Reviewing…").font(Typo.title(.medium)).foregroundStyle(Palette.ink2)
-                Text("It runs on its own and can take several minutes.").font(Typo.label()).foregroundStyle(Palette.ink3)
+                Text(record?.phase == .queued ? (store.queueView(for: pr).behindText ?? "It runs on its own and can take several minutes.")
+                                              : "It runs on its own and can take several minutes.").font(Typo.label()).foregroundStyle(Palette.ink3)
+                    .multilineTextAlignment(.center)
             case .failed?:
                 Text("The review failed").font(Typo.title(.medium)).foregroundStyle(Palette.failed)
                 Text(record?.error ?? "It did not finish.").font(Typo.label()).foregroundStyle(Palette.ink3).multilineTextAlignment(.center)
@@ -920,7 +949,13 @@ struct PRReviewDetail: View {
         let followUp = found?.outdated == true && found?.record.verdict != nil
         let reviewTitle = found == nil ? (own ? "Review my PR" : "Review now") : followUp ? "Follow-up review" : "Re-review"
         return PRReviewFlow(spacing: 6, rowSpacing: 6) {
-            if active {
+            if case .previousRunning(let running, _) = store.queueView(for: pr) {
+                // Two things are going on, so two buttons that say which: the run on screen, and the commit that waits.
+                PRReviewPill(title: "Stop review of \(running.head.prefix(7))", symbol: "xmark") { store.stopRunning(pr) }
+                    .help("Stops the review that is running now. The newest commit is then reviewed in full.")
+                PRReviewPill(title: "Skip \(pr.head.map { String($0.prefix(7)) } ?? "new commit")", symbol: "forward.end") { store.cancel(pr) }
+                    .help("The running review goes on; the newest commit is not reviewed.")
+            } else if active {
                 PRReviewPill(title: "Cancel review", symbol: "xmark") { store.cancel(pr) }
             } else {
                 PRReviewPill(title: reviewTitle, symbol: "arrow.clockwise") { model.reReview(pr) }

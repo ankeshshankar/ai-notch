@@ -482,7 +482,8 @@ struct PRPanelRowView: View {
 
     var body: some View {
         let record = review?.record(for: pr)?.record
-        let badge = PRBadge.make(pr: pr, stage: stage, record: record, now: now, progress: record?.phase == .reviewing ? progress.progress[pr.ref.key] : nil)
+        let queue = record?.phase == .queued ? (review?.queueView(for: pr) ?? .plain) : .plain
+        let badge = PRBadge.make(pr: pr, stage: stage, record: record, now: now, progress: record?.phase == .reviewing ? progress.progress[pr.ref.key] : nil, queue: queue)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(verbatim: pr.ref.label).font(Typo.label(.semibold)).foregroundStyle(Palette.ink2)
@@ -646,7 +647,7 @@ struct PRBadge: Equatable {
     }
 
     /// Nil for one of mine (its glyphs say it) and for one with nothing to say.
-    static func make(pr: PullRequest, stage: PRStage?, record: ReviewRecord?, now: Double, progress: ReviewProgress? = nil) -> PRBadge? {
+    static func make(pr: PullRequest, stage: PRStage?, record: ReviewRecord?, now: Double, progress: ReviewProgress? = nil, queue: PRQueueView = .plain) -> PRBadge? {
         guard let stage else { return nil }
         switch stage {
         case .ready(let verdict, let findings, let followUp, let commits):
@@ -664,7 +665,12 @@ struct PRBadge: Equatable {
             return PRBadge(text: text, symbol: verdict == .approve ? "checkmark.seal" : "xmark.seal", color: followUp ? Palette.bitbucket : tone,
                            help: "\(followUp ? "The follow-up review is done" : "The review is done"): \(what)" + (comments > 0 ? ", \(findings.text)" : "") + ". Nothing is posted until you decide.")
         case .reviewing(let followUp, let since):
-            if record?.phase == .queued { return PRBadge(text: "Queued", symbol: "clock", color: Palette.ink3, help: "Waits for the review in progress; one runs at a time.") }
+            if record?.phase == .queued {
+                if case .previousRunning(_, let restarts) = queue, let text = queue.previousCommitText {
+                    return PRBadge(text: text, symbol: "ellipsis", color: Palette.claude, help: ReviewQueueRules.newCommitLine(newHead: record?.head ?? "", restarts: restarts))
+                }
+                return PRBadge(text: "Queued", symbol: "clock", color: Palette.ink3, help: queue.behindText ?? "Waits for the review in progress; one runs at a time.")
+            }
             var age = since.map { " · " + short(max(0, now - $0)) } ?? ""
             // "Reviewing · 4m · 3/9": the run's own steps, once the folder says anything.
             if let progress, progress.current?.id != "reading" || progress.shortCount != nil {

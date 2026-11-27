@@ -30,9 +30,13 @@ final class PRReviewStore: ObservableObject {
     /// A review (or follow-up) reached a verdict: the notch's notification and the waiting count hang off this.
     var onFinished: (PullRequestRef, ReviewRecord) -> Void = { _, _ in }
 
-    private struct Queued { var ref: PullRequestRef; var head: String; var auto: Bool; var base: ReviewRecord? = nil; var branch: BranchTarget? = nil }
+    /// A review that waits its turn. Whether it is full or a follow-up is decided when its turn comes (`pump`); `full` and
+    /// `own` are what was asked for.
+    private struct Queued { var ref: PullRequestRef; var head: String; var auto: Bool; var full = false; var own = false; var branch: BranchTarget? = nil }
     private var queue: [Queued] = []
     private var running: (ref: PullRequestRef, head: String)?
+    /// Dev self-check only: nothing starts from the queue.
+    private var pumpHeld = false
     private var runner: PRReviewRunner?
     private var tokenCheckedAt: Double = 0
 
@@ -45,6 +49,12 @@ final class PRReviewStore: ObservableObject {
 
     /// Dev self-check only.
     func injectLedgerForCheck(_ value: ReviewLedger) { ledger = value }
+    func holdQueueForCheck(running now: (ref: PullRequestRef, head: String)? = nil) { pumpHeld = true; running = now }
+    var queuedForCheck: [(key: String, head: String, auto: Bool, full: Bool, own: Bool)] { queue.map { ($0.ref.key, $0.head, $0.auto, $0.full, $0.own) } }
+    func enqueueForCheck(_ ref: PullRequestRef, head: String, auto: Bool, full: Bool = false, own: Bool = false, isDraft: Bool = false) {
+        enqueue(ref, head: head, auto: auto, full: full, own: own, isDraft: isDraft)
+    }
+    func finishForCheck(_ ref: PullRequestRef, head: String, outcome: PRReviewRunner.Outcome) { finish(ref, head: head, outcome: outcome) }
 
     // MARK: Paths
 
@@ -223,11 +233,11 @@ final class PRReviewStore: ObservableObject {
             guard let head = pr.head else { continue }
             if ReviewPolicy.shouldAutoQueue(key: pr.ref.key, head: head, isDraft: pr.isDraft, iReview: true, myReviewDone: pr.myReview != .none,
                                             updatedAt: pr.updatedAt, now: now, ledger: ledger, autoOn: autoOn, repos: ReviewRepos.load()) {
-                enqueue(pr.ref, head: head, auto: true)
+                enqueue(pr.ref, head: head, auto: true, isDraft: pr.isDraft)
             } else if ReviewLedger.shouldResume(ledger.record(pr.ref.key, head: head), head: head, isDraft: pr.isDraft, iReview: true,
                                                 myReviewDone: pr.myReview != .none, autoOn: autoOn, repos: ReviewRepos.load()) {
                 // The notch quit mid-review: once more, quietly (a second interruption stays failed).
-                enqueue(pr.ref, head: head, auto: true, resumed: true)
+                enqueue(pr.ref, head: head, auto: true, resumed: true, isDraft: pr.isDraft)
             }
         }
         var next = ledger
@@ -239,7 +249,7 @@ final class PRReviewStore: ObservableObject {
     /// older commit has a finished review, unless `full`. My own pull request is reviewed here too (for me only).
     func reviewNow(_ pr: PullRequest, full: Bool = false) {
         guard Self.supports(pr) || Self.supportsOwn(pr), let head = pr.head else { return }
-        enqueue(pr.ref, head: head, auto: false, full: full, own: pr.role == .mine)
+        enqueue(pr.ref, head: head, auto: false, full: full, own: pr.role == .mine, isDraft: pr.isDraft)
     }
 
     /// "Review a branch…": a branch of a known repository against its target, for me only.
@@ -263,6 +273,7 @@ final class PRReviewStore: ObservableObject {
         UserDefaults.standard.set(on, forKey: Self.autoKey)
     }
 
+    /// Cancels the review of this commit: the waiting one is dropped, the running one is stopped.
     func cancel(_ pr: PullRequest) {
         guard let head = pr.head else { return }
         if running?.ref == pr.ref, running?.head == head {
@@ -278,17 +289,45 @@ final class PRReviewStore: ObservableObject {
         }
     }
 
-    private func enqueue(_ ref: PullRequestRef, head: String, auto: Bool, resumed: Bool = false, full: Bool = false, own: Bool = false, branch: BranchTarget? = nil) {
+    /// "Stop review of the previous commit": stops the running review of this pull request, whatever commit it is on; the
+    /// waiting newest commit then runs (a full review, as nothing finished).
+    func stopRunning(_ pr: PullRequest) {
+        guard running?.ref == pr.ref else { return }
+        runner?.cancel()
+    }
+
+    /// What the window shows for this pull request's newest commit when its review waits (rule 4).
+    func queueView(for pr: PullRequest) -> PRQueueView { PRQueueView.of(key: pr.ref.key, head: pr.head, ledger: ledger) }
+
+    /// How far the running review of this run is, from its folder (the 2-second poller only runs while a view watches it).
+    private func runningStage(_ record: ReviewRecord) -> RunStage {
+        guard let ref = PullRequestRef(key: record.key) else { return .unknown }
+        let folder = Self.folder(ref, head: record.head)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return .unknown }
+        return ReviewQueueRules.stage(of: ReviewProgress.read(folder: folder, kind: ReviewProgressCenter.kind(record)))
+    }
+
+    private func enqueue(_ ref: PullRequestRef, head: String, auto: Bool, resumed: Bool = false, full: Bool = false, own: Bool = false,
+                         branch: BranchTarget? = nil, isDraft: Bool = false) {
         if let existing = ledger.record(ref.key, head: head), existing.isActive { return }
         // One pass per head: never a second while one of its own is queued or running.
         if queue.contains(where: { $0.ref == ref && $0.head == head }) || (running?.ref == ref && running?.head == head) { return }
+        var auto = auto, full = full, own = own
+        var place: Int?
+        if branch == nil, let at = queue.firstIndex(where: { $0.ref == ref && $0.branch == nil }) {
+            // One waiting review per pull request: the newer head takes the older one's place and keeps what was asked for.
+            let old = queue.remove(at: at)
+            let merged = ReviewQueueRules.merged(old: .init(key: ref.key, head: old.head, auto: old.auto, full: old.full, own: old.own),
+                                                 new: .init(key: ref.key, head: head, auto: auto, full: full, own: own))
+            auto = merged.auto; full = merged.full; own = merged.own
+            if let waiting = ledger.record(ref.key, head: old.head), waiting.phase == .queued { ledger.records[ReviewLedger.recordKey(ref.key, head: old.head)] = nil }
+            place = at
+        }
         var record = ReviewRecord(key: ref.key, head: head, phase: .queued, auto: auto, queuedAt: Date().timeIntervalSince1970)
         record.posted = nil
         if resumed { record.resumed = true }
-        var base: ReviewRecord?
         if branch == nil, case .followUp(let found) = ReviewPolicy.plan(key: ref.key, head: head, ledger: ledger, full: full) {
-            // The chat of a follow-up goes on in the full review's session; the pass itself starts fresh.
-            base = found
+            // What the row shows while it waits; the real call is made when its turn comes (`pump`).
             record.baseHead = found.head
             record.sessionID = found.sessionID
             record.own = found.own
@@ -297,15 +336,29 @@ final class PRReviewStore: ObservableObject {
         if let branch { record.branch = branch.branch; record.target = branch.target; record.own = true }
         ledger.set(record)
         save()
-        queue.append(Queued(ref: ref, head: head, auto: auto, base: base, branch: branch))
+        let item = Queued(ref: ref, head: head, auto: auto, full: full, own: own, branch: branch)
+        if let place { queue.insert(item, at: place) } else { queue.append(item) }
+        if branch == nil { stopRunningForNewHead(ref, head: head, own: own, isDraft: isDraft) }
         pump()
+    }
+
+    /// A new head while a full review of the same pull request is running: an early run is stopped (recorded as replaced,
+    /// not failed), a run further along finishes first.
+    private func stopRunningForNewHead(_ ref: PullRequestRef, head: String, own: Bool, isDraft: Bool) {
+        guard let run = running, run.ref == ref, let record = ledger.record(ref.key, head: run.head), record.phase == .reviewing else { return }
+        guard ReviewQueueRules.decide(running: record, newHead: head, newIsOwn: own, newIsDraft: isDraft, stage: runningStage(record)) == .stopForNewHead else { return }
+        var marked = record
+        marked.supersededBy = head
+        ledger.set(marked)
+        save()
+        runner?.cancel()
     }
 
     // MARK: Running
 
     /// One at a time: the next starts when the running one ends.
     private func pump() {
-        guard running == nil, !queue.isEmpty else { return }
+        guard !pumpHeld, running == nil, !queue.isEmpty else { return }
         let job = queue.removeFirst()
         guard var record = ledger.record(job.ref.key, head: job.head), record.phase == .queued else { pump(); return }
         guard let repo = Self.repoPath(job.ref) else {
@@ -330,9 +383,23 @@ final class PRReviewStore: ObservableObject {
         let done: @Sendable (PRReviewRunner.Outcome) -> Void = { [weak self] outcome in
             Task { @MainActor in self?.finish(job.ref, head: job.head, outcome: outcome) }
         }
-        guard let base = job.base else { runner.start(spec, done: done); return }
-        // A follow-up: what the last review said and did, and the comments on the pull request now.
+        guard job.branch == nil else { runner.start(spec, done: done); return }
+        // Full or follow-up is decided now, with the reviews finished by this turn (the one this waited for included).
         Task { @MainActor in
+            let candidates = job.full ? [] : ReviewPolicy.baseCandidates(key: job.ref.key, head: job.head, ledger: self.ledger).map(\.head)
+            let ancestry = await Self.ancestry(repo: repo, bases: candidates, head: job.head)
+            let plan = ReviewPolicy.plan(key: job.ref.key, head: job.head, ledger: self.ledger, full: job.full, ancestry: ancestry)
+            var base: ReviewRecord?
+            if case .followUp(let found) = plan { base = found }
+            if var current = self.ledger.record(job.ref.key, head: job.head) {
+                current.baseHead = base?.head
+                current.sessionID = base?.sessionID
+                current.own = (job.own || base?.own == true) ? true : nil
+                self.ledger.set(current)
+                self.save()
+            }
+            guard let base else { runner.start(spec, done: done); return }
+            // A follow-up: what the last review said and did, and the comments on the pull request now.
             let (log, commits) = await self.followUpInput(job.ref, base: base, head: job.head)
             let raw = await PRReviewAPI.rawComments(job.ref)
             var existing: [ExistingComment] = raw?.map(\.existing) ?? []
@@ -351,6 +418,13 @@ final class PRReviewStore: ObservableObject {
             spec.followUp = .init(baseHead: base.head, inputJSON: input, readReplies: !threads.isEmpty)
             runner.start(spec, done: done)
         }
+    }
+
+    /// Whether each base commit is an ancestor of the new head (a rebased or force-pushed branch is not: no follow-up). Off the
+    /// main thread; a commit the clone lacks even after a fetch is gone from the branch (false); nothing is known in a dev run.
+    nonisolated private static func ancestry(repo: String, bases: [String], head: String) async -> [String: Bool] {
+        guard !bases.isEmpty, !isDevRun else { return [:] }
+        return await Task.detached(priority: .utility) { PRReviewRunner.ancestry(repo: repo, bases: bases, head: head) }.value
     }
 
     /// The previous review's cards (its `chat.json`, else its `comments.json`) and the number of new commits.
@@ -375,6 +449,9 @@ final class PRReviewStore: ObservableObject {
         defer { pump() }
         guard let existing = ledger.record(ref.key, head: head) else { return }
         var record = Self.settle(existing, ref: ref, outcome: outcome)
+        // Replaced by a newer commit while early: cancelled, with that reason (no alert, never an interruption). A run that ended
+        // some other way before the stop took hold is just what it ended as.
+        if case .cancelled = outcome {} else { record.supersededBy = nil }
         if let baseHead = existing.baseHead {
             record = Self.settleFollowUp(record, existing: existing, ref: ref, outcome: outcome, previous: ledger.record(ref.key, head: baseHead))
         }

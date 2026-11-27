@@ -637,6 +637,23 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
   outside `~/.claude`, because Claude Code refuses writes there; older reports still open). The row shows
   `Review queued`, `Reviewing…`, `APPROVE · 1 should-fix`, `REQUEST CHANGES · 2 blocking` or
   `Review failed` (hover for why). Its tokens count in usage like any session.
+  - *New commits while a review waits or runs.* One review runs at a time, and a pull request has at most one
+    waiting review: a newer commit takes the place of the older waiting one (same spot in the line) and keeps what
+    was asked for (by hand, **Full re-review**, for you only). Whether a review is a full one or a follow-up is decided
+    when its turn comes, not when it is queued: if an older commit of the pull request has a finished review by then
+    (the one that was running, say) and that commit is still part of the branch, it is a follow-up on the new commits.
+    After a rebase or force-push the old commit is no longer in the branch, so the review is a full one. Review now
+    on a commit while another of the same pull request is running does the same. If a full review is running when a
+    newer commit arrives and it is still early (the reviewers have not started, or fewer than half of their reports
+    are in; read from the run's folder) it is stopped and the newest commit is reviewed from the start; the stopped run
+    is kept as cancelled, with "replaced by a newer commit", never as failed, with no alert and never started again on
+    a restart. From half the reports on, during the final check or when the progress cannot be read, the run finishes
+    first and the new commit follows up on it. Follow-ups, your own pull requests and branches, and drafts are never
+    stopped. While the older commit runs, the page keeps its live view with one line ("New commit abc1234 arrived. It
+    is reviewed next, as a follow-up." or "This review restarts on it."), and the row and the chip say "Reviewing ·
+    previous commit" instead of "Queued". The header then has two buttons: **Stop review of <old commit>** stops the
+    running review (the new commit is then reviewed in full) and **Skip <new commit>** drops the waiting one and lets
+    the run finish. **Queued** stays for a review that waits behind another pull request's review, and says which one.
   - *Finding a pull request in the review window.* The sidebar has a search box (**⌘F** puts the cursor
     in it; **Esc** clears it and returns to the list; **↩** opens the first match). It matches the number
     (with or without `#`), words of the title, the author, the source branch, the repository and a ticket id

@@ -183,6 +183,22 @@ final class PRReviewRunner: @unchecked Sendable {
         return .finished(output)
     }
 
+    /// For each base commit: is it an ancestor of `head`? Reads git only (a fetch when a commit is missing). A base the clone
+    /// still lacks was rewritten away (false); when `head` itself cannot be found nothing is known (no entry).
+    nonisolated static func ancestry(repo: String, bases: [String], head: String) -> [String: Bool] {
+        func git(_ args: [String], timeout: Double = 60) -> ProcessResult? { runProcess("/usr/bin/git", ["-C", repo] + args, timeout: timeout) }
+        func has(_ sha: String) -> Bool { git(["cat-file", "-e", sha + "^{commit}"])?.status == 0 }
+        if !has(head) || bases.contains(where: { !has($0) }) { _ = git(["fetch", "--quiet", "origin"], timeout: 180) }
+        guard has(head) else { return [:] }
+        var out: [String: Bool] = [:]
+        for base in bases {
+            guard has(base) else { out[base] = false; continue }
+            // 0: an ancestor, 1: not one; anything else says nothing.
+            if let status = git(["merge-base", "--is-ancestor", base, head])?.status, status == 0 || status == 1 { out[base] = status == 0 }
+        }
+        return out
+    }
+
     /// The follow-up's files in the review folder (input, diff of the new commits, the checkout at the new head)
     /// and its prompt. Reads git only; a diff over 200 KB is split into parts, none cut; merge commits that brought the target in are left out.
     static func prepareFollowUp(_ job: Job, _ followUp: FollowUpJob) -> Result<String, FailText> {
