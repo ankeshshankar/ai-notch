@@ -65,13 +65,22 @@ final class LoopLayerView: NSView {
         if animated, shape.animation(forKey: "loop") == nil { startLoop() }
     }
 
+    private var occlusionObserver: NSObjectProtocol?
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let token = occlusionObserver { NotificationCenter.default.removeObserver(token); occlusionObserver = nil }
         guard let window else { return }
         shape.contentsScale = window.backingScaleFactor
         // A view taken out of a window and put back loses its layer's animations.
         startLoop()
+        // Nothing loops while the window cannot be seen (covered, minimised, another Space).
+        occlusionObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+            self?.startLoop()
+        }
     }
+
+    deinit { if let token = occlusionObserver { NotificationCenter.default.removeObserver(token) } }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
@@ -140,7 +149,7 @@ final class LoopLayerView: NSView {
         CATransaction.setDisableActions(true)
         shape.opacity = 1
         CATransaction.commit()
-        guard animated else { return }
+        guard animated, window.map({ $0.occlusionState.contains(.visible) }) ?? true else { return }
         let animation: CABasicAnimation
         switch kind {
         case .spinner:
