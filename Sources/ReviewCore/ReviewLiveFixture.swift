@@ -44,7 +44,11 @@ public enum ReviewLiveFixture {
         guard count > 0 else { return [] }
         func hash(_ i: Int) -> Double { let x = sin(Double(i) * 127.1 + Double(seed) * 311.7) * 43758.5453; return x - x.rounded(.down) }
         // Bursts and lulls: a slow wave on the gaps plus a little noise.
-        var gaps = (0...count).map { i in 0.25 + 1.6 * (0.5 + 0.5 * sin(Double(i) * 0.45 + Double(seed))) * (0.4 + 0.6 * hash(i)) }
+        var gaps: [Double] = (0...count).map { (i: Int) -> Double in
+            let wave: Double = 0.5 + 0.5 * sin(Double(i) * 0.45 + Double(seed))
+            let noise: Double = 0.4 + 0.6 * hash(i)
+            return 0.25 + 1.6 * wave * noise
+        }
         let sum = gaps.reduce(0, +)
         gaps = gaps.map { $0 / sum }
         var t = start, out: [Double] = []
