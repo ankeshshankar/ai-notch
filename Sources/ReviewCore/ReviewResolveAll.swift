@@ -66,6 +66,31 @@ public enum ResolveAll {
         return out
     }
 
+    /// Why the open threads of mine are not in `items`, for the greyed pill: all resolved already, fixes not confirmed,
+    /// the follow-up and the reply read disagree, or fixes found on an older commit.
+    public static func held(cards: [SuggestedComment], replies: RepliesFile, followUpIsCurrent: Bool) -> ResolveHold {
+        let cardsResolved = Set(cards.filter { $0.resolved == true }.compactMap(\.postedID))
+        let done = Set(replies.resolvedOnBitbucket ?? []).union(replies.resolved).union(cardsResolved)
+        let roots = replies.myRoots.map(Set.init)
+        var hold = ResolveHold()
+        if let roots, !roots.isEmpty, roots.isSubset(of: done) { hold.allResolved = true; return hold }
+        func open(_ id: Int) -> Bool { !done.contains(id) && (roots?.contains(id) ?? true) }
+        var seen = Set<Int>()
+        for card in cards {
+            guard let id = card.postedID, open(id), seen.insert(id).inserted else { continue }
+            let read = replies.thread(id).flatMap { replies.analysis($0) }?.verdict
+            switch card.status {
+            case .fixed?, .unconfirmed?:
+                if !followUpIsCurrent { hold.olderHead += 1 }
+                else if card.status == .unconfirmed { hold.unconfirmed += 1 }
+                else if let read, read != .fixed { hold.disagree += 1 }
+            default:
+                if read == .fixed, followUpIsCurrent, card.status == .stillOpen { hold.disagree += 1 }
+            }
+        }
+        return hold
+    }
+
     private static func replyWhy(_ analysis: ReplyAnalysis?) -> String {
         "Reply read: " + (analysis?.reason.trimmedOrNil ?? "the thread is classified fixed.")
     }
@@ -98,5 +123,25 @@ private extension String {
     var trimmedOrNil: String? {
         let text = trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
+    }
+}
+
+/// Why "Resolve N fixed" has nothing (or less than it could) to resolve.
+public struct ResolveHold: Equatable, Sendable {
+    public var allResolved = false
+    public var unconfirmed = 0
+    public var disagree = 0
+    public var olderHead = 0
+
+    public init() {}
+
+    /// One short line per cause, for the pill's tooltip.
+    public var lines: [String] {
+        if allResolved { return ["All your threads are resolved on Bitbucket."] }
+        var out: [String] = []
+        if unconfirmed > 0 { out.append("\(unconfirmed) marked fixed but not confirmed by a second read: check \(unconfirmed == 1 ? "it" : "them") and resolve by hand.") }
+        if disagree > 0 { out.append("\(disagree) where the follow-up and the reply read disagree.") }
+        if olderHead > 0 { out.append("\(olderHead) found fixed on an older commit: run a follow-up on this one.") }
+        return out.isEmpty ? ["No open thread of yours is found fixed."] : out
     }
 }

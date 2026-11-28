@@ -87,12 +87,15 @@ public enum FollowUpStatus: String, Codable, Sendable, Equatable {
     case fixed
     case stillOpen = "still_open"
     case unclear
+    /// The pass said fixed but did not re-read the code to confirm it: still open for the gate, shown on its own.
+    case unconfirmed
 
     public var badge: String {
         switch self {
         case .fixed: return "Fixed"
         case .stillOpen: return "Still open"
         case .unclear: return "Unclear"
+        case .unconfirmed: return "Fixed, not confirmed"
         }
     }
 
@@ -126,6 +129,8 @@ public struct FollowUpNote: Codable, Sendable, Equatable, Identifiable {
     public var newCards: Int
     /// Cards an earlier follow-up had already confirmed fixed (not asked about again in this pass).
     public var alreadyFixed: Int? = nil
+    /// Cards the pass called fixed without the second read that confirms it.
+    public var unconfirmed: Int? = nil
 
     public var title: String {
         guard let commits else { return "Follow-up on new commits" }
@@ -135,6 +140,7 @@ public struct FollowUpNote: Codable, Sendable, Equatable, Identifiable {
     public var counts: String {
         var parts: [String] = []
         if fixed > 0 { parts.append("\(fixed) fixed") }
+        if let unconfirmed, unconfirmed > 0 { parts.append("\(unconfirmed) not confirmed") }
         if stillOpen > 0 { parts.append("\(stillOpen) still open") }
         if unclear > 0 { parts.append("\(unclear) unclear") }
         if newCards > 0 { parts.append("\(newCards) new") }
@@ -319,7 +325,7 @@ extension ChatLog {
     /// cards, and a note is kept for the timeline (an earlier note for the same head stays). Cards already fixed stay fixed.
     @discardableResult
     public mutating func applyFollowUp(_ result: FollowUpResult, from: String, to: String, commits: Int?, at: Double) -> FollowUpNote {
-        var fixed = 0, open = 0, unclear = 0
+        var fixed = 0, open = 0, unclear = 0, unconfirmed = 0
         let alreadyFixed = cards.filter { $0.status == .fixed }.count
         for index in cards.indices where cards[index].status != .fixed {
             let item = result.items.first { $0.cardID == cards[index].id } ?? result.items.first { $0.commentID != nil && $0.commentID == cards[index].postedID }
@@ -330,7 +336,7 @@ extension ChatLog {
             var reason = item?.reason.isEmpty == false ? item?.reason : nil
             // A new-format answer (it wrote a gate) must have re-read each fix; a fix without that is not taken.
             if status == .fixed, result.gate != nil, item?.confirmed != true {
-                status = .unclear
+                status = .unconfirmed
                 reason = "Marked fixed, but not confirmed by a second read."
             }
             cards[index].status = status
@@ -342,6 +348,7 @@ extension ChatLog {
             case .fixed: fixed += 1
             case .stillOpen: open += 1
             case .unclear: unclear += 1
+            case .unconfirmed: unconfirmed += 1
             }
         }
         var added = 0
@@ -358,6 +365,7 @@ extension ChatLog {
         let stands = FollowUp.standingVerdict(result.verdict, findings: openFindings)
         if stands != result.verdict { note.verdict = stands; note.reported = result.verdict }
         if alreadyFixed > 0 { note.alreadyFixed = alreadyFixed }
+        if unconfirmed > 0 { note.unconfirmed = unconfirmed }
         // A second pass on the same head keeps the earlier note (renamed, so ids stay unique); the newest has the head's id.
         if let index = followUps.firstIndex(where: { $0.id == note.id }) {
             var n = 1

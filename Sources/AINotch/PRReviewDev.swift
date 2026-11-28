@@ -775,7 +775,7 @@ enum PRReviewDev {
         if let stage = value("--progress"), stage != "failed" { store.injectLedgerForCheck(ledger) }
         if value("--queue") != nil { store.injectLedgerForCheck(ledger) }
         if args.contains("--replies") { replyFixtures(store: store, ref: web(214), head: heads[0]) }
-        if args.contains("--resolve-all") { resolveAllFixtures(store: store, ref: web(214), head: heads[0]) }
+        if args.contains("--resolve-all") { resolveAllFixtures(store: store, ref: web(214), head: heads[0], held: args.contains("--nothing-to-resolve")) }
         if args.contains("--override") { overrideFixtures(store: store, ref: web(214), head: heads[0], resolved: !args.contains("--unresolved")) }
         let list = PRListSource()
         let jane = PRPerson(uuid: "u-jane", name: "Jane Doe"), john = PRPerson(uuid: "u-john", name: "John Roe"), sam = PRPerson(uuid: "u-sam", name: "Sam Poe")
@@ -868,11 +868,15 @@ enum PRReviewDev {
 
     /// `--resolve-all`: three of my threads that count as fixed (a follow-up Fixed card, a reply read Fixed on a card, a comment I wrote by hand),
     /// one still open, one explained, one resolved on Bitbucket. Resolving is a dry run (nothing is sent).
-    @MainActor private static func resolveAllFixtures(store: PRReviewStore, ref: PullRequestRef, head: String) {
+    /// `held`: the fix is not confirmed and no reply reads fixed, so the pill is greyed with its reason.
+    @MainActor private static func resolveAllFixtures(store: PRReviewStore, ref: PullRequestRef, head: String, held: Bool = false) {
         store.meUUID = { "u-me" }
+        let c1Status = held ? #""status":"unconfirmed","statusReason":"Marked fixed, but not confirmed by a second read.""#
+                            : #""status":"fixed","statusReason":"The route now checks the owner before deleting (photo.service.ts:44).""#
+        let replyFixed = held ? "not_fixed" : "fixed"
         let chat = """
         {"version":1,"sessionID":"s","seeded":true,"cards":[
-         {"id":"c1","severity":"blocking","path":"src/profile/photo.service.ts","line":42,"title":"Delete by id","body":"No owner check on the delete.","include":true,"postedID":301,"postedAt":1,"status":"fixed","statusReason":"The route now checks the owner before deleting (photo.service.ts:44)."},
+         {"id":"c1","severity":"blocking","path":"src/profile/photo.service.ts","line":42,"title":"Delete by id","body":"No owner check on the delete.","include":true,"postedID":301,"postedAt":1,\(c1Status)},
          {"id":"c2","severity":"should-fix","path":"src/profile/photo.service.ts","line":77,"title":"Default avatar","body":"Set the default avatar instead of clearing.","include":true,"postedID":302,"postedAt":1,"status":"still_open","statusReason":"The field is still cleared (photo.service.ts:79)."},
          {"id":"c3","severity":"should-fix","path":"src/profile/photo.ts","line":9,"title":"Empty list test","body":"Add a test for the empty list.","include":true,"postedID":303,"postedAt":1},
          {"id":"c4","severity":"nit","path":"src/profile/photo.ts","line":14,"title":"Log line","body":"The log prints the file path.","include":true,"postedID":304,"postedAt":1},
@@ -898,10 +902,10 @@ enum PRReviewDev {
         {"comment": 302, "verdict": "explained", "reason": "The screens ship in this release, so the null check is still needed."}
         ```
         ```reply
-        {"comment": 303, "verdict": "fixed", "reason": "The empty-list test exists (photo.test.ts:31)."}
+        {"comment": 303, "verdict": "\(replyFixed)", "reason": "The empty-list test exists (photo.test.ts:31)."}
         ```
         ```reply
-        {"comment": 320, "verdict": "fixed", "reason": "removePhoto clears the cache (photo.ts:47)."}
+        {"comment": 320, "verdict": "\(replyFixed)", "reason": "removePhoto clears the cache (photo.ts:47)."}
         ```
         """).analyses)
         ReplyFiles.save(file, folder: folder)

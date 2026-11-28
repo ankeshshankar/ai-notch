@@ -199,6 +199,7 @@ struct PRFollowUpBadge: View {
         case .fixed: return Palette.done
         case .stillOpen: return Palette.waiting
         case .unclear: return Palette.ink3
+        case .unconfirmed: return Palette.waiting
         }
     }
 
@@ -511,6 +512,13 @@ struct PRReviewTimeline: View {
         if count > 0 {
             PRReviewPill(title: "Resolve \(count) fixed", symbol: "checkmark.bubble", enabled: !session.posting && store.acting[pr.id] == nil) { model.overlay = .resolveAll }
                 .help("Marks every open thread of yours that is found fixed (by the follow-up or the reply read) resolved on Bitbucket, after one confirm.")
+        } else if session.replies.myRoots?.isEmpty == false || session.log.cards.contains(where: { $0.isPosted }) {
+            // Nothing to resolve: greyed, with the reason, instead of gone.
+            let hold = session.resolveHold(currentHead: pr.head)
+            HStack(spacing: 4) {
+                PRReviewPill(title: "Nothing to resolve", symbol: "checkmark.bubble", enabled: false) {}
+                InfoMark(text: hold.lines.joined(separator: " "))
+            }
         }
     }
 

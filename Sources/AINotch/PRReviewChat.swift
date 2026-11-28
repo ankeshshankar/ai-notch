@@ -474,6 +474,11 @@ final class PRChatSession: ObservableObject {
         ResolveAll.items(cards: log.cards, replies: replies, followUpIsCurrent: ReviewGate.sameCommit(head, currentHead))
     }
 
+    /// Why nothing (more) can be resolved in one go, for the greyed pill.
+    func resolveHold(currentHead: String?) -> ResolveHold {
+        ResolveAll.held(cards: log.cards, replies: replies, followUpIsCurrent: ReviewGate.sameCommit(head, currentHead))
+    }
+
     /// Threads the last "Resolve all fixed" could not resolve, with the reason.
     @Published private(set) var bulkFailures: [(label: String, why: String)] = []
 

@@ -34,7 +34,7 @@ final class FollowGateTests: XCTestCase {
         let json = #"{"verdict":"APPROVE","gate":"READY","comments":[{"id":"c1","status":"fixed","confirmed":true},{"id":"c2","status":"fixed"}]}"#
         let note = log.applyFollowUp(result(json), from: "a", to: "b", commits: 1, at: 1)
         XCTAssertEqual(log.cards[0].status, .fixed)
-        XCTAssertEqual(log.cards[1].status, .unclear, "fixed without the second read is not taken")
+        XCTAssertEqual(log.cards[1].status, .unconfirmed, "fixed without the second read is not taken as fixed")
         XCTAssertEqual(note.fixed, 1)
         // An older answer (no gate) is taken as it was.
         var old = ChatLog(); old.cards = [card("c2")]
