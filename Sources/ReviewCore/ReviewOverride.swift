@@ -2,8 +2,9 @@ import Foundation
 
 // "Approve anyway": the user's own call over a review that does not allow a plain approve. Only
 // when every thread of mine is resolved and no card is switched on, nothing is left to say to
-// the author. The hard blocks of the plain gate stay (a refused tool, my own work, a moved head,
-// a pipeline that is not green, a closed or already approved pull request). No AppKit, no network.
+// the author. The hard blocks of the plain gate stay (my own work, a moved head,
+// a pipeline that is not green, a closed or already approved pull request); a refused tool call is named
+// in the confirm, never a block. No AppKit, no network.
 
 public struct ApproveOverride: Equatable, Sendable {
     public var verdict: ReviewVerdict
@@ -19,6 +20,8 @@ public struct ApproveOverride: Equatable, Sendable {
     /// The merge gate's outcome and reasons when the run wrote one: what the override goes against.
     public var gate: MergeGate? = nil
     public var gateReasons: [String] = []
+    /// What the review was refused and whether a file was left unread (nil when nothing was refused).
+    public var refused: String? = nil
 
     public var blockingCount: Int { max(findings.blocking, skippedBlocking.count + resolvedBlocking.count) }
 
@@ -29,6 +32,7 @@ public struct ApproveOverride: Equatable, Sendable {
             out.append("Merge gate: \(gate.title).")
             for reason in gateReasons { out.append("Gate: \(reason)") }
         }
+        if let refused { out.append(refused) }
         if blockingCount > 0 { out.append("\(blockingCount) blocking finding\(blockingCount == 1 ? "" : "s") skipped.") }
         for title in skippedBlocking { out.append("Blocking, on Skip: \(title)") }
         for title in resolvedBlocking { out.append("Blocking, resolved by you: \(title)") }
@@ -54,7 +58,6 @@ extension ReviewGate {
                                      isOpen: Bool = true, alreadyApproved: Bool = false) -> OverrideGate {
         guard let record, record.phase == .done, let verdict = record.verdict else { return .unavailable("no finished review") }
         if record.own == true { return .unavailable("your own work") }
-        if !(record.denied ?? []).isEmpty { return .unavailable("the review was refused a tool") }
         guard isOpen else { return .unavailable("pull request is not open") }
         guard sameCommit(record.head, currentHead) else { return .unavailable("new commits since the review") }
         guard pipeline == .green else { return .unavailable(pipeline == .unknown ? "pipeline state unknown" : "pipeline is not green") }
@@ -72,6 +75,7 @@ extension ReviewGate {
             info.gate = gate.gate
             info.gateReasons = gate.shownReasons.map(\.text)
         }
+        info.refused = record.refusalText
         for card in cards where card.status != .fixed {
             let name = (card.title?.isEmpty == false ? card.title : nil) ?? card.location ?? card.id
             switch (card.severity, card.isPosted) {

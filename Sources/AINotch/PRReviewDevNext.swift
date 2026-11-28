@@ -160,7 +160,7 @@ extension PRReviewDev {
         var own = not; own.own = true
         var refused = not; refused.denied = ["Bash"]
         expect(!ReviewGate.checkOverride(cards: [], replies: replies, record: own, currentHead: head, pipeline: .green).isAvailable
-               && !ReviewGate.checkOverride(cards: [], replies: replies, record: refused, currentHead: head, pipeline: .green).isAvailable, "gate: override stays off for own work and a refused tool")
+               && ReviewGate.checkOverride(cards: [], replies: replies, record: refused, currentHead: head, pipeline: .green).isAvailable, "gate: override stays off for own work, open after a refused tool")
         var onCard = SuggestedComment(id: "c9", severity: .nit, title: "x", body: "y"); onCard.include = true
         expect(!ReviewGate.checkOverride(cards: [onCard], replies: replies, record: not, currentHead: head, pipeline: .green).isAvailable, "gate: override stays off while a card is switched on")
         expect(not.mergeGate?.offLine == "Approve is off: 1 blocking finding open" && look.mergeGate?.offLine == "Approve is off: 1 file not read", "gate: the off line names the first reason: \(not.mergeGate?.offLine ?? "")")

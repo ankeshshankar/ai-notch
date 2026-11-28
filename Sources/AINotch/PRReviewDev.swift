@@ -553,9 +553,11 @@ enum PRReviewDev {
         expect(gate(cardResolved + skipped, replies(roots: [11, 12], resolved: [11])).isAvailable, "override: resolved from the notch counts")
         expect(!gate(posted + skipped, replies(roots: [11, 12, 40], resolved: [11, 12])).isAvailable, "override: my own hand-written thread counts too")
         expect(!gate(posted + skipped, replies(roots: [], resolved: nil)).isAvailable, "override: threads never read blocks")
-        var refused = record; refused.denied = ["Bash"]
+        var refused = record; refused.denied = ["Bash"]; refused.deniedDetail = ["Bash python3 -I -c"]
         var mine = record; mine.own = true
-        expect(!gate(skipped, allResolved, record: refused).isAvailable && !gate(skipped, allResolved, record: mine).isAvailable, "override: refused tool and own work stay hard blocks")
+        expect(!gate(skipped, allResolved, record: mine).isAvailable, "override: own work stays a hard block")
+        let refusedLines = gate(skipped, allResolved, record: refused).info?.lines ?? []
+        expect(refusedLines.contains(where: { $0.hasPrefix("Refused: Bash python3 -I -c.") }), "override: a refused tool call is named in the confirm, not a block: \(refusedLines)")
         expect(!gate(skipped, allResolved, head: other).isAvailable && !gate(skipped, allResolved, pipeline: .notGreen).isAvailable
                && !gate(skipped, allResolved, open: false).isAvailable && !gate(skipped, allResolved, approved: true).isAvailable, "override: moved head, red pipeline, closed, approved block")
         var approveRecord = record; approveRecord.verdict = .approve; approveRecord.findings = ReviewFindings()
@@ -715,6 +717,7 @@ enum PRReviewDev {
         for fixture in fixtures {
             guard var record = fixture.record else { continue }
             if args.contains("--gates") { record.mergeGate = gateFixture(fixture.ref.id) }
+            if args.contains("--refused"), fixture.ref.id == 207 || fixture.ref.id == 199 { record.denied = ["Bash"]; record.deniedDetail = ["Bash python3 -I -c"] }
             if followup, fixture.ref.id == 214 { record.baseHead = "9f8e7d6c5b4a"; record.commitCount = 2; record.commentsPosted = 2 }
             if let stage = value("--progress"), fixture.ref.id == 214 {
                 // A review under way: only the files its stage has written, a session file for the "now" line.

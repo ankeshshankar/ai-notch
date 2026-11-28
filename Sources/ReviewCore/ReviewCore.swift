@@ -147,25 +147,26 @@ public struct ReviewOutput: Equatable, Sendable {
     public var denied: [String]
     /// The session to resume for the chat (the id stays the same across `--resume`).
     public var sessionID: String? = nil
+    /// Each refused call by name, never with its arguments ("Bash python3 -I -c").
+    public var deniedDetail: [String] = []
 
-    public init(text: String, isError: Bool, costUSD: Double?, durationSeconds: Double?, denied: [String], sessionID: String? = nil) {
+    public init(text: String, isError: Bool, costUSD: Double?, durationSeconds: Double?, denied: [String], sessionID: String? = nil, deniedDetail: [String] = []) {
         self.text = text
         self.isError = isError
         self.costUSD = costUSD
         self.durationSeconds = durationSeconds
         self.denied = denied
         self.sessionID = sessionID
+        self.deniedDetail = deniedDetail
     }
 
     public static func parse(_ data: Data) -> ReviewOutput? {
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        let denials = (object["permission_denials"] as? [[String: Any]] ?? []).compactMap { $0["tool_name"] as? String }
-        var seen = Set<String>()
-        let names = denials.filter { seen.insert($0).inserted }
+        let refused = Refusal.parse(object["permission_denials"] as? [[String: Any]] ?? [])
         return ReviewOutput(text: object["result"] as? String ?? "", isError: object["is_error"] as? Bool ?? false,
                             costUSD: (object["total_cost_usd"] as? NSNumber)?.doubleValue,
                             durationSeconds: (object["duration_ms"] as? NSNumber).map { $0.doubleValue / 1000 },
-                            denied: names, sessionID: object["session_id"] as? String)
+                            denied: refused.names, sessionID: object["session_id"] as? String, deniedDetail: refused.detail)
     }
 }
 
@@ -191,8 +192,11 @@ public struct ReviewRecord: Codable, Sendable, Equatable {
     public var costUSD: Double?
     /// What I sent to Bitbucket for this run, after a click and a confirm: "approved" or "changes requested".
     public var posted: String?
-    /// Tools the run asked for and was refused: its verdict stands, but it was partly blind, so Approve stays off.
+    /// Tools the run asked for and was refused: its verdict stands; the plain Approve stays off only while the run
+    /// cannot show it read every file (`refusalBlocksApprove`).
     public var denied: [String]?
+    /// The refused calls by name, never with arguments ("Bash python3 -I -c").
+    public var deniedDetail: [String]?
     /// This run is the one automatic retry of an interrupted run: if it is interrupted too, it stays failed.
     public var resumed: Bool?
     /// The Claude Code session of the run, which the review window's chat continues.
@@ -378,7 +382,7 @@ public enum ReviewGate: Equatable, Sendable {
                              isOpen: Bool = true, alreadyApproved: Bool = false) -> ReviewGate {
         guard let record, record.phase == .done, let verdict = record.verdict else { return .blocked("no finished review") }
         if record.own == true { return .blocked("your own work") }
-        if action == .approve, !(record.denied ?? []).isEmpty { return .blocked("the review was refused a tool") }
+        if action == .approve, record.refusalBlocksApprove { return .blocked("a refused tool call left files unchecked") }
         guard isOpen else { return .blocked("pull request is not open") }
         guard sameCommit(record.head, currentHead) else { return .blocked("new commits since the review") }
         switch action {

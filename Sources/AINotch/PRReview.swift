@@ -580,9 +580,10 @@ final class PRReviewStore: ObservableObject {
                 record.phase = .failed
                 record.error = String(output.text.prefix(160))
             } else if let parsed = ReviewParse.parse(output.text) {
-                // A refused tool does not fail a review that reached a verdict, but it can no
-                // longer approve (the gate), and the row says so.
+                // A refused tool does not fail a review that reached a verdict; Approve stays off only while
+                // the run cannot show it read every file (the gate), and the row says what was refused.
                 record.denied = output.denied.isEmpty ? nil : output.denied
+                record.deniedDetail = output.deniedDetail.isEmpty ? nil : output.deniedDetail
                 record.phase = .done
                 record.verdict = parsed.verdict
                 record.findings = parsed.findings

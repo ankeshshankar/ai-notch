@@ -424,7 +424,7 @@ extension ReviewGate {
         case .approveWithComments:
             guard let record, record.phase == .done, let verdict = record.verdict else { return .blocked("no finished review") }
             guard record.own != true else { return .blocked("your own work") }
-            guard (record.denied ?? []).isEmpty else { return .blocked("the review was refused a tool") }
+            guard !record.refusalBlocksApprove else { return .blocked("a refused tool call left files unchecked") }
             guard isOpen else { return .blocked("pull request is not open") }
             guard sameCommit(record.head, currentHead) else { return .blocked("new commits since the review") }
             let findings = record.findings ?? ReviewFindings()

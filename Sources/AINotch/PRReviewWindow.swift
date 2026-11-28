@@ -955,9 +955,13 @@ struct PRReviewDetail: View {
             if let attempt = store.failedAttempt(for: pr), !active {
                 PRReviewAttemptBanner(attempt: attempt) { model.reReview(pr) }
             }
-            if let denied = record?.denied, !denied.isEmpty {
-                Text("Limited: the review was refused \(denied.joined(separator: ", ")) and could not read everything, so Approve is off.")
-                    .font(Typo.label()).foregroundStyle(Palette.waiting).fixedSize(horizontal: false, vertical: true)
+            if let record, let refused = record.refusalText {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(refused + (record.refusalBlocksApprove ? " Approve is off." : ""))
+                        .font(Typo.label()).foregroundStyle(Palette.waiting).fixedSize(horizontal: false, vertical: true)
+                    InfoMark(text: "Claude Code refused a tool call the review asked for (not in its allowed list). The verdict stands. "
+                             + "Approve stays off only while the run cannot show it read every file; Approve anyway stays open and its confirm names the refusal.")
+                }
             }
             actions(id: id, found: found, active: active, own: own)
             if session != nil, let live = progress.progress[pr.ref.key], record?.phase == .reviewing || (store.autoReading[pr.ref.key] != nil && !active) {
