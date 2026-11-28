@@ -219,8 +219,11 @@ public struct ReviewRecord: Codable, Sendable, Equatable {
     public var supersededBy: String?
     /// The merge gate the run wrote (`gate.json`, or a follow-up's `gate` and `reasons`); nil = none, so today's rules apply.
     public var mergeGate: GateFile?
-    /// The model the run was asked for (`ReviewModel` id); nil on a record from before the picker, read as Opus.
+    /// The model the run was asked for: a `ReviewModel` id (Claude) or a Cursor model id; nil on a record from before the
+    /// picker, read as Opus.
     public var model: String?
+    /// "cursor" for a run on the Cursor agent; nil (a record from before the engine picker, or any Claude run) reads as Claude.
+    public var engine: String?
 
     public init(key: String, head: String, phase: ReviewPhase, auto: Bool, queuedAt: Double) {
         self.key = key

@@ -45,6 +45,8 @@ public enum ReviewRuns {
     /// Before a new run in a folder that already holds one: the earlier result is saved (if it was not) and the top
     /// level is cleared, so a file of the old run is never read as the new run's. `chat.json`, `replies.json` stay.
     public static func begin(_ folder: URL) {
+        // A Cursor run's stream and events belong to that run only: a later run must not read them as its own.
+        for name in [CursorRunner.streamFile, CursorRunner.eventsFile, "cursor-stream.err"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
         guard hasResults(folder) else { return }
         if !isSaved(folder) { snapshot(folder) }
         for name in resultFiles { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }

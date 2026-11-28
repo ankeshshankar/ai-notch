@@ -29,6 +29,9 @@ final class PRReviewRunner: @unchecked Sendable {
         var replayLines: [String] = []
         /// The model the review or follow-up runs on (a read of replies has its own, in `replyRead`).
         var model: ReviewModel = .standard
+        /// The engine the pass runs on; on Cursor `cursorModel` is the model id (a read of replies always runs on Claude).
+        var engine: ReviewEngine = .claude
+        var cursorModel: String = CursorModels.preferredDefault
     }
 
     struct ReplyReadJob: Sendable {
@@ -56,10 +59,10 @@ final class PRReviewRunner: @unchecked Sendable {
     static let timeout: Double = 90 * 60
     static var timeoutOverride: Double? { ProcessInfo.processInfo.environment["CLAUDE_NOTCH_REVIEW_TIMEOUT"].flatMap(Double.init) }
 
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
-    private var timedOut = false
+    let lock = NSLock()
+    var process: Process?
+    var cancelled = false
+    var timedOut = false
 
     func start(_ job: Job, done: @escaping @Sendable (Outcome) -> Void) {
         DispatchQueue.global(qos: .utility).async { [self] in done(run(job)) }
@@ -77,7 +80,7 @@ final class PRReviewRunner: @unchecked Sendable {
     }
 
     /// SIGTERM, then SIGKILL if it is still there 5 seconds later.
-    private func stop(_ process: Process) {
+    func stop(_ process: Process) {
         process.terminate()
         let pid = process.processIdentifier
         DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if process.isRunning { kill(pid, SIGKILL) } }
@@ -222,6 +225,7 @@ final class PRReviewRunner: @unchecked Sendable {
     nonisolated(unsafe) static var claudeForCheck: String?
 
     private func runClaimed(_ job: Job) -> Outcome {
+        if job.engine == .cursor, job.replyRead == nil { return runCursor(job) }
         guard let claude = Self.claudeForCheck ?? UsageProbe.executable else { return .failed("claude is not installed") }
         let fm = FileManager.default
         try? fm.createDirectory(at: job.dir, withIntermediateDirectories: true)
