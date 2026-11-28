@@ -263,6 +263,43 @@ public struct ReviewProgress: Sendable, Equatable {
         return out
     }
 
+    /// One reviewer card: an area's chunk, as the lead dispatched it (`dispatches.json`) or as the ledger implies.
+    struct PlannedDispatch {
+        var area: String
+        var chunk: Int
+        /// The area's own chunk count ("data 2 of 2").
+        var of: Int
+        var files: [String]
+        /// The report file of the first pass.
+        var report: String?
+        /// The newest pass a retry entry announced (1 when none).
+        var retryPass = 1
+    }
+
+    /// The lead's own list of dispatches, `dispatches.json`; nil when missing, unparsable or without a usable entry.
+    static func dispatchPlan(_ folder: URL) -> [PlannedDispatch]? {
+        guard let object = json(folder, "dispatches.json") as? [String: Any], let list = object["dispatches"] as? [[String: Any]] else { return nil }
+        var plan: [PlannedDispatch] = []
+        var retries: [(area: String, chunk: Int, pass: Int?)] = []
+        for entry in list {
+            guard let area = entry["area"] as? String, !area.isEmpty, let chunk = entry["chunk"] as? Int else { continue }
+            let report = entry["report"] as? String
+            if entry["retry"] as? Bool ?? false {
+                retries.append((area, chunk, report.flatMap(LensReportName.parse)?.pass))
+                continue
+            }
+            if plan.contains(where: { $0.area == area && $0.chunk == chunk }) { continue }
+            plan.append(PlannedDispatch(area: area, chunk: chunk, of: max(entry["of"] as? Int ?? 1, 1),
+                                        files: (entry["files"] as? [String]) ?? [], report: report))
+        }
+        guard !plan.isEmpty else { return nil }
+        for retry in retries {
+            guard let i = plan.firstIndex(where: { $0.area == retry.area && $0.chunk == retry.chunk }) else { continue }
+            plan[i].retryPass = max(plan[i].retryPass + (retry.pass == nil ? 1 : 0), retry.pass ?? 0)
+        }
+        return plan
+    }
+
     struct LensReport {
         var paths: [String] = []
         var findings = ReportedFindings()
@@ -317,41 +354,55 @@ public struct ReviewProgress: Sendable, Equatable {
 
     private static func readFull(_ folder: URL, _ activity: ReviewActivity?, _ live: ReviewLive?, _ now: Double) -> ReviewProgress {
         let ledger = ledger(folder)
+        // The lead's `dispatches.json` is the list of cards; without it the ledger implies one per (area, chunk).
+        let fromFile = dispatchPlan(folder)
+        let plan: [PlannedDispatch]? = fromFile ?? ledger.map { l in
+            l.dispatches.map { PlannedDispatch(area: $0.area, chunk: $0.chunk, of: l.chunks, files: l.filesOf["\($0.area)-\($0.chunk)"] ?? []) }
+        }
+        var orderedPaths = ledger?.ordered ?? []
+        if ledger == nil, let plan {
+            var seenPath = Set<String>()
+            orderedPaths = plan.flatMap(\.files).filter { seenPath.insert($0).inserted }
+        }
+        let known = Set(orderedPaths)
         var reviewers: [ReviewerRowInfo] = []
         var reported = Set<String>()
         var liveFindings = ReportedFindings()
         var cells: [String: ReviewFileCell] = [:]
-        if let ledger { for path in ledger.ordered { cells[path] = ReviewFileCell(path: path) } }
+        for path in orderedPaths { cells[path] = ReviewFileCell(path: path) }
         let names = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
         // The final check has started: reviewers still waiting now will not run.
         let finalStarted = live?.finalCheck != nil || names.contains("review.md") || names.contains("comments.json") || names.contains("gate.json")
         var coveredByArea: [String: Set<String>] = [:]
         let sessionsKnown = live.map { $0.found && !$0.agents.isEmpty } ?? false
-        if let ledger {
+        if let plan {
             var runningLeft = activity.map { $0.agentsRunning } ?? Int.max
-            for dispatch in ledger.dispatches {
+            for dispatch in plan {
                 let area = safe(dispatch.area)
-                let given = ledger.given["\(dispatch.area)-\(dispatch.chunk)"] ?? 0
+                let given = dispatch.files.count
                 // Every pass of this dispatch: the newest report, and the newest session.
-                let reportPass = (1...6).reversed().first { names.contains(LensReportName(area: area, chunk: dispatch.chunk, pass: $0).file) } ?? 0
+                let reportName = { (pass: Int) in pass == 1 ? (dispatch.report ?? LensReportName(area: area, chunk: dispatch.chunk).file) : LensReportName(area: area, chunk: dispatch.chunk, pass: pass).file }
+                let reportPass = (1...6).reversed().first { names.contains(reportName($0)) } ?? 0
                 let livePasses = (live?.agents ?? [:]).filter { $0.key.area == area && $0.key.chunk == dispatch.chunk }
-                let pass = max(reportPass, livePasses.keys.map(\.pass).max() ?? 1, 1)
+                let pass = max(reportPass, livePasses.keys.map(\.pass).max() ?? 1, dispatch.retryPass, 1)
                 let agent = livePasses.first { $0.key.pass == pass }?.value
-                var row = ReviewerRowInfo(area: dispatch.area, chunk: dispatch.chunk, chunks: ledger.chunks, state: .waiting, filesGiven: given,
+                var row = ReviewerRowInfo(area: dispatch.area, chunk: dispatch.chunk, chunks: dispatch.of, state: .waiting, filesGiven: given,
                                           filesReported: nil, findings: nil, pass: pass)
                 // Files this reviewer's sessions opened, over all its passes.
                 var opened = Set<String>()
-                for (_, other) in livePasses { for full in other.reads { if let p = ledgerPath(full, in: ledger.paths) { opened.insert(p) } } }
+                for (_, other) in livePasses { for full in other.reads { if let p = ledgerPath(full, in: known) { opened.insert(p) } } }
                 for p in opened { cells[p]?.readers.append(row.shortTitle) }
-                row.filesRead = agent.map { Set($0.reads.compactMap { ledgerPath($0, in: ledger.paths) }).count } ?? 0
+                row.filesRead = agent.map { Set($0.reads.compactMap { ledgerPath($0, in: known) }).count } ?? 0
                 row.doing = agent?.doing
                 row.lastAt = agent?.lastAt ?? 0
                 row.steps = agent?.steps ?? 0
                 row.stepTimes = agent?.times ?? []
                 row.action = agent?.action
-                if reportPass == pass, let text = try? String(contentsOf: folder.appendingPathComponent(LensReportName(area: area, chunk: dispatch.chunk, pass: pass).file), encoding: .utf8) {
+                if reportPass == pass, let text = try? String(contentsOf: folder.appendingPathComponent(reportName(pass)), encoding: .utf8) {
                     let report = lens(text)
-                    let listed = report.paths.filter { ledger.paths.contains($0) }
+                    var listed = report.paths.filter { known.contains($0) }
+                    // A report that names no file of this card counts the files the lead gave it.
+                    if listed.isEmpty, fromFile != nil { listed = dispatch.files.filter { known.contains($0) } }
                     reported.formUnion(listed)
                     coveredByArea[dispatch.area, default: []].formUnion(listed)
                     if report.paths.count > row.filesGiven { row.filesGiven = report.paths.count }
@@ -374,9 +425,11 @@ public struct ReviewProgress: Sendable, Equatable {
             // A specialist's chunks are numbered by its own files, not the ledger's: the lead may send "data 1 of 2" for
             // ledger chunks 1 and 2 together. A waiting row whose files an earlier report of the same area lists is
             // already covered, so it is no reviewer of its own.
-            reviewers.removeAll { row in
-                guard row.state != .done, row.state != .failed, row.lastAt == 0, row.steps == 0, let files = ledger.filesOf["\(row.area)-\(row.chunk)"], !files.isEmpty else { return false }
-                return Set(files).isSubset(of: coveredByArea[row.area] ?? [])
+            if fromFile == nil {
+                reviewers.removeAll { row in
+                    guard row.state != .done, row.state != .failed, row.lastAt == 0, row.steps == 0, let files = ledger?.filesOf["\(row.area)-\(row.chunk)"], !files.isEmpty else { return false }
+                    return Set(files).isSubset(of: coveredByArea[row.area] ?? [])
+                }
             }
             if finalStarted {
                 for i in reviewers.indices where reviewers[i].state == .waiting { reviewers[i].state = .skipped }
@@ -388,9 +441,11 @@ public struct ReviewProgress: Sendable, Equatable {
         }
         let allDone = !reviewers.isEmpty && reviewers.allSatisfy { $0.state == .done || $0.state == .skipped }
         let finalDone = names.contains("gate.json") || names.contains("comments.json")
-        let gather = names.contains("brief.md") || ledger != nil
+        let gather = names.contains("brief.md") || ledger != nil || fromFile != nil
         var listed: String?
-        if let ledger {
+        if fromFile != nil && ledger == nil {
+            listed = "\(known.count) file\(known.count == 1 ? "" : "s")"
+        } else if let ledger {
             listed = "\(ledger.count) file\(ledger.count == 1 ? "" : "s")" + (ledger.chunks > 1 ? ", \(ledger.chunks) chunks" : "")
             if !ledger.tags.isEmpty { listed! += ", risk: " + ledger.tags.prefix(3).joined(separator: ", ") }
         }
@@ -400,13 +455,13 @@ public struct ReviewProgress: Sendable, Equatable {
             ("reading", "Reading the PR", gather, gatherFact(folder)),
             ("listing", "Listing files", ledger != nil, listed),
             ("reviewers", "Reviewers", allDone || finalStarted || (names.contains("review.md") && ledger != nil),
-             reviewers.isEmpty ? nil : (skipped > 0 ? "\(doneCount) of \(reviewers.count) ran" : "\(doneCount) of \(reviewers.count) done") + ", \(reported.count) of \(ledger?.count ?? 0) files"),
+             reviewers.isEmpty ? nil : (skipped > 0 ? "\(doneCount) of \(reviewers.count) ran" : "\(doneCount) of \(reviewers.count) done") + ", \(reported.count) of \(known.count) files"),
             ("final", "Final check", finalDone, finalDone ? finalFact(folder) : nil),
             ("result", "Result", false, nil),
         ])
-        var progress = ReviewProgress(kind: .full, steps: steps, reviewers: reviewers, filesTotal: ledger?.count ?? 0, filesReported: reported.count,
+        var progress = ReviewProgress(kind: .full, steps: steps, reviewers: reviewers, filesTotal: known.count, filesReported: reported.count,
                                       liveFindings: liveFindings, checked: names.contains("comments.json"), activity: activity)
-        progress.fileMap = (ledger?.ordered ?? []).compactMap { cells[$0] }
+        progress.fileMap = orderedPaths.compactMap { cells[$0] }
         progress.live = live
         progress.gateWritten = names.contains("gate.json")
         return progress

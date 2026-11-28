@@ -35,6 +35,8 @@ public enum ReviewLiveFixture {
         public var stage: ReviewProgressFixture.Stage = .halfDone
         /// The final check runs as its own agent and is at work.
         public var finalAgent = false
+        /// Writes `dispatches.json` for the reviewers, and a ledger that names every area on every chunk (more than were dispatched).
+        public var dispatchesFile = false
     }
 
     /// A steady but uneven beat: `count` times between `start` and `end`, oldest first, the same on every run.
@@ -80,7 +82,7 @@ public enum ReviewLiveFixture {
         let all = paths(s.files, chunks: s.chunks)
         let rows = all.enumerated().map { index, path -> String in
             let chunk = chunk(of: index, count: s.files, chunks: s.chunks)
-            let who = Array(NSOrderedSet(array: s.reviewers.filter { $0.chunk == chunk }.map(\.area))).compactMap { $0 as? String }.map { "\"\($0)\"" }.joined(separator: ",")
+            let who = Array(NSOrderedSet(array: s.reviewers.filter { s.dispatchesFile || $0.chunk == chunk }.map(\.area))).compactMap { $0 as? String }.map { "\"\($0)\"" }.joined(separator: ",")
             return #"{"path":"\#(path)","added":10,"removed":2,"tags":[\#(index < 3 ? "\"payments\"" : "")],"chunk":\#(chunk),"reviewers":[\#(who)],"read":false,"findings":[]}"#
         }
         return #"{"head":"aaaa","base":"bbbb","files":[\#(rows.joined(separator: ","))],"generatedSkipped":[]}"#
@@ -94,6 +96,17 @@ public enum ReviewLiveFixture {
         text += "FINDINGS:\n"
         for (i, severity) in findings.enumerated() { text += "- R\(i + 1) [\(severity)] \(mine[min(i * 2, mine.count - 1)]):\(10 + i) — a finding\n  fix: a fix\n" }
         return text + "TRACE: none\n"
+    }
+
+    /// The lead's `dispatches.json`: one entry per reviewer, with its own "of" and the files of its chunk.
+    static func dispatchesJSON(_ s: Scenario) -> String {
+        let all = paths(s.files, chunks: s.chunks)
+        let rows = s.reviewers.map { r -> String in
+            let of = s.reviewers.filter { $0.area == r.area }.count
+            let mine = all.enumerated().filter { chunk(of: $0.offset, count: s.files, chunks: s.chunks) == r.chunk }.map { "\"\($0.element)\"" }
+            return #"{"area":"\#(r.area)","chunk":\#(r.chunk),"of":\#(of),"report":"\#(LensReportName(area: r.area, chunk: r.chunk).file)","files":[\#(mine.joined(separator: ","))]}"#
+        }
+        return #"{"dispatches":[\#(rows.joined(separator: ","))]}"#
     }
 
     private static let iso: ISO8601DateFormatter = {
@@ -121,6 +134,7 @@ public enum ReviewLiveFixture {
         try? fm.removeItem(at: transcriptDir)
         ReviewProgressFixture.writeFull(.gather, to: folder)
         if s.stage != .gather { ReviewProgressFixture.put(ledger(s), "ledger.json", folder) }
+        if s.dispatchesFile && s.stage != .gather { ReviewProgressFixture.put(dispatchesJSON(s), "dispatches.json", folder) }
         let all = paths(s.files, chunks: s.chunks)
         let sub = transcriptDir.appendingPathComponent("session/subagents", isDirectory: true)
         try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
@@ -252,6 +266,14 @@ public enum ReviewLiveFixture {
         case "second":
             var s = small([.done(findings: (["SHOULD-FIX"])), .working(reads: 3), .done(findings: ([])), .working(reads: 5), .done(findings: (["NIT"])), .done(findings: ([]))])
             for i in s.reviewers.indices { s.reviewers[i].secondPass = true }
+            return s
+        case "dispatches":
+            // The ledger puts every area on all 3 chunks; the lead sent correctness 3 times, data twice, security once.
+            var s = Scenario(files: 12, chunks: 3, reviewers: [
+                Reviewer(area: "correctness", chunk: 1, spec: .done(findings: ["SHOULD-FIX"])), Reviewer(area: "correctness", chunk: 2, spec: .done(findings: [])),
+                Reviewer(area: "correctness", chunk: 3, spec: .working(reads: 2)), Reviewer(area: "data", chunk: 1, spec: .done(findings: [])),
+                Reviewer(area: "data", chunk: 2, spec: .working(reads: 3)), Reviewer(area: "security", chunk: 1, spec: .waiting)])
+            s.dispatchesFile = true
             return s
         case "tilefail": return small([.done(findings: ([])), .failed, .working(reads: 2), .done(findings: (["NIT"])), .waiting, .waiting])
         default: return nil
