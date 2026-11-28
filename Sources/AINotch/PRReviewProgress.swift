@@ -77,7 +77,11 @@ final class ReviewProgressPoller: @unchecked Sendable {
 
     /// One read of a folder that is not running any more (a failed or stopped run): what step it reached.
     func readOnce(key: String, _ watch: Watch) {
-        queue.async { [deliver] in deliver([key: ReviewProgress.read(folder: watch.folder, kind: watch.kind)]) }
+        // With the run's title, its session files too, so a stopped run keeps its lanes as they were at the end.
+        queue.async { [deliver, sessions] in
+            deliver(watch.title.isEmpty ? [key: ReviewProgress.read(folder: watch.folder, kind: watch.kind)]
+                                        : Self.compute([key: watch], sessions: sessions, trackers: LiveTrackerBook()))
+        }
     }
 
     private func tick() {
@@ -135,8 +139,8 @@ final class ReviewProgressCenter: ObservableObject {
 
     func release(key: String) { poller.release(key: key) }
 
-    func readOnce(key: String, folder: URL, kind: ReviewRunKind) {
-        poller.readOnce(key: key, .init(folder: folder, kind: kind, title: "", since: 0))
+    func readOnce(key: String, folder: URL, kind: ReviewRunKind, title: String = "", since: Double = 0) {
+        poller.readOnce(key: key, .init(folder: folder, kind: kind, title: title, since: since))
     }
 
     func forget(key: String) { progress[key] = nil }
@@ -159,7 +163,7 @@ struct ReviewProgressWatch: ViewModifier {
     private var mode: (key: String, kind: ReviewRunKind, since: Double, live: Bool)? {
         if let record, record.phase == .reviewing { return (record.key, ReviewProgressCenter.kind(record), record.startedAt ?? record.queuedAt, true) }
         if let record, let replies, !record.isActive { return (record.key, .replies, replies, true) }
-        if let record, record.phase == .failed || record.phase == .cancelled, record.startedAt != nil { return (record.key, ReviewProgressCenter.kind(record), 0, false) }
+        if let record, record.phase == .failed || record.phase == .cancelled, let started = record.startedAt { return (record.key, ReviewProgressCenter.kind(record), started, false) }
         return nil
     }
 
@@ -185,7 +189,7 @@ struct ReviewProgressWatch: ViewModifier {
             center.retain(key: mode.key, folder: folder, kind: mode.kind, title: title, since: mode.since)
             held = mode.key
         } else {
-            center.readOnce(key: mode.key, folder: folder, kind: mode.kind)
+            center.readOnce(key: mode.key, folder: folder, kind: mode.kind, title: ReviewProgressCenter.title(record) ?? "", since: mode.since)
         }
     }
 }

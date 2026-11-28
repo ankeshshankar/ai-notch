@@ -74,6 +74,21 @@ enum Palette {
     static let failedEdge = adaptive(light: rgb(0.86, 0.20, 0.16, 0.35), dark: rgb(1.0, 0.23, 0.19, 0.30))
     static let bar = adaptive(light: rgb(0.16, 0.62, 0.36), dark: rgb(0.30, 0.76, 0.54, 0.8))
     static let grid = adaptive(light: rgb(0.16, 0.62, 0.36), dark: rgb(0.30, 0.76, 0.54))
+
+    // The review's activity lanes: one hue per kind of agent, stepped darker on light.
+    static let laneLeadNS = adaptiveNS(light: gray(0.38), dark: rgb(0.90, 0.90, 0.91))
+    static let laneCorrectnessNS = adaptiveNS(light: rgb(0.78, 0.34, 0.18), dark: rgb(0.94, 0.50, 0.35))
+    static let laneSecurityNS = adaptiveNS(light: rgb(0.40, 0.33, 0.86), dark: rgb(0.61, 0.55, 1.0))
+    static let laneDataNS = adaptiveNS(light: rgb(0.08, 0.44, 0.80), dark: rgb(0.31, 0.66, 1.0))
+    static let laneTestsNS = adaptiveNS(light: rgb(0.64, 0.44, 0.0), dark: rgb(0.95, 0.73, 0.29))
+    static let laneCompatNS = adaptiveNS(light: rgb(0.0, 0.52, 0.47), dark: rgb(0.24, 0.78, 0.72))
+    static let laneConventionsNS = adaptiveNS(light: rgb(0.78, 0.22, 0.52), dark: rgb(0.95, 0.48, 0.72))
+    static let laneFinalNS = adaptiveNS(light: rgb(0.52, 0.27, 0.84), dark: rgb(0.72, 0.52, 1.0))
+    static let laneOtherNS = adaptiveNS(light: gray(0.45), dark: gray(0.70))
+    /// A lane's own background, a step off the panel.
+    static let lane = adaptive(light: gray(0.0, 0.035), dark: gray(1.0, 0.035))
+    /// The live dot in the activity header.
+    static let liveNS = adaptiveNS(light: rgb(0.11, 0.50, 0.31), dark: rgb(0.30, 0.76, 0.54))
 }
 
 /// The type scale: eight steps, the only place a point size is written. Each is a function so a

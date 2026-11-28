@@ -1,9 +1,9 @@
 import ReviewCore
 import SwiftUI
 
-// The live review view: a pipeline strip, one tile per reviewer, a map of the changed files, an activity graph and
-// counters for the findings. Every moving part follows real work: a ring pulses only while a reviewer's session
-// is open, a square fills when a session opens that file, and the graph is the tool calls of the run. Frozen
+// The live review view: a pipeline strip, one tile per reviewer, a map of the changed files, one activity lane per
+// agent at work and counters for the findings. Every moving part follows real work: a ring pulses only while a
+// reviewer's session is open, a square fills when a session opens that file, and a lane's bars are its tool calls. Frozen
 // means nothing happened, and after a minute the view says so in words. Reduce Motion turns the pulses into
 // still marks. Colour is never the only sign: every colour has a mark or a word beside it.
 
@@ -44,34 +44,16 @@ struct ReviewProgressPanel: View {
                 ReviewerTiles(rows: progress.tiles, stopped: stopped)
             }
             if !progress.fileMap.isEmpty { FileMapView(cells: progress.fileMap, reported: progress.filesReported, stopped: stopped) }
-            if !stopped { liveBlock }
-            else if let step = progress.current {
+            if stopped, let step = progress.current {
                 Text("Stopped at: \(step.title)" + (step.id == "reviewers" ? " · \(progress.reviewersDone) of \(progress.reviewersTotal) reviewers done" : ""))
                     .font(Typo.label(.medium)).foregroundStyle(Palette.failed)
             }
+            ActivityLanes(progress: progress, since: since, stopped: stopped, fixedNow: fixedNow)
             if progress.reviewersTotal > 0 { FindingCounters(findings: progress.liveFindings, checked: progress.checked) }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.panel))
-    }
-
-    /// The parts that depend on the clock: the "Now" line, the notice and the graph. One tick a second.
-    private var liveBlock: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let now = fixedNow ?? context.date.timeIntervalSince1970
-            let notice = progress.notice(now: now, since: since)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text("Now").font(Typo.label(.semibold)).foregroundStyle(Palette.ink3)
-                    Text(notice == .closing ? "Every step is done; waiting for the run to close" + (since.map { " · " + ReviewProgress.clock(now - $0) } ?? "")
-                         : progress.nowLine(elapsed: since.map { now - $0 })).font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let beat = progress.heartbeat(now: now) { HeartbeatGraph(beat: beat, notice: notice) }
-                else if let notice { NoticeLine(notice: notice) }
-            }
-        }
     }
 }
 
@@ -323,41 +305,7 @@ struct FileMapView: View {
     }
 }
 
-// MARK: Heartbeat
-
-struct HeartbeatGraph: View {
-    var beat: ReviewHeartbeat
-    var notice: ReviewNotice?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text("Activity").font(Typo.label(.semibold)).foregroundStyle(Palette.ink3)
-                Text("\(beat.total) step\(beat.total == 1 ? "" : "s") in the last 5 minutes").font(Typo.label()).foregroundStyle(Palette.ink3)
-                InfoMark(text: "Each bar is five seconds of tool calls by the main session and every reviewer; the right edge is now. A flat line for a minute or more means nothing is happening.")
-                Spacer(minLength: 0)
-                if let notice { NoticeLine(notice: notice) }
-            }
-            Canvas { context, size in
-                let n = beat.counts.count
-                guard n > 0 else { return }
-                let step = size.width / Double(n)
-                let peak = Double(max(beat.peak, 1))
-                // A baseline, so a flat line reads as flat and not as missing.
-                context.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(Palette.ink3.opacity(0.35)))
-                for (i, count) in beat.counts.enumerated() where count > 0 {
-                    let h = max(2, (size.height - 2) * Double(count) / peak)
-                    let rect = CGRect(x: Double(i) * step + 0.5, y: size.height - 1 - h, width: max(1, step - 1), height: h)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(Palette.claude.opacity(0.35 + 0.65 * Double(i) / Double(n))))
-                }
-            }
-            .frame(height: 26)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Activity over the last 5 minutes")
-            .accessibilityValue(notice?.text ?? "\(beat.total) steps")
-        }
-    }
-}
+// MARK: Activity lanes: see ActivityLanes.swift
 
 struct NoticeLine: View {
     var notice: ReviewNotice

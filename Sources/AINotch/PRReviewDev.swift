@@ -730,6 +730,9 @@ enum PRReviewDev {
                 if stage == "followup" {
                     record.baseHead = "9f8e7d6c5b4a"
                     ReviewProgressFixture.writeFollowUp(started: true, to: folder)
+                    // The follow-up pass is the main session alone: one lane.
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-live-preview", isDirectory: true)
+                    previewTranscript = ReviewLiveFixture.writeLead(transcriptDir: dir, now: now()).path
                 } else if let scenario = ReviewLiveFixture.named(stage) {
                     // The live visuals: a folder, a main transcript and one session file per reviewer.
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-live-preview", isDirectory: true)
@@ -826,6 +829,7 @@ enum PRReviewDev {
     static func presentPreview(_ model: PRReviewWindowModel, _ args: [String]) {
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) } else if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+        if args.contains("--lanes-info") { ActivityLanes.previewInfoOpen = true }
         let controller = PRReviewWindowController.shared
         controller.quitsOnClose = true
         controller.show(model: model)
@@ -839,6 +843,20 @@ enum PRReviewDev {
                 // The screen may be locked (no screen capture): draw the view into a PNG instead.
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                // `--lanes-info`: the popover's vibrancy does not draw into a cached bitmap, so render its content on a solid background.
+                if args.contains("--lanes-info") {
+                    let card = LanesInfoCard().background(Palette.lane).background(Color(nsColor: .windowBackgroundColor))
+                        .environment(\.colorScheme, NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light)
+                    let host = NSHostingView(rootView: card)
+                    host.appearance = NSApp.effectiveAppearance
+                    host.setFrameSize(host.fittingSize)
+                    host.layoutSubtreeIfNeeded()
+                    if let cardRep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                        host.cacheDisplay(in: host.bounds, to: cardRep)
+                        try? cardRep.representation(using: .png, properties: [:])?
+                            .write(to: URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: "-info.png")))
+                    }
+                }
             }
             FileHandle.standardError.write(Data("review-window \(info.number) \(Int(info.frame.minX)) \(Int(info.frame.minY)) \(Int(info.frame.width)) \(Int(info.frame.height))\n".utf8))
         }

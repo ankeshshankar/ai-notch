@@ -1,8 +1,9 @@
 import Foundation
 
 // Live work of a running review, read from the run's own session files: the main session's transcript and, in the
-// `subagents` folder beside it, one file per reviewer. Only what a tool call is (its name, the file it opens, the
-// time) is read; no message text, no tool result and no prompt is kept, logged or shown. Each file is read from the
+// `subagents` folder beside it, one file per reviewer. Only what a tool call is (its name, the file it opens, a
+// search's pattern, a command's program name, the time) is read; no message text, no tool result and no prompt is
+// kept, logged or shown. Each file is read from the
 // byte where the last read stopped, so a poll costs what was appended, never the whole file. A line still being
 // written is held back until its end arrives. Anything unreadable leaves the view as the folder alone shows it.
 // No AppKit, no network.
@@ -87,6 +88,22 @@ public struct LiveAgent: Sendable, Equatable {
     public var doing: String?
     /// The pass's last message ended its turn.
     public var ended = false
+    /// Its tool-call times, oldest first, kept for the last quarter hour.
+    public var times: [Double] = []
+    /// The newest step, for the activity lanes: what and on which file, pattern or program.
+    public var action: LiveAction?
+
+    public init() {}
+}
+
+/// One tool call as the activity lanes word it: "Reading src/…/delete.ts", "Searching for "x"", "Running git diff".
+public struct LiveAction: Sendable, Equatable {
+    public enum Verb: String, Sendable { case read, search, run, write, start, other }
+    public var verb: Verb
+    /// A full path (read, write), a pattern (search), a program (run) or the tool's own name (other).
+    public var object: String?
+
+    public init(_ verb: Verb, _ object: String? = nil) { self.verb = verb; self.object = object }
 }
 
 public struct LivePassKey: Sendable, Hashable {
@@ -107,6 +124,11 @@ public struct ReviewLive: Sendable, Equatable {
     public var mainSteps = 0
     /// The main session's newest step in plain words.
     public var mainDoing: String?
+    public var mainAction: LiveAction?
+    /// The main session's tool-call times, oldest first.
+    public var mainTimes: [Double] = []
+    /// A helper session that is no lens reviewer and whose prompt names the gate: the final check, when it runs as its own agent.
+    public var finalCheck: LiveAgent?
     /// A main session file was read.
     public var found = false
 
@@ -130,6 +152,38 @@ public enum LiveWords {
         default: return name.lowercased()
         }
     }
+
+    /// The same step for a lane: the full path, a search's pattern (one line, at most 80 characters), a command's
+    /// program (and git's subcommand). Nothing else of the input is kept.
+    public static func action(tool: String, input: [String: Any]) -> LiveAction {
+        let name = tool.hasPrefix("mcp__") ? (tool.components(separatedBy: "__").last ?? tool) : tool
+        let file = (input["file_path"] as? String) ?? (name == "Read" ? nil : input["path"] as? String)
+        switch name {
+        case "Read": return LiveAction(.read, file)
+        case "Grep", "Glob":
+            let pattern = (input["pattern"] as? String).map { String($0.split(whereSeparator: \.isNewline).first ?? "").prefix(80) }.map(String.init)
+            return LiveAction(.search, pattern.flatMap { $0.isEmpty ? nil : $0 })
+        case "Bash": return LiveAction(.run, program(input["command"] as? String ?? ""))
+        case "Write", "Edit": return LiveAction(.write, file)
+        case "Agent", "Task": return LiveAction(.start)
+        default: return LiveAction(.other, name)
+        }
+    }
+
+    /// "git diff" for `git -C x diff --stat`, "grep" for `/usr/bin/grep -n y`; nil for an empty command.
+    public static func program(_ command: String) -> String? {
+        let words = command.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).map(String.init)
+        guard let first = words.first.map({ $0.components(separatedBy: "/").last ?? $0 }), !first.isEmpty else { return nil }
+        guard first == "git" else { return first }
+        var i = 1
+        while i < words.count {
+            let w = words[i]
+            if w == "-C" || w == "-c" { i += 2; continue }
+            if w.hasPrefix("-") { i += 1; continue }
+            return "git " + w
+        }
+        return "git"
+    }
 }
 
 /// Keeps the byte offsets and what was seen so far for one review. Call `update` from one queue at a time.
@@ -138,6 +192,8 @@ public final class ReviewLiveTracker: @unchecked Sendable {
         var tail = JSONLTail()
         /// Nil until the first line is read; `.some(nil)` for a file that is no lens reviewer (the final check).
         var key: LensReportName??
+        /// Its prompt names the gate file: the final check.
+        var isFinal = false
         var agent = LiveAgent()
     }
 
@@ -164,7 +220,10 @@ public final class ReviewLiveTracker: @unchecked Sendable {
         for url in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "jsonl" {
             var state = files[url.lastPathComponent] ?? FileState()
             let lines = state.tail.readNew(url)
-            if state.key == nil, let first = lines.first { state.key = .some(LensReportName.fromPrompt(first)) }
+            if state.key == nil, let first = lines.first {
+                state.key = .some(LensReportName.fromPrompt(first))
+                state.isFinal = state.key! == nil && first.prefix(1 << 18).range(of: Data("gate.json".utf8)) != nil
+            }
             fold(lines: lines, into: &state, timesKey: url.lastPathComponent)
             files[url.lastPathComponent] = state
         }
@@ -179,9 +238,17 @@ public final class ReviewLiveTracker: @unchecked Sendable {
         live.mainLastAt = main.agent.lastAt > 0 ? main.agent.lastAt : nil
         live.mainSteps = main.agent.steps
         live.mainDoing = main.agent.doing
-        for state in files.values {
+        live.mainAction = main.agent.action
+        live.mainTimes = times["main"] ?? []
+        for (name, state) in files {
+            var agent = state.agent
+            agent.times = times[name] ?? []
+            if state.isFinal {
+                if live.finalCheck == nil || agent.lastAt > live.finalCheck!.lastAt { live.finalCheck = agent }
+                continue
+            }
             guard let outer = state.key, let key = outer else { continue }
-            live.agents[LivePassKey(area: key.area, chunk: key.chunk, pass: key.pass)] = state.agent
+            live.agents[LivePassKey(area: key.area, chunk: key.chunk, pass: key.pass)] = agent
         }
         return live
     }
@@ -215,6 +282,7 @@ public final class ReviewLiveTracker: @unchecked Sendable {
                     if at > 0 { times[timesKey, default: []].append(at) }
                     if let file, tool == "Read" || tool == "Grep" || tool == "Glob" { state.agent.reads.insert(file) }
                     state.agent.doing = LiveWords.doing(tool: tool, file: file, command: input["command"] as? String)
+                    state.agent.action = LiveWords.action(tool: tool, input: input)
                 }
                 if usedTool { state.agent.ended = false }
                 else if message["stop_reason"] as? String == "end_turn" { state.agent.ended = true }

@@ -66,6 +66,10 @@ public struct ReviewerRowInfo: Sendable, Equatable {
     /// Files of the ledger its session has opened.
     public var filesRead = 0
     public var lastAt: Double = 0
+    /// Its session's tool calls: how many, their times (last quarter hour) and the newest, for the activity lanes.
+    public var steps = 0
+    public var stepTimes: [Double] = []
+    public var action: LiveAction?
 
     public var title: String {
         let name = area.prefix(1).uppercased() + area.dropFirst()
@@ -332,6 +336,9 @@ public struct ReviewProgress: Sendable, Equatable {
                 row.filesRead = agent.map { Set($0.reads.compactMap { ledgerPath($0, in: ledger.paths) }).count } ?? 0
                 row.doing = agent?.doing
                 row.lastAt = agent?.lastAt ?? 0
+                row.steps = agent?.steps ?? 0
+                row.stepTimes = agent?.times ?? []
+                row.action = agent?.action
                 if reportPass == pass, let text = try? String(contentsOf: folder.appendingPathComponent(LensReportName(area: area, chunk: dispatch.chunk, pass: pass).file), encoding: .utf8) {
                     let report = lens(text)
                     let listed = report.paths.filter { ledger.paths.contains($0) }
