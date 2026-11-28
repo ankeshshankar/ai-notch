@@ -256,9 +256,14 @@ final class PRReviewStore: ObservableObject {
 
     /// "Review now" / "Re-review": queued for the pull request's head; a follow-up when an
     /// older commit has a finished review, unless `full`. My own pull request is reviewed here too (for me only).
-    func reviewNow(_ pr: PullRequest, full: Bool = false) {
+    func reviewNow(_ pr: PullRequest, full: Bool = false, model: ReviewModel? = nil) {
         guard Self.supports(pr) || Self.supportsOwn(pr), let head = pr.head else { return }
-        enqueue(pr.ref, head: head, auto: false, full: full, own: pr.role == .mine, isDraft: pr.isDraft)
+        enqueue(pr.ref, head: head, auto: false, full: full, own: pr.role == .mine, isDraft: pr.isDraft, model: model)
+    }
+
+    /// The model a review of this pull request starts on now: its last one, else the default from Setup.
+    func nextModel(for pr: PullRequest) -> ReviewModel {
+        ReviewModel.resolve(picked: nil, last: ledger.lastModel(pr.ref.key), fallback: ReviewModel.loadDefault())
     }
 
     /// "Review a branch…": a branch of a known repository against its target, for me only.
@@ -317,7 +322,8 @@ final class PRReviewStore: ObservableObject {
     }
 
     private func enqueue(_ ref: PullRequestRef, head: String, auto: Bool, resumed: Bool = false, full: Bool = false, own: Bool = false,
-                         branch: BranchTarget? = nil, isDraft: Bool = false) {
+                         branch: BranchTarget? = nil, isDraft: Bool = false, model: ReviewModel? = nil) {
+        var picked = model
         if let existing = ledger.record(ref.key, head: head), existing.isActive { return }
         // One pass per head: never a second while one of its own is queued or running.
         if queue.contains(where: { $0.ref == ref && $0.head == head }) || (running?.ref == ref && running?.head == head) { return }
@@ -329,11 +335,13 @@ final class PRReviewStore: ObservableObject {
             let merged = ReviewQueueRules.merged(old: .init(key: ref.key, head: old.head, auto: old.auto, full: old.full, own: old.own),
                                                  new: .init(key: ref.key, head: head, auto: auto, full: full, own: own))
             auto = merged.auto; full = merged.full; own = merged.own
-            if let waiting = ledger.record(ref.key, head: old.head), waiting.phase == .queued { ledger.drop(ref.key, head: old.head) }
+            if let waiting = ledger.record(ref.key, head: old.head), waiting.phase == .queued { picked = picked ?? waiting.reviewModel; ledger.drop(ref.key, head: old.head) }
             place = at
         }
         var record = ReviewRecord(key: ref.key, head: head, phase: .queued, auto: auto, queuedAt: Date().timeIntervalSince1970)
         record.posted = nil
+        // A pick, else this pull request's last model (a re-review and a follow-up reuse it), else the default.
+        record.model = ReviewModel.resolve(picked: picked, last: ledger.lastModel(ref.key), fallback: ReviewModel.loadDefault()).rawValue
         if resumed { record.resumed = true }
         if branch == nil, case .followUp(let found) = ReviewPolicy.plan(key: ref.key, head: head, ledger: ledger, full: full) {
             // What the row shows while it waits; the real call is made when its turn comes (`pump`).
@@ -388,7 +396,7 @@ final class PRReviewStore: ObservableObject {
         let runner = PRReviewRunner()
         self.runner = runner
         let folder = Self.folder(job.ref, head: job.head)
-        var spec = PRReviewRunner.Job(ref: job.ref, head: job.head, repoPath: repo, dir: folder, token: token, branch: job.branch)
+        var spec = PRReviewRunner.Job(ref: job.ref, head: job.head, repoPath: repo, dir: folder, token: token, branch: job.branch, model: record.reviewModel)
         let done: @Sendable (PRReviewRunner.Outcome) -> Void = { [weak self] outcome in
             Task { @MainActor in self?.finish(job.ref, head: job.head, outcome: outcome) }
         }
@@ -505,7 +513,7 @@ final class PRReviewStore: ObservableObject {
             let parsed = ReplyBlocks.parse(output.text)
             if !parsed.analyses.isEmpty {
                 var file = ReplyFiles.load(folder)
-                file.apply(parsed.analyses, model: ReviewModels.full)
+                file.apply(parsed.analyses, model: existing.reviewModel.rawValue)
                 ReplyFiles.save(file, folder: folder)
             }
         }

@@ -219,6 +219,8 @@ public struct ReviewRecord: Codable, Sendable, Equatable {
     public var supersededBy: String?
     /// The merge gate the run wrote (`gate.json`, or a follow-up's `gate` and `reasons`); nil = none, so today's rules apply.
     public var mergeGate: GateFile?
+    /// The model the run was asked for (`ReviewModel` id); nil on a record from before the picker, read as Opus.
+    public var model: String?
 
     public init(key: String, head: String, phase: ReviewPhase, auto: Bool, queuedAt: Double) {
         self.key = key
@@ -405,7 +407,7 @@ public enum ReviewGate: Equatable, Sendable {
 /// The model ids of the review cycle (the contract names them): Opus for the review, the follow-up and the re-read
 /// of a disagreement, Haiku for the first read of the author's replies.
 public enum ReviewModels {
-    public static let full = "claude-opus-5-5"
+    public static let full = ReviewModel.opus.rawValue
     public static let replies = "claude-haiku-5-5"
     public static let reread = full
 }
@@ -523,10 +525,10 @@ public enum ReviewCommand {
     /// own allow rules (git commit, checkout, MCP writes, Edit on skill files) must not widen a
     /// review that reads other people's code. `--agents` supplies the lens and verifier
     /// subagents, which user-level discovery would otherwise have provided.
-    public static func arguments(prNumber: Int, scratch: String, skill: String, agentsJSON: String, hookCommand: String? = nil, home: String = NSHomeDirectory(), skillName: String = ReviewNames.defaultSkill, branch: BranchTarget? = nil, extra: [String] = []) -> [String] {
+    public static func arguments(prNumber: Int, scratch: String, skill: String, agentsJSON: String, hookCommand: String? = nil, home: String = NSHomeDirectory(), skillName: String = ReviewNames.defaultSkill, branch: BranchTarget? = nil, extra: [String] = [], model: ReviewModel = .standard) -> [String] {
         let bbget = bbGetPath(home: home)
         return ["-p", prompt(prNumber: prNumber, scratch: scratch, skill: skill, bbget: bbget, branch: branch, extra: extra),
-         "--model", ReviewModels.full,
+         "--model", model.rawValue,
          "--setting-sources", ""] + (hookCommand.map { ["--settings", observeHooksJSON(command: $0)] } ?? []) + [
          "--agents", agentsJSON,
          "--add-dir"] + extraDirectories(scratch: scratch, home: home, skill: skillName) + [

@@ -27,6 +27,8 @@ final class PRReviewRunner: @unchecked Sendable {
         var replyRead: ReplyReadJob? = nil
         /// Dev replay: extra prompt lines, and the worktree made at `head` before the run.
         var replayLines: [String] = []
+        /// The model the review or follow-up runs on (a read of replies has its own, in `replyRead`).
+        var model: ReviewModel = .standard
     }
 
     struct ReplyReadJob: Sendable {
@@ -250,7 +252,7 @@ final class PRReviewRunner: @unchecked Sendable {
         } else if let followUp = job.followUp {
             switch Self.prepareFollowUp(job, followUp) {
             case .success(let prompt):
-                process.arguments = FollowUp.arguments(scratch: job.dir.path, hookCommand: Self.hookCommand(), prompt: prompt)
+                process.arguments = FollowUp.arguments(scratch: job.dir.path, hookCommand: Self.hookCommand(), prompt: prompt, model: job.model.rawValue)
             case .failure(let failure):
                 return .failed(failure.message)
             }
@@ -262,10 +264,13 @@ final class PRReviewRunner: @unchecked Sendable {
             guard agents.count == 2 else { return .failed("the \(names.lens) or \(names.verifier) agent is missing (Setup, Pull requests)") }
             if job.branch != nil { _ = PRChatRunner.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.branch!.head) }
             if !job.replayLines.isEmpty { _ = PRChatRunner.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.head) }
-            process.arguments = ReviewCommand.arguments(prNumber: job.ref.id, scratch: job.dir.path, skill: skill, agentsJSON: ReviewAgents.json(files: agents), hookCommand: Self.hookCommand(), skillName: names.skill, branch: job.branch, extra: job.replayLines)
+            process.arguments = ReviewCommand.arguments(prNumber: job.ref.id, scratch: job.dir.path, skill: skill, agentsJSON: ReviewAgents.json(files: agents), hookCommand: Self.hookCommand(), skillName: names.skill, branch: job.branch, extra: job.replayLines, model: job.model)
         }
         process.currentDirectoryURL = URL(fileURLWithPath: job.repoPath, isDirectory: true)
-        process.environment = Self.environment(token: job.token, dir: job.dir.path, title: "PR review #\(job.ref.id) · \(job.ref.repo)")
+        var env = Self.environment(token: job.token, dir: job.dir.path, title: "PR review #\(job.ref.id) · \(job.ref.repo)")
+        // Only a full review has subagents: the pick is forced onto them there (Opus sets nothing).
+        ReviewModel.apply(job.replyRead == nil && job.followUp == nil ? job.model : nil, to: &env)
+        process.environment = env
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = outHandle
         process.standardError = errHandle

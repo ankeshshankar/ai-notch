@@ -1075,6 +1075,11 @@ struct SetupView: View {
                     .textFieldStyle(.roundedBorder).controlSize(.small).frame(width: 190)
             }
             .padding(.vertical, 4)
+            row("Review model", icon: "cpu", tint: Color(red: 0.15, green: 0.52, blue: 1.0),
+                info: ReviewModel.explanation + " The Review button's arrow picks another model for one review; a pull request's re-review and follow-up reuse its last model. Stored on this Mac only.") {
+                ReviewModelSetting()
+            }
+            .padding(.vertical, 4)
             row("Review skill", icon: "text.book.closed.fill", tint: Color(red: 0.15, green: 0.52, blue: 1.0),
                 info: "The names, in your own Claude setup, of the review skill (~/.claude/skills/<name>/SKILL.md) and its two subagents (~/.claude/agents/<name>.md): the one that reviews through a lens and the one that checks the findings. Stored on this Mac only. Letters, digits, - _ . only.") {
                 TextField("Skill", text: Binding(get: { model.reviewNames.skill }, set: { model.reviewNames.skill = $0; model.reviewNames.save() }))

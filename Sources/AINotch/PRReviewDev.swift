@@ -696,6 +696,8 @@ enum PRReviewDev {
             r.reportFile = "report.md"
             r.sessionID = "00000000-0000-4000-8000-00000000000\(ref.id % 10)"
             r.denied = denied
+            // `--model sonnet|fable`: the run's model (without it, no model: a record from before the picker, read as Opus).
+            r.model = value("--model").flatMap { name in ReviewModel.allCases.first { $0.label.lowercased().hasPrefix(name.lowercased()) } }?.rawValue
             return r
         }
         let web = { (id: Int) in PullRequestRef(workspace: "acme", repo: "web-app", id: id) }
@@ -809,6 +811,7 @@ enum PRReviewDev {
             PRHandoff.writePasteboard = { FileHandle.standardError.write(Data("copied-line \($0)\n".utf8)) }
             model.handoff(for: mine).copy(pr: mine, store: store, session: model.session(for: mine))
         }
+        if args.contains("--model-menu") { model.modelMenuOpen = true }
         switch value("--overlay") {
         case "post": model.overlay = .post
         case "approve": model.overlay = .action(.approve)
