@@ -85,8 +85,6 @@ public struct LiveAgent: Sendable, Equatable {
     public var lastAt: Double = 0
     /// "reading cron.service.ts", "searching", "running git": the newest step in plain words.
     public var doing: String?
-    /// The full path of the newest file this pass opened with a Read.
-    public var lastRead: String?
     /// The pass's last message ended its turn.
     public var ended = false
 }
@@ -216,7 +214,6 @@ public final class ReviewLiveTracker: @unchecked Sendable {
                     state.agent.steps += 1
                     if at > 0 { times[timesKey, default: []].append(at) }
                     if let file, tool == "Read" || tool == "Grep" || tool == "Glob" { state.agent.reads.insert(file) }
-                    if let file, tool == "Read" { state.agent.lastRead = file }
                     state.agent.doing = LiveWords.doing(tool: tool, file: file, command: input["command"] as? String)
                 }
                 if usedTool { state.agent.ended = false }

@@ -66,8 +66,6 @@ public struct ReviewerRowInfo: Sendable, Equatable {
     /// Files of the ledger its session has opened.
     public var filesRead = 0
     public var lastAt: Double = 0
-    /// The ledger path of the newest file its session opened; nil when it has opened none (or has no session file).
-    public var currentFile: String?
 
     public var title: String {
         let name = area.prefix(1).uppercased() + area.dropFirst()
@@ -147,9 +145,6 @@ public struct ReviewProgress: Sendable, Equatable {
     public var live: ReviewLive?
     /// `gate.json` is in the folder.
     public var gateWritten = false
-    /// The merge gate `gate.json` states, and when the file was written.
-    public var gate: MergeGate?
-    public var gateAt: Double?
 
     public var reviewersDone: Int { reviewers.filter { $0.state == .done }.count }
     public var reviewersTotal: Int { reviewers.count }
@@ -231,7 +226,6 @@ public struct ReviewProgress: Sendable, Equatable {
         /// Distinct (area, chunk) dispatches, in the ledger's order of first mention.
         var dispatches: [(area: String, chunk: Int)] = []
         var given: [String: Int] = [:]
-        var chunkOf: [String: Int] = [:]
         var count: Int { paths.count }
     }
 
@@ -246,7 +240,6 @@ public struct ReviewProgress: Sendable, Equatable {
             if out.paths.insert(path).inserted { out.ordered.append(path) }
             let chunk = file["chunk"] as? Int ?? 1
             chunkSet.insert(chunk)
-            if out.chunkOf[path] == nil { out.chunkOf[path] = chunk }
             for tag in file["tags"] as? [String] ?? [] { tagCount[tag, default: 0] += 1 }
             for area in file["reviewers"] as? [String] ?? [] {
                 let key = "\(area)-\(chunk)"
@@ -317,7 +310,7 @@ public struct ReviewProgress: Sendable, Equatable {
         var reported = Set<String>()
         var liveFindings = ReportedFindings()
         var cells: [String: ReviewFileCell] = [:]
-        if let ledger { for path in ledger.ordered { cells[path] = ReviewFileCell(path: path, chunk: ledger.chunkOf[path] ?? 1) } }
+        if let ledger { for path in ledger.ordered { cells[path] = ReviewFileCell(path: path) } }
         let names = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
         let sessionsKnown = live.map { $0.found && !$0.agents.isEmpty } ?? false
         if let ledger {
@@ -339,7 +332,6 @@ public struct ReviewProgress: Sendable, Equatable {
                 row.filesRead = agent.map { Set($0.reads.compactMap { ledgerPath($0, in: ledger.paths) }).count } ?? 0
                 row.doing = agent?.doing
                 row.lastAt = agent?.lastAt ?? 0
-                row.currentFile = agent?.lastRead.flatMap { ledgerPath($0, in: ledger.paths) }
                 if reportPass == pass, let text = try? String(contentsOf: folder.appendingPathComponent(LensReportName(area: area, chunk: dispatch.chunk, pass: pass).file), encoding: .utf8) {
                     let report = lens(text)
                     let listed = report.paths.filter { ledger.paths.contains($0) }
@@ -351,7 +343,6 @@ public struct ReviewProgress: Sendable, Equatable {
                     row.filesReported = report.paths.count
                     row.findings = report.findings
                     row.doing = nil
-                    row.currentFile = nil
                 } else if sessionsKnown {
                     if let agent { row.state = agent.ended && now - agent.lastAt > 5 ? .failed : .running }
                     else { row.state = .waiting }
@@ -388,11 +379,6 @@ public struct ReviewProgress: Sendable, Equatable {
         progress.fileMap = (ledger?.ordered ?? []).compactMap { cells[$0] }
         progress.live = live
         progress.gateWritten = names.contains("gate.json")
-        if progress.gateWritten {
-            let url = folder.appendingPathComponent("gate.json")
-            progress.gate = (try? Data(contentsOf: url)).flatMap { GateFile.parse($0) }?.gate
-            progress.gateAt = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date)?.timeIntervalSince1970
-        }
         return progress
     }
 
