@@ -78,6 +78,33 @@ final class FollowGateTests: XCTestCase {
         XCTAssertEqual(log.followUps.last?.reported, .approve)
     }
 
+    /// A second follow-up on the same head (the shape of a real rerun): the earlier pass confirmed the five should-fix cards
+    /// fixed, the earlier gate still names them. They must not come back as "no card to check".
+    func testARerunOnAFixedHeadIsNotCannotVerify() throws {
+        var log = ChatLog()
+        log.cards = (1...5).map { i -> SuggestedComment in var c = card("c\(i)"); c.postedID = 100 + i; c.status = .fixed; return c }
+            + (6...8).map { i -> SuggestedComment in var c = card("c\(i)", .preExisting); c.postedID = 100 + i; c.status = .stillOpen; return c }
+        let earlier = GateFile.parse(Data(#"{"gate":"NOT_READY","reasons":[{"code":"open-should-fix","refs":["c1","c2","c3","c4","c5"]},{"code":"pre-existing","refs":["c6","c7","c8"]}]}"#.utf8))
+        let base = previous(shouldFix: 5)
+        XCTAssertFalse(FollowUp.missingCards(previous: base, log: log), "fixed cards still cover the earlier findings")
+        let data = FollowUp.inputJSON(previousHead: "aaa", newHead: "bbb", previous: base, log: log, existing: [], previousGate: earlier)
+        let o = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cards = try XCTUnwrap(o["cards"] as? [[String: Any]])
+        XCTAssertEqual(cards.count, 8, "every card is listed, the fixed ones marked")
+        XCTAssertEqual(cards.first { $0["id"] as? String == "c1" }?["status"] as? String, "fixed")
+        XCTAssertNil(cards.first { $0["id"] as? String == "c6" }?["status"])
+        let gate = try XCTUnwrap(o["previousGate"] as? [String: Any])
+        let codes = (gate["reasons"] as? [[String: Any]])?.compactMap { $0["code"] as? String }
+        XCTAssertEqual(codes, ["pre-existing"], "the earlier open-should-fix refs were all fixed")
+        XCTAssertTrue(FollowUp.prompt(scratch: "/s", previousHead: "aaa", newHead: "bbb").contains(#"A card with "status": "fixed" was already confirmed fixed"#))
+        // The app's own check, as settle runs it, adds no cannot-verify either.
+        let pass = GateFile.parse(Data(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"pre-existing","refs":["c6","c7","c8"]}]}"#.utf8))
+        let final = FollowUp.finalGate(reported: pass, previous: base.mergeGate, open: log.openFindings, missingCards: FollowUp.missingCards(previous: base, log: log),
+                                       preExistingIDs: ["c6", "c7", "c8"])
+        XCTAssertFalse(final?.reasons.contains { $0.code == "cannot-verify" } ?? true)
+        XCTAssertEqual(final?.gate, .needsLook)
+    }
+
     func testInputCarriesOthersAndThePreviousGate() throws {
         let gate = GateFile.parse(Data(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"ci-none"}],"ci":{"state":"none"}}"#.utf8))
         let data = FollowUp.inputJSON(previousHead: "aaa", newHead: "bbb", previous: previous(), log: ChatLog(), existing: [],

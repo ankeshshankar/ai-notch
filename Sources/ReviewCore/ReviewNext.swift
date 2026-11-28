@@ -206,9 +206,12 @@ public enum FollowUp {
     public static func inputJSON(previousHead: String, newHead: String, previous: ReviewRecord, log: ChatLog, existing: [ExistingComment], replyThreads: [ReplyThread] = [],
                                  othersOpen: [ExistingComment] = [], previousGate: GateFile? = nil, mergesSkipped: Int = 0) -> Data {
         var cards: [[String: Any]] = []
-        for card in log.cards where card.status != .fixed {
+        // Cards an earlier follow-up confirmed fixed go in too, marked: without them a rerun on the same head sees the
+        // earlier gate's findings with no card and calls them unverifiable.
+        for card in log.cards {
             var object: [String: Any] = ["id": card.id, "severity": card.severity.rawValue, "body": card.body,
                                          "state": card.isPosted ? "posted" : card.include ? "added" : "skipped"]
+            if card.status == .fixed { object["status"] = "fixed" }
             if let path = card.path { object["path"] = path }
             if let line = card.line { object["line"] = line }
             if let title = card.title { object["title"] = title }
@@ -232,7 +235,7 @@ public enum FollowUp {
             if let line = c.line { o["line"] = line }
             return o
         }
-        if let previousGate { object["previousGate"] = previousGate.contractJSON }
+        if let previousGate { object["previousGate"] = previousGate.withoutFixed(log.cards).contractJSON }
         if mergesSkipped > 0 { object["mergeCommitsSkipped"] = mergesSkipped }
         return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])) ?? Data("{}".utf8)
     }
@@ -254,7 +257,7 @@ public enum FollowUp {
 
         Do this:
         1. Read followup-input.json and every part of the diff.
-        2. For every card in followup-input.json that is posted or added, look at the diff and at the code now at its path and line, and decide: "fixed" (the problem is gone), "still_open" (it is still there) or "unclear" (you cannot tell). One short reason, with file:line. Before you write "fixed", read the code at that path and line at the new head a second time, on its own, and write "confirmed": true only if the problem is really gone; otherwise it is still_open or unclear. If the earlier review had open blocking or should-fix findings (pre-existing findings do not count here) but followup-input.json has no card for them, you cannot check them: the gate is NEEDS_LOOK with the reason "cannot-verify", never APPROVE.
+        2. For every card in followup-input.json that is posted or added, look at the diff and at the code now at its path and line, and decide: "fixed" (the problem is gone), "still_open" (it is still there) or "unclear" (you cannot tell). One short reason, with file:line. Before you write "fixed", read the code at that path and line at the new head a second time, on its own, and write "confirmed": true only if the problem is really gone; otherwise it is still_open or unclear. A card with "status": "fixed" was already confirmed fixed by an earlier follow-up: do not check it again and leave it out of "comments"; it is covered, not missing. If the earlier review had open blocking or should-fix findings (pre-existing findings do not count here) but followup-input.json has no card for them, you cannot check them: the gate is NEEDS_LOOK with the reason "cannot-verify", never APPROVE.
         3. Look for new problems introduced by the new commits only (same bar as before: blocking, should-fix, nit; a defect that was already in the base is pre-existing). Do not repeat an earlier card or a comment already on the pull request, and do not re-review code the new commits did not change.
         4. Write \(scratch)/followup.json with the Write tool, exactly: {"verdict": "APPROVE" or "REQUEST CHANGES", "summary": "two sentences", "gate": "READY" | "NOT_READY" | "NEEDS_LOOK", "reasons": [{"code": "open-blocking", "text": "one short line", "refs": ["c1"]}], "othersOpen": [{"id": 123, "author": "name", "asks": true, "severity": "critical" | "major" | "minor" | "unknown"}], "comments": [{"id": "c1", "status": "fixed" | "still_open" | "unclear", "confirmed": true, "reason": "one line", "path": "src/a.ts", "line": 12}], "new": [{"id": "f1", "severity": "blocking" | "should-fix" | "pre-existing" | "nit", "path": "src/a.ts", "line": 12, "title": "five words", "body": "the pull request comment", "suggestion": "optional: the exact new code for that one line"}]}. Verdict is REQUEST CHANGES when any blocking or should-fix problem is still open or new; otherwise APPROVE. Gate: NOT_READY when a blocking or should-fix problem is open or new, or an unresolved critical or major comment from someone else is open; NEEDS_LOOK when none of that but something could not be checked, or an unresolved minor or unknown comment from someone else is open; READY otherwise. A card with severity "pre-existing" (a defect already in the base, not introduced by this PR) never counts as open blocking or should-fix: while it is still open it gives the reason "pre-existing" (NEEDS_LOOK at most), with its card id in refs, and it does not make the verdict REQUEST CHANGES. Reason codes: open-blocking, open-should-fix, others-open, cannot-verify, pre-existing (only when a pre-existing card is open). VERDICT is APPROVE only when the gate is READY.
         5. Reply with a short report (what was fixed, what is still open, what is new) ending in a line `VERDICT: APPROVE` or `VERDICT: REQUEST CHANGES`.\(repliesStep)

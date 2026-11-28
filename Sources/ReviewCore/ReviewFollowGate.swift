@@ -19,13 +19,32 @@ extension GateFile {
     }
 }
 
+extension GateFile {
+    /// The gate as a later pass reads it: open-blocking / open-should-fix refs that name a card already fixed are taken
+    /// out (a reason left with no refs goes), so the pass is not asked to verify what is already confirmed.
+    public func withoutFixed(_ cards: [SuggestedComment]) -> GateFile {
+        let fixed = Set(cards.filter { $0.status == .fixed }.flatMap { [$0.id] + ($0.finding.map { [$0] } ?? []) })
+        guard !fixed.isEmpty else { return self }
+        var copy = self
+        copy.reasons = reasons.compactMap { reason in
+            guard ["open-blocking", "open-should-fix"].contains(reason.code), !reason.refs.isEmpty else { return reason }
+            let left = reason.refs.filter { !fixed.contains($0) }
+            if left.isEmpty { return nil }
+            return left.count == reason.refs.count ? reason : GateReason(code: reason.code, text: "", refs: left)
+        }
+        copy.stated = GateRule.decide(copy)
+        return copy
+    }
+}
+
 extension FollowUp {
     /// The previous review counted open blocking or should-fix findings that the cards in the input do not cover
     /// (a card missing, or never made): the pass cannot check them, so it must not approve. Pre-existing findings
     /// are their own count and never take part.
     public static func missingCards(previous: ReviewRecord?, log: ChatLog) -> Bool {
         guard let findings = previous?.findings else { return false }
-        let cards = log.cards.filter { $0.status != .fixed && ($0.severity == .blocking || $0.severity == .shouldFix) }.count
+        // A card an earlier follow-up marked fixed still covers its finding (a rerun on the same head reads that head's cards).
+        let cards = log.cards.filter { $0.severity == .blocking || $0.severity == .shouldFix }.count
         return findings.blocking + findings.shouldFix > cards
     }
 
