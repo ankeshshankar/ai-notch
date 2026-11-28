@@ -69,12 +69,12 @@ extension FollowUp {
         }
         var seen = Set<String>()
         gate.reasons = gate.reasons.filter { seen.insert($0.code).inserted || $0.code != "pre-existing" }
-        if remapped { gate.stated = GateRule.decide(codes: Set(gate.reasons.map(\.code))) }
+        if remapped { gate.stated = GateRule.decide(gate) }
         gate.hasPreExisting = open.preExisting > 0
         if open.preExisting > 0 { add("pre-existing", "\(open.preExisting) problem\(open.preExisting == 1 ? "" : "s") that were there before this PR") }
         else if gate.reasons.contains(where: { $0.code == "pre-existing" }) {
             gate.reasons.removeAll { $0.code == "pre-existing" }
-            gate.stated = GateRule.decide(codes: Set(gate.reasons.map(\.code)))
+            gate.stated = GateRule.decide(gate)
         }
         if reported == nil { add("cannot-verify", "The follow-up wrote no merge gate.") }
         if open.blocking > 0 { add("open-blocking", "\(open.blocking) blocking finding\(open.blocking == 1 ? "" : "s") open") }

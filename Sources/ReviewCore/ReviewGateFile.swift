@@ -42,9 +42,9 @@ public enum MergeGate: String, Codable, Sendable, Equatable {
 /// The closed list of reason codes, in plain words.
 public enum GateCode {
     public static let notReady: Set<String> = ["open-blocking", "open-should-fix", "ci-red", "tests-missing", "pack-check-failed", "others-open"]
-    public static let needsLook: Set<String> = ["unread-files", "ci-running", "ci-none", "cannot-verify-risky", "generic-pack", "pre-existing"]
+    public static let needsLook: Set<String> = ["unread-files", "ci-running", "ci-none", "cannot-verify-risky", "generic-pack", "pre-existing", "others-minor"]
     public static let all: [String] = ["open-blocking", "open-should-fix", "unread-files", "ci-red", "ci-running", "ci-none", "tests-missing",
-                                       "pack-check-failed", "others-open", "cannot-verify-risky", "cannot-verify", "generic-pack", "pre-existing"]
+                                       "pack-check-failed", "others-open", "others-minor", "cannot-verify-risky", "cannot-verify", "generic-pack", "pre-existing"]
 
     public static func label(_ code: String) -> String {
         switch code {
@@ -57,6 +57,7 @@ public enum GateCode {
         case "tests-missing": return "Changed behaviour has no tests"
         case "pack-check-failed": return "A repo check failed"
         case "others-open": return "Others have unresolved comments"
+        case "others-minor": return "Others have unresolved minor comments"
         case "cannot-verify-risky": return "A risky change could not be verified"
         case "cannot-verify": return "Something could not be verified"
         case "generic-pack": return "No checklist for this repo"
@@ -171,7 +172,11 @@ public struct GateFile: Codable, Sendable, Equatable {
 
     /// The reasons shown: the file's own, plus any the facts add that it left out.
     public var shownReasons: [GateReason] {
-        var out = reasons.filter { GateRule.isBacked($0.code, in: self) }
+        var out = reasons.compactMap { reason -> GateReason? in
+            if GateRule.isBacked(reason.code, in: self) { return reason }
+            // Others' comments, none critical or major: still listed, as the looking reason.
+            return reason.code == "others-open" ? GateReason(code: "others-minor", text: reason.text, refs: reason.refs) : nil
+        }
         for code in GateRule.derivedCodes(self) where !out.contains(where: { $0.code == code }) { out.append(GateReason(code: code)) }
         return out
     }
@@ -311,12 +316,15 @@ public enum GateRule {
         case "pack-check-failed": return file.packChecks.contains { $0.state == "fail" }
         case "cannot-verify-risky": return file.cannotVerify.contains(where: \.risky)
         case "pre-existing": return file.hasPreExisting || (file.reasons.first { $0.code == code }?.refs.isEmpty == false)
+        // NOT_READY only for a critical or major comment (the skill's rule); a minor or unknown one is "others-minor".
+        case "others-open": return file.othersOpen.contains(where: \.isHard)
         default: return true
         }
     }
 
     public static func decide(_ file: GateFile) -> MergeGate {
-        let codes = Set(file.reasons.map(\.code).filter { isBacked($0, in: file) }).union(derivedCodes(file))
+        var codes = Set(file.reasons.map(\.code).filter { isBacked($0, in: file) }).union(derivedCodes(file))
+        if file.reasons.contains(where: { $0.code == "others-open" }), !codes.contains("others-open") { codes.insert("others-minor") }
         return decide(codes: codes, softOthers: file.othersOpen.contains { !$0.isHard })
     }
 

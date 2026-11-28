@@ -131,7 +131,7 @@ extension PRReviewDev {
         for code in GateCode.all {
             let want: MergeGate = GateCode.notReady.contains(code) ? .notReady : GateCode.needsLook.contains(code) ? .needsLook : .ready
             // A code that needs a fact is given it (reason hygiene): a failed check, a risky item, a pre-existing finding.
-            let facts = code == "pack-check-failed" ? #","packChecks":[{"id":"x","state":"fail","text":"t"}]"# : code == "cannot-verify-risky" ? #","cannotVerify":[{"path":"a","what":"w","risky":true}]"# : ""
+            let facts = code == "pack-check-failed" ? #","packChecks":[{"id":"x","state":"fail","text":"t"}]"# : code == "cannot-verify-risky" ? #","cannotVerify":[{"path":"a","what":"w","risky":true}]"# : code == "others-open" ? #","othersOpen":[{"id":1,"author":"a","asks":true,"severity":"major"}]"# : ""
             let refs = code == "pre-existing" ? #","refs":["F2"]"# : ""
             let file = GateFile.parse(Data("{\"gate\":\"READY\",\"reasons\":[{\"code\":\"\(code)\"\(refs)}],\"ci\":{\"state\":\"green\"}\(facts)}".utf8))
             if file?.gate != want { wrong.append(code) }

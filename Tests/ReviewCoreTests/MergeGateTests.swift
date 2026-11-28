@@ -40,6 +40,22 @@ final class MergeGateTests: XCTestCase {
         XCTAssertEqual(Set(GateCode.all), GateCode.notReady.union(GateCode.needsLook).union(["cannot-verify"]))
     }
 
+    /// The shape of a real follow-up: the pass judged the only open bot comment minor and wrote NEEDS_LOOK with an
+    /// "others-open" reason. That is NEEDS_LOOK, listed as minor, never NOT_READY; a major one still is.
+    func testAMinorOthersOpenReasonIsNeedsLookNotNotReady() throws {
+        let minor = try XCTUnwrap(gate(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"others-open","text":"A bot comment is still unresolved","refs":["501"]}],"othersOpen":[{"id":500,"author":"Lint Bot","asks":false,"severity":"unknown"},{"id":501,"author":"Lint Bot","asks":true,"severity":"minor"}]}"#))
+        XCTAssertEqual(minor.gate, .needsLook)
+        XCTAssertEqual(minor.shownReasons.map(\.code), ["others-minor"])
+        XCTAssertEqual(minor.shownReasons.first?.text, "A bot comment is still unresolved")
+        let unlisted = try XCTUnwrap(gate(#"{"gate":"READY","reasons":[{"code":"others-open"}]}"#))
+        XCTAssertEqual(unlisted.gate, .needsLook, "an others-open reason with no list is never READY")
+        let major = try XCTUnwrap(gate(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"others-open","refs":["9"]}],"othersOpen":[{"id":9,"author":"Sam Lee","asks":true,"severity":"major"}]}"#))
+        XCTAssertEqual(major.gate, .notReady)
+        // Through the follow-up's own gate too, with pre-existing cards open (the rerun's shape).
+        let final = FollowUp.finalGate(reported: minor, previous: nil, open: ReviewFindings(blocking: 0, shouldFix: 0, nits: 0, preExisting: 3), missingCards: false)
+        XCTAssertEqual(final?.gate, .needsLook)
+    }
+
     func testAMildFileIsNeverTrustedOverItsFacts() throws {
         // Says READY, but a pipeline is red, files are unread, and a major comment is open.
         let ready = try XCTUnwrap(gate(#"{"gate":"READY","ci":{"state":"red"},"coverage":{"files":3,"read":2,"unread":["z"]}}"#))
