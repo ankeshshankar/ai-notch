@@ -23,7 +23,6 @@ struct ReviewCorePage: View {
     @State private var pane = CGSize.zero
 
     private static let pad = 14.0
-    @State private var pictureH = 0.0
 
     var body: some View {
         ScrollView(.vertical) {
@@ -55,7 +54,7 @@ struct ReviewCorePage: View {
             } else {
                 switch fit.mode {
                 case .wide: wide(diagram, fit: fit, now: now, width: width)
-                case .tall: tall(diagram, fit: fit, now: now, width: width, height: height)
+                case .tall: tall(diagram, fit: fit, now: now, width: width)
                 case .compact: compact(diagram)
                 }
             }
@@ -75,48 +74,17 @@ struct ReviewCorePage: View {
         }
     }
 
-    private func tall(_ diagram: CoreDiagram, fit: CoreFit, now: Double, width: Double, height: Double) -> some View {
-        let live = CoreFeed.items(progress: progress, now: now, limit: 12).count
-        let found = progress.reportedFindings(limit: 40)
-        let avail = height - (pictureH > 0 ? pictureH : fit.height) - 12 - 8
-        func make(_ zoom: Double) -> CoreTallPlan {
-            CoreTallPlan.make(avail: avail / zoom, width: width / zoom, live: live, kinds: diagram.arcs.count,
-                              findings: found.shown.count, files: progress.fileMap.count, hasReviewers: !progress.reviewers.isEmpty)
-        }
-        // Little to show: the sections are drawn bigger, so the pane is used rather than left empty.
-        let first = make(1)
-        let zoom = min(1.7, max(1, avail / max(first.used, 1)))
-        let plan = zoom > 1.03 ? make(zoom) : first
-        let z = zoom > 1.03 ? zoom : 1
-        return VStack(alignment: .leading, spacing: 12) {
+    private func tall(_ diagram: CoreDiagram, fit: CoreFit, now: Double, width: Double) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             picture(diagram, fit: fit).frame(maxWidth: .infinity)
-                .onGeometryChange(for: Double.self) { Double($0.size.height) } action: { pictureH = $0 }
-            lower(diagram, plan: plan, now: now, width: width / z, minHeight: max(0, avail) / z)
-                .frame(width: width / z, height: z > 1 ? max(0, avail) / z : nil, alignment: .topLeading)
-                .scaleEffect(z, anchor: .topLeading)
-                .frame(width: width, height: z > 1 ? max(0, avail) : nil, alignment: .topLeading)
-                .frame(minHeight: max(0, avail), alignment: .topLeading)
-        }
-    }
-
-    private func lower(_ diagram: CoreDiagram, plan: CoreTallPlan, now: Double, width: Double, minHeight: Double) -> some View {
-        VStack(alignment: .leading, spacing: plan.gap) {
-            Color.clear.frame(height: 0)
-            HStack(alignment: .top, spacing: 12) {
-                CoreLiveCard(progress: progress, diagram: diagram, now: now, limit: plan.live, fill: true, pitch: plan.pitch)
-                VStack(spacing: 12) {
-                    CoreReviewCard(progress: progress, diagram: diagram, spread: true)
-                    CoreGateCard(diagram: diagram)
-                }
-                .frame(width: min(320, max(240, width * 0.34)))
+            // The three cards in a row while they fit side by side, else stacked.
+            if width >= 640 {
+                HStack(alignment: .top, spacing: 12) { cards(diagram, now: now) }
+            } else {
+                VStack(spacing: 12) { cards(diagram, now: now) }
             }
-            .frame(minHeight: CoreTallPlan.cardsMin + plan.cardsExtra, alignment: .top)
-            .fixedSize(horizontal: false, vertical: true)
-            if plan.kinds { CoreKindCard(progress: progress, diagram: diagram, pitch: plan.pitch) }
-            if plan.findings { CoreFindingsList(progress: progress, final: diagram.decided != nil, rows: plan.findingRows, detail: plan.detail, pitch: plan.pitch) }
-            if plan.files { CoreCard(title: "Files", grow: true) { FileMapView(cells: progress.fileMap, reported: progress.filesReported, stopped: diagram.stopped, maxHeight: plan.fileHeight)  } }
+            if !progress.reviewers.isEmpty { CoreFindingsList(progress: progress, final: diagram.decided != nil) }
         }
-        .frame(minHeight: minHeight, alignment: .top)
     }
 
     private func compact(_ diagram: CoreDiagram) -> some View {
@@ -139,10 +107,6 @@ struct CoreCard<Content: View>: View {
     var title: String
     var dashed = false
     var accessory: AnyView? = nil
-    /// Take all the height the layout offers (the tall page lines the cards of a row up).
-    var fill = false
-    /// Takes any height left over in a taller layout (a spacer under the content).
-    var grow = false
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -153,10 +117,9 @@ struct CoreCard<Content: View>: View {
                 Spacer(minLength: 0)
             }
             content
-            if grow { Spacer(minLength: 0) }
         }
         .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(dashed ? Color.clear : Palette.card))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .strokeBorder(Palette.ink3.opacity(dashed ? 0.55 : 0.18), style: StrokeStyle(lineWidth: 1, dash: dashed ? [4, 4] : [])))
@@ -167,20 +130,15 @@ struct CoreLiveCard: View {
     var progress: ReviewProgress
     var diagram: CoreDiagram
     var now: Double
-    /// How many rows to show; a tall pane shows more.
-    var limit = 5
-    var fill = false
-    /// Extra height per row.
-    var pitch = 0.0
 
     var body: some View {
-        let items = CoreFeed.items(progress: progress, now: now, limit: limit)
+        let items = CoreFeed.items(progress: progress, now: now, limit: 5)
         let running: Bool = { switch diagram.stage { case .preparing, .reviewing, .checking: return true; default: return false } }()
         CoreCard(title: "Live", accessory: AnyView(
             ZStack {
                 if running { LoopLayer(kind: .dot, color: Palette.failedNS, animated: !Motion.reduce) } else { Circle().fill(Palette.ink3.opacity(0.5)) }
             }.frame(width: 6, height: 6)
-        ), fill: fill) {
+        )) {
             if items.isEmpty {
                 Text(diagram.coreTitle.prefix(1) + diagram.coreTitle.dropFirst().lowercased() + "…").font(Typo.label()).foregroundStyle(Palette.ink3)
             }
@@ -194,7 +152,6 @@ struct CoreLiveCard: View {
                     Spacer(minLength: 4)
                     Text(CoreFeed.ago(item.ago)).font(Typo.label(digits: true)).foregroundStyle(Palette.ink3)
                 }
-                .padding(.vertical, pitch / 2)
                 .accessibilityElement(children: .combine)
             }
         }
@@ -204,16 +161,12 @@ struct CoreLiveCard: View {
 struct CoreReviewCard: View {
     var progress: ReviewProgress
     var diagram: CoreDiagram
-    /// Spread the three figures over the card's height (a tall pane gives it more).
-    var spread = false
 
     var body: some View {
         let stats = CoreStats(progress: progress, stopped: diagram.stopped)
-        CoreCard(title: "This review", accessory: AnyView(InfoMark(text: "Files checked are the ones a reviewer's report lists. Findings are what the reviewers wrote so far; the final check re-opens each one in the code and keeps only what it can confirm.")), fill: spread) {
+        CoreCard(title: "This review", accessory: AnyView(InfoMark(text: "Files checked are the ones a reviewer's report lists. Findings are what the reviewers wrote so far; the final check re-opens each one in the code and keeps only what it can confirm."))) {
             stat("\(stats.filesChecked) / \(stats.filesTotal)", "files checked", Palette.done)
-            if spread { Spacer(minLength: 0) }
             stat("\(stats.reading)", "reviewer\(stats.reading == 1 ? "" : "s") reading", Palette.claude)
-            if spread { Spacer(minLength: 0) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(stats.findingsLine).font(Typo.title(.semibold)).foregroundStyle(stats.findings.blocking > 0 ? Palette.failed : stats.findings.shouldFix > 0 ? Palette.waiting : Palette.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -272,16 +225,9 @@ struct CoreGateCard: View {
 struct CoreFindingsList: View {
     var progress: ReviewProgress
     var final: Bool
-    /// How many rows fit before the list scrolls inside its card.
-    var rows = 8
-    /// Show the line after each finding (its fix) when there is room.
-    var detail = false
-    var pitch = 0.0
 
     var body: some View {
-        let list = progress.reportedFindings(limit: rows >= 8 ? 40 : 8)
-        let scrolls = rows < list.shown.count
-        let rowHeight = CoreTallPlan.findingRow(detail: detail) + pitch
+        let list = progress.reportedFindings(limit: 8)
         CoreCard(title: "Findings so far", accessory: AnyView(HStack(spacing: 4) {
             if !final { Text("not yet confirmed by the final check").font(Typo.label(.medium)).foregroundStyle(Palette.waiting) }
             InfoMark(text: "What the reviewers wrote in their finished reports, worst first. The final check re-opens each one in the code and drops what it cannot confirm; only what it keeps becomes a comment.")
@@ -289,20 +235,7 @@ struct CoreFindingsList: View {
             if list.shown.isEmpty {
                 Text("None reported yet.").font(Typo.label()).foregroundStyle(Palette.ink3)
             }
-            if scrolls {
-                ScrollView(.vertical) { rowsView(list.shown) }
-                    .scrollIndicators(.hidden)
-                    .frame(height: rowHeight * Double(rows))
-            } else {
-                rowsView(list.shown)
-            }
-            if list.more > 0 { Text("+ \(list.more) more").font(Typo.label()).foregroundStyle(Palette.ink3) }
-        }
-    }
-
-    private func rowsView(_ shown: [ReportedFinding]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(shown.enumerated()), id: \.offset) { _, f in
+            ForEach(Array(list.shown.enumerated()), id: \.offset) { _, f in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(f.severity.words.prefix(1).uppercased() + f.severity.words.dropFirst())
                         .font(Typo.label(.semibold)).foregroundStyle(ReviewTone.severity(f.severity))
@@ -311,125 +244,13 @@ struct CoreFindingsList: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(f.title).font(Typo.body(.medium)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
                         Text(f.path + (f.line.map { ":\($0)" } ?? "")).font(Typo.label(mono: true)).foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
-                        if detail, !f.detail.isEmpty { Text(f.detail).font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.tail) }
                     }
                     Spacer(minLength: 6)
                     Text(f.reviewer).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
-                .padding(.vertical, 4 + pitch / 2)
             }
+            if list.more > 0 { Text("+ \(list.more) more").font(Typo.label()).foregroundStyle(Palette.ink3) }
         }
-    }
-}
-
-// MARK: By kind
-
-/// One row per kind of reviewer: how far it is, how many are reading, what it found. The same numbers as the ring's arcs.
-struct CoreKindCard: View {
-    var progress: ReviewProgress
-    var diagram: CoreDiagram
-    var pitch = 0.0
-
-    var body: some View {
-        CoreCard(title: "By kind") {
-            ForEach(Array(diagram.arcs.enumerated()), id: \.offset) { _, arc in
-                let found = progress.reported.filter { $0.area == arc.area }
-                HStack(spacing: 10) {
-                    Text(arc.name).font(Typo.body(.semibold)).foregroundStyle(Palette.ink).lineLimit(1).frame(width: 96, alignment: .leading)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Palette.ink3.opacity(0.2))
-                            Capsule().fill(CoreTone.arc(arc.state)).frame(width: geo.size.width * Double(arc.done) / Double(max(arc.total, 1)))
-                        }
-                    }
-                    .frame(height: 6)
-                    Text("\(arc.done) / \(arc.total)").font(Typo.label(digits: true)).foregroundStyle(Palette.ink2).frame(width: 52, alignment: .trailing)
-                    Text(arc.reading > 0 ? "\(arc.reading) reading" : "").font(Typo.label()).foregroundStyle(Palette.claude).frame(width: 66, alignment: .leading)
-                    HStack(spacing: 4) {
-                        pill(found.filter { $0.severity == .blocking }.count, .blocking)
-                        pill(found.filter { $0.severity == .shouldFix }.count, .shouldFix)
-                        pill(found.filter { $0.severity == .nit }.count, .nit)
-                    }
-                    .frame(width: 96, alignment: .trailing)
-                }
-                .padding(.vertical, pitch / 2)
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-
-    @ViewBuilder private func pill(_ count: Int, _ severity: FindingSeverity) -> some View {
-        if count > 0 {
-            Text("\(count)").font(Typo.label(.semibold, digits: true)).foregroundStyle(ReviewTone.severity(severity))
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(Capsule().fill(ReviewTone.severity(severity).opacity(0.16)))
-                .help(severity.words)
-        }
-    }
-}
-
-// MARK: How a tall pane is filled
-
-/// What a tall pane shows below the diagram, and how it spends the height: first more rows (live, findings, their detail),
-/// then a bigger file map, then even extra height in every row and an even gap between the sections. Heights are close
-/// estimates; the page scrolls if one is a little off.
-struct CoreTallPlan {
-    var live = 3, findingRows = 1
-    var kinds = false, findings = false, files = false, detail = false
-    var fileHeight = 96.0
-    var pitch = 0.0
-    var gap = 12.0
-    /// Height added to the top cards and the file card once the gaps are as wide as they should get.
-    var cardsExtra = 0.0, filesExtra = 0.0
-    /// The height the sections take before the leftover is spread.
-    var used = 0.0
-
-    static let chrome = 46.0
-    static let liveRow = 38.0, kindRow = 22.0, cardsMin = 258.0
-    static func findingRow(detail: Bool) -> Double { detail ? 62 : 46 }
-
-    static func make(avail: Double, width: Double, live liveAvail: Int, kinds kindCount: Int, findings findingAvail: Int, files fileCount: Int, hasReviewers: Bool) -> CoreTallPlan {
-        var p = CoreTallPlan()
-        p.kinds = kindCount > 0
-        p.findings = hasReviewers
-        func cards() -> Double { max(cardsMin, chrome + liveRow * Double(max(p.live, 1))) }
-        func kindsH() -> Double { p.kinds ? 12 + chrome + kindRow * Double(kindCount) : 0 }
-        func findH() -> Double { p.findings ? 12 + chrome + (findingAvail == 0 ? 18 : findingRow(detail: p.detail) * Double(min(max(p.findingRows, 1), findingAvail))) : 0 }
-        func gridHeight() -> Double { ReviewFileGrid.layout(width: width - 24, count: fileCount, maxHeight: p.fileHeight).height }
-        func filesH() -> Double { p.files ? 12 + chrome + gridHeight() + 70 : 0 }
-        func total() -> Double { 12 + cards() + kindsH() + findH() + filesH() }
-        p.live = min(liveAvail, 4)
-        p.findingRows = min(findingAvail, 2)
-        var grew = true
-        while grew {
-            grew = false
-            if p.live < min(liveAvail, 8), total() + liveRow <= avail { p.live += 1; grew = true }
-            if p.findings, p.findingRows < findingAvail, p.findingRows < 30, total() + findingRow(detail: p.detail) <= avail { p.findingRows += 1; grew = true }
-        }
-        // The fix line under each finding, when there is room for one more line per row.
-        let lines = Double(min(max(p.findingRows, 1), findingAvail)) * 16
-        if p.findings, findingAvail > 0, total() + lines <= avail { p.detail = true }
-        // A file map in what is left.
-        if fileCount > 0, avail - total() >= 140 {
-            p.files = true
-            p.fileHeight = 96
-            while total() + 24 <= avail, p.fileHeight < 360 { p.fileHeight += 24 }
-        }
-        p.used = total()
-        var left = avail - total()
-        if left > 0 {
-            let rows = Double(p.live + (p.kinds ? kindCount : 0) + (p.findings ? min(max(p.findingRows, 1), max(findingAvail, 1)) : 0))
-            p.pitch = min(left / max(rows, 1), 16)
-            left = avail - total() - p.pitch * rows
-            let gaps = 1.0 + (p.kinds ? 1 : 0) + (p.findings ? 1 : 0) + (p.files ? 1 : 0)
-            let room = max(0, left)
-            let spread = min(room / gaps, avail * 0.04)
-            p.gap = 12 + spread
-            let extra = max(0, room - spread * gaps)
-            p.cardsExtra = p.files ? min(extra / 2, 60) : extra
-            p.filesExtra = 0
-        }
-        return p
     }
 }
 

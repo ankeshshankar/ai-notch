@@ -241,12 +241,10 @@ struct FileMapView: View {
     var cells: [ReviewFileCell]
     var reported: Int
     var stopped: Bool
-    /// The tallest the squares may stack; a tall pane gives more.
-    var maxHeight = 96.0
     @State private var width: Double = 0
     @State private var hovered: Int?
 
-    private var grid: ReviewFileGrid { ReviewFileGrid.layout(width: width, count: cells.count, maxHeight: maxHeight) }
+    private var grid: ReviewFileGrid { ReviewFileGrid.layout(width: width, count: cells.count) }
     private var reading: Int { cells.filter { $0.state == .reading }.count }
 
     var body: some View {
