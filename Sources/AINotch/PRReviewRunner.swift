@@ -288,14 +288,19 @@ final class PRReviewRunner: @unchecked Sendable {
         // Merge commits that brought the target branch in are not the author's work: only the commits on the
         // branch's own line count, so the pass is not shown (or blamed for) what came in from the target.
         let merges = Int(String(data: git(["rev-list", "--merges", "--count", range])?.output ?? Data(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
-        var diff: Data
+        var diff = Data()
+        // A git step that fails stops the follow-up with that reason: an empty or partial diff would read as "nothing changed".
+        let diffFailed = FailText("the diff of the new commits could not be read (git failed)")
         if merges > 0 {
-            let own = String(data: git(["rev-list", "--reverse", "--no-merges", "--first-parent", range])?.output ?? Data(), encoding: .utf8)?
-                .split(separator: "\n").map(String.init) ?? []
-            diff = Data()
-            for sha in own { diff.append(git(["show", "--no-color", "--stat", "-p", "--format=commit %h %s", sha], timeout: 60)?.output ?? Data()) }
+            guard let list = git(["rev-list", "--reverse", "--no-merges", "--first-parent", range]), list.status == 0 else { return .failure(diffFailed) }
+            let own = String(data: list.output, encoding: .utf8)?.split(separator: "\n").map(String.init) ?? []
+            for sha in own {
+                guard let shown = git(["show", "--no-color", "--stat", "-p", "--format=commit %h %s", sha], timeout: 60), shown.status == 0 else { return .failure(diffFailed) }
+                diff.append(shown.output)
+            }
         } else {
-            diff = git(["diff", "--no-color", "--stat", "-p", range], timeout: 120)?.output ?? Data()
+            guard let made = git(["diff", "--no-color", "--stat", "-p", range], timeout: 120), made.status == 0 else { return .failure(diffFailed) }
+            diff = made.output
         }
         // Over the size limit: split into parts, each read; never cut.
         let parts = DiffSplit.parts(diff)
@@ -309,7 +314,9 @@ final class PRReviewRunner: @unchecked Sendable {
             for (name, part) in zip(names, parts) { try part.write(to: job.dir.appendingPathComponent(name)) }
             try followUp.inputJSON.write(to: job.dir.appendingPathComponent("followup-input.json"))
         } catch { return .failure(FailText("cannot write in \(job.dir.path)")) }
-        _ = PRChatRunner.ensureWorktree(repo: repo, dir: job.dir, head: job.head)
+        guard Self.checkout(repo: repo, dir: job.dir, head: job.head) else {
+            return .failure(FailText("the checkout at the new commit could not be made (git worktree failed)"))
+        }
         return .success(FollowUp.prompt(scratch: job.dir.path, previousHead: followUp.baseHead, newHead: job.head, diffParts: names, mergesSkipped: merges, readReplies: followUp.readReplies))
     }
 
@@ -344,6 +351,27 @@ final class PRReviewRunner: @unchecked Sendable {
         try? fm.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? ReviewCommand.bbGetScript.write(to: helper, atomically: true, encoding: .utf8)
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+    }
+
+    /// The read-only checkout at `head` in `dir/wt`: a good one from an earlier pass is kept, anything else there is
+    /// replaced. False when git cannot make it (the pass must not run without the code).
+    static func checkout(repo: String, dir: URL, head: String) -> Bool {
+        let worktree = dir.appendingPathComponent("wt")
+        if FileManager.default.fileExists(atPath: worktree.path) {
+            let at = runProcess("/usr/bin/git", ["-C", worktree.path, "rev-parse", "HEAD"], timeout: 30)
+            let sha = String(data: at?.output ?? Data(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if at?.status == 0, !sha.isEmpty, sha.hasPrefix(head) || head.hasPrefix(sha) { return true }
+            removeWorktree(repo: repo, dir: dir)
+            if FileManager.default.fileExists(atPath: worktree.path) {
+                // Not a worktree git knows (a stray file or folder): only a plain file or an empty folder is cleared.
+                var isDir: ObjCBool = false
+                FileManager.default.fileExists(atPath: worktree.path, isDirectory: &isDir)
+                let empty = isDir.boolValue && ((try? FileManager.default.contentsOfDirectory(atPath: worktree.path))?.isEmpty ?? false)
+                guard !isDir.boolValue || empty else { return false }
+                try? FileManager.default.removeItem(at: worktree)
+            }
+        }
+        return PRChatRunner.ensureWorktree(repo: repo, dir: dir, head: head)
     }
 
     /// The skill's scratch worktree, when a stop or a crash left it behind.

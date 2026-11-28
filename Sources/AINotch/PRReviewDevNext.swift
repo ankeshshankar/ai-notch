@@ -233,9 +233,12 @@ extension PRReviewDev {
         // A big change: split into parts, each under the limit, none cut.
         expect(d.files.count >= 2 && d.sizes.allSatisfy { $0 <= DiffSplit.limit } && d.sizes.reduce(0, +) > 800_000, "follow-up diff: split into \(d.files.count) parts, sizes \(d.sizes)")
         if let text = d.bigPrompt { expect(text.contains("followup-1.diff") && text.contains("none is cut"), "follow-up prompt: every part named") } else { expect(false, "big follow-up prepared") }
+        expect(d.noDiff?.contains("diff") == true, "follow-up: a diff git cannot make fails the run: \(d.noDiff ?? "it went on")")
+        expect(d.noCheckout?.contains("checkout") == true, "follow-up: a checkout that cannot be made fails the run: \(d.noCheckout ?? "it went on")")
+        expect(d.reusedCheckout, "follow-up: a good checkout from an earlier pass is reused")
     }
 
-    struct FollowDiffCheck: Sendable { var diff = "", prompt = "", files: [String] = [], sizes: [Int] = [], bigPrompt: String? }
+    struct FollowDiffCheck: Sendable { var diff = "", prompt = "", files: [String] = [], sizes: [Int] = [], bigPrompt: String?, noDiff: String? = nil, noCheckout: String? = nil, reusedCheckout = false }
 
     /// Builds a small repository (own work, a merge of the target, one big change) and prepares both follow-ups.
     nonisolated static func followDiffCheck(scratch: URL, ref: PullRequestRef) -> FollowDiffCheck {
@@ -271,6 +274,32 @@ extension PRReviewDev {
         out.files = ((try? FileManager.default.contentsOfDirectory(atPath: bigDir.path)) ?? []).filter { $0.hasPrefix("followup-") && $0.hasSuffix(".diff") }.sorted()
         out.sizes = out.files.map { (try? Data(contentsOf: bigDir.appendingPathComponent($0)).count) ?? 0 }
         if case .success(let text) = big { out.bigPrompt = text }
+        // A diff git cannot make (the reviewed commit is gone and the new one has no parent) fails, never an empty diff.
+        let root = scratch.appendingPathComponent("fu-root", isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = git(["checkout", "-q", "--orphan", "lonely"]); _ = git(["rm", "-rq", "--cached", "."]); write("lonely.txt", "x\n"); _ = git(["add", "lonely.txt"]); _ = git(["commit", "-q", "-m", "lonely"])
+        let lonely = git(["rev-parse", "HEAD"])
+        let gone = String(repeating: "0", count: 40)
+        switch PRReviewRunner.prepareFollowUp(PRReviewRunner.Job(ref: ref, head: lonely, repoPath: repo.path, dir: root, token: "x"), .init(baseHead: gone, inputJSON: Data("{}".utf8))) {
+        case .failure(let f): out.noDiff = f.message
+        case .success: out.noDiff = nil
+        }
+        // A checkout that cannot be made (something else sits at wt) fails; a good one from an earlier pass is reused.
+        let blocked = scratch.appendingPathComponent("fu-blocked", isDirectory: true)
+        try? FileManager.default.removeItem(at: blocked)
+        try? FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: blocked.appendingPathComponent("wt"), withIntermediateDirectories: true)
+        try? "not a checkout".write(to: blocked.appendingPathComponent("wt/notes.txt"), atomically: true, encoding: .utf8)
+        switch PRReviewRunner.prepareFollowUp(PRReviewRunner.Job(ref: ref, head: head, repoPath: repo.path, dir: blocked, token: "x"), .init(baseHead: base, inputJSON: Data("{}".utf8))) {
+        case .failure(let f): out.noCheckout = f.message
+        case .success: out.noCheckout = nil
+        }
+        if case .success = PRReviewRunner.prepareFollowUp(job, .init(baseHead: base, inputJSON: Data("{}".utf8))) {
+            out.reusedCheckout = git(["-C", dir.appendingPathComponent("wt").path, "rev-parse", "HEAD"]) == head
+        }
+        PRReviewRunner.removeWorktree(repo: repo.path, dir: dir)
+        PRReviewRunner.removeWorktree(repo: repo.path, dir: bigDir)
         return out
     }
 
