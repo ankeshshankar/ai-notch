@@ -128,14 +128,13 @@ struct LaneBoardView: View {
     private var grey: Bool { board.phase == .stopped }
 
     /// Tallest slice over the lanes shown, so bars compare across lanes; at least 3 so one step is not a full bar.
-    private var peak: Int { max(3, board.lanes.map { LaneBuckets.make($0.times, now: now).peak }.max() ?? 0) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             header
             VStack(spacing: 3) {
                 ForEach(board.lanes) { lane in
-                    LaneRow(lane: lane, now: now, peak: peak, width: width, paths: board.paths, grey: grey, still: still)
+                    LaneRow(lane: lane, now: now, width: width, paths: board.paths, grey: grey, still: still)
                 }
                 if !board.more.isEmpty {
                     Text("+\(board.more.count) more working")
@@ -201,18 +200,18 @@ struct LaneBoardView: View {
 struct LaneRow: View {
     var lane: ReviewLane
     var now: Double
-    var peak: Int
     /// The lanes' width; 0 before the first layout.
     var width: Double
     var paths: Set<String>
     var grey: Bool
     var still: Bool
 
-    // Fixed columns, so the bars never run into the count: dot, name, then the action and the bars share the rest.
+    // Fixed columns, so the bars never run into the count: dot, name, action, then the bars fill the rest up to the count.
     private static let dotW = 14.0, nameW = 92.0, countW = 72.0, gap = 8.0, pad = 8.0
+    static let height = 40.0, barsH = 28.0
 
     private var rest: Double { max(0, width - 2 * Self.pad - Self.dotW - Self.nameW - Self.countW - 4 * Self.gap) }
-    private var actionW: Double { (rest * 0.46).rounded(.down) }
+    private var actionW: Double { min(300, max(min(200, rest * 0.5), rest * 0.3)).rounded(.down) }
     private var barsW: Double { max(0, rest - actionW) }
     /// Characters that fit the action column at the label size.
     private var budget: Int { max(12, Int(actionW / 5.9)) }
@@ -237,14 +236,14 @@ struct LaneRow: View {
             }
             .frame(width: actionW, alignment: .leading)
             .clipped()
-            LaneBars(buckets: LaneBuckets.make(lane.times, now: now), peak: peak, tone: tone, glow: pulsing && !grey, still: still)
-                .frame(width: barsW, height: 20)
+            LaneBars(buckets: LaneBuckets.make(lane.times, now: now, slices: LaneBuckets.slices(width: barsW)), tone: tone, glow: pulsing && !grey, still: still)
+                .frame(width: barsW, height: Self.barsH)
                 .clipShape(Rectangle())
             Text("\(lane.steps) step\(lane.steps == 1 ? "" : "s")").font(Typo.label(.semibold, digits: true)).foregroundStyle(Palette.ink3)
                 .lineLimit(1).frame(width: Self.countW, alignment: .trailing)
         }
         .padding(.horizontal, Self.pad)
-        .frame(height: 28)
+        .frame(height: Self.height)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.lane))
         .accessibilityElement(children: .ignore)
@@ -266,7 +265,6 @@ struct LaneRow: View {
 /// A lane's bars: oldest on the left, faint, the newest on the right; the newest slice slides in from the right edge.
 struct LaneBars: View {
     var buckets: LaneBuckets
-    var peak: Int
     var tone: Color
     var glow: Bool
     var still: Bool
@@ -277,27 +275,29 @@ struct LaneBars: View {
             guard n > 1, size.width > 0 else { return }
             let phase = still ? 1 : buckets.phase
             let step = size.width / Double(n - 1)
-            let barW = max(1, step * 0.72)
-            let top = Double(max(peak, 1))
+            let barW = max(1, step * 0.66)
+            // Scaled to this lane's own busiest slice, never across lanes.
+            let top = buckets.scaleTop
+            let minH = 3.0
             let newestLit = buckets.counts.indices.suffix(3).last { buckets.counts[$0] > 0 }
             for (i, count) in buckets.counts.enumerated() {
                 let x = LaneBuckets.x(index: i, count: n, width: size.width, phase: phase)
                 guard x + barW > 0, x < size.width else { continue }
-                let fade = 0.25 + 0.75 * Double(i) / Double(n - 1)
+                let fade = 0.6 + 0.4 * Double(i) / Double(n - 1)
                 if count == 0 {
-                    context.fill(Path(CGRect(x: x, y: size.height - 1, width: barW, height: 1)), with: .color(tone.opacity(0.18 * fade)))
+                    context.fill(Path(CGRect(x: x, y: size.height - 1.5, width: barW, height: 1.5)), with: .color(tone.opacity(0.22 * fade)))
                     continue
                 }
-                let h = 4 + (size.height - 5) * min(1, Double(count) / top)
+                let h = minH + (size.height - minH) * LaneBuckets.level(count, top: top)
                 let rect = CGRect(x: x, y: size.height - h, width: barW, height: h)
-                let path = Path(roundedRect: rect, cornerRadius: min(2, barW / 2))
+                let path = Path(roundedRect: rect, cornerRadius: min(2.5, barW / 2))
                 if glow, i == newestLit {
                     context.drawLayer { layer in
-                        layer.addFilter(.blur(radius: 3))
-                        layer.fill(path, with: .color(tone.opacity(0.8)))
+                        layer.addFilter(.blur(radius: 4))
+                        layer.fill(path, with: .color(tone.opacity(0.9)))
                     }
                 }
-                context.fill(path, with: .linearGradient(Gradient(colors: [tone.opacity(0.95 * fade), tone.opacity(0.2 * fade)]),
+                context.fill(path, with: .linearGradient(Gradient(colors: [tone.opacity(fade), tone.opacity(0.45 * fade)]),
                                                          startPoint: CGPoint(x: x, y: rect.minY), endPoint: CGPoint(x: x, y: size.height)))
             }
         }

@@ -45,6 +45,32 @@ final class ReviewLanesTests: XCTestCase {
         XCTAssertLessThan(LaneBuckets.x(index: 0, count: 60, width: w, phase: 0.5), 0, "the oldest is clipped on the left")
     }
 
+    func testTheBarCountFollowsTheWidthAndAlwaysCoversFiveMinutes() {
+        XCTAssertEqual(LaneBuckets.slices(width: 1100), 40, "a wide strip is capped")
+        XCTAssertEqual(LaneBuckets.slices(width: 470), 33)
+        XCTAssertEqual(LaneBuckets.slices(width: 120), 20, "a narrow strip keeps a floor")
+        XCTAssertEqual(LaneBuckets.slices(width: 0), 20)
+        let wide = LaneBuckets.make([300, 299, 6, 1], now: 300, slices: 60)
+        XCTAssertEqual(wide.counts.count, 60)
+        XCTAssertEqual(wide.total, 3, "five-second slices reach back five minutes and no further")
+        let young = LaneBuckets.make([295, 299], now: 300, slices: 40)
+        XCTAssertEqual(young.counts.count, 40, "a young lane still spans the strip")
+        XCTAssertEqual(young.counts.dropLast(2).allSatisfy { $0 == 0 }, true, "empty slices on the left")
+    }
+
+    func testBarsScaleToTheirOwnLaneOnASquareRootCurve() {
+        XCTAssertEqual(LaneBuckets.level(0, top: 3), 0)
+        XCTAssertEqual(LaneBuckets.level(3, top: 3), 1)
+        XCTAssertEqual(LaneBuckets.level(9, top: 3), 1, "never above full height")
+        XCTAssertGreaterThan(LaneBuckets.level(1, top: 9), 0.3, "one step stays clearly visible next to a busy slice")
+        XCTAssertEqual(LaneBuckets.level(1, top: 4), 0.5, accuracy: 1e-9)
+        let lone = LaneBuckets.make([299], now: 300, slices: 30)
+        XCTAssertEqual(lone.scaleTop, LaneBuckets.scaleFloor, "a lone step is not scaled to a spike")
+        XCTAssertLessThan(LaneBuckets.level(1, top: lone.scaleTop), 0.6)
+        let busy = LaneBuckets.make([Double](repeating: 299, count: 8), now: 300, slices: 30)
+        XCTAssertEqual(busy.scaleTop, 8, "the busiest slice in view sets full height")
+    }
+
     // MARK: text
 
     func testMiddleTruncation() {

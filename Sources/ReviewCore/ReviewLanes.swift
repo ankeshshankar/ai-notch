@@ -162,6 +162,33 @@ public struct LaneBuckets: Sendable, Equatable {
     public var peak: Int { counts.max() ?? 0 }
     public var total: Int { counts.reduce(0, +) }
 
+    /// Space per bar in points: the strip's width decides how many slices the five minutes are cut into.
+    public static let pitch: Double = 14
+    public static let minSlices = 20, maxSlices = 40
+    /// The busiest slice is never scaled below this many steps, so a lone step is not a full-height spike.
+    public static let scaleFloor = 3
+
+    /// How many bars fill a strip `width` points wide.
+    public static func slices(width: Double) -> Int {
+        guard width.isFinite, width > 0 else { return minSlices }
+        return min(maxSlices, max(minSlices, Int(width / pitch)))
+    }
+
+    /// Five minutes cut into `slices` clock-fixed slices.
+    public static func make(_ times: [Double], now: Double, slices: Int) -> LaneBuckets {
+        make(times, now: now, window: window, bucket: window / Double(max(1, slices)))
+    }
+
+    /// The count a full-height bar stands for: this lane's busiest slice in view, at least `scaleFloor`.
+    public var scaleTop: Int { max(peak, Self.scaleFloor) }
+
+    /// A bar's height as a share of the strip, 0 to 1, on a square-root curve so one or two steps still show clearly.
+    public static func level(_ count: Int, top: Int) -> Double {
+        guard count > 0 else { return 0 }
+        let t = max(1, top)
+        return (Double(min(count, t)) / Double(t)).squareRoot()
+    }
+
     public static func make(_ times: [Double], now: Double, window: Double = Self.window, bucket: Double = Self.bucket) -> LaneBuckets {
         let n = max(1, Int((window / bucket).rounded()))
         let newest = (now / bucket).rounded(.down)
