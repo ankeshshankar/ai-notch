@@ -794,6 +794,34 @@ struct PRReviewPill: View {
     }
 }
 
+/// A re-review of this commit ended without a result; the earlier result stays below. The reason, and Re-review.
+struct PRReviewAttemptBanner: View {
+    var attempt: ReviewRecord
+    var onReReview: () -> Void
+
+    var body: some View {
+        let failed = attempt.phase == .failed
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: failed ? "exclamationmark.octagon.fill" : "stop.circle.fill").font(Typo.label(.bold))
+                .foregroundStyle(failed ? Palette.failed : Palette.ink2).decorative()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(failed ? "Re-review failed" : "Re-review cancelled").font(Typo.label(.semibold)).foregroundStyle(failed ? Palette.failed : Palette.ink2)
+                if failed {
+                    Text(attempt.error ?? "It did not finish.").font(Typo.label()).foregroundStyle(Palette.ink2)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 6)
+            PRReviewPill(title: "Re-review", symbol: "arrow.clockwise", action: onReReview)
+                .help("Starts the review of this commit again. The earlier result below stays until a new one is in. ⌘R")
+            InfoMark(text: "The earlier review of this commit is still shown, with its cards, gate and report. Nothing from the run that ended is used.")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill((failed ? Palette.failed : Palette.ink3).opacity(0.10)))
+        .ax(failed ? "Re-review failed: \(attempt.error ?? "")" : "Re-review cancelled")
+    }
+}
+
 struct PRReviewDetail: View {
     @ObservedObject var model: PRReviewWindowModel
     @ObservedObject var store: PRReviewStore
@@ -924,6 +952,9 @@ struct PRReviewDetail: View {
             if let gate = record?.mergeGate, record?.phase == .done, record?.own != true {
                 PRReviewGatePanel(gate: gate, older: found?.outdated == true)
             }
+            if let attempt = store.failedAttempt(for: pr), !active {
+                PRReviewAttemptBanner(attempt: attempt) { model.reReview(pr) }
+            }
             if let denied = record?.denied, !denied.isEmpty {
                 Text("Limited: the review was refused \(denied.joined(separator: ", ")) and could not read everything, so Approve is off.")
                     .font(Typo.label()).foregroundStyle(Palette.waiting).fixedSize(horizontal: false, vertical: true)
@@ -957,7 +988,8 @@ struct PRReviewDetail: View {
                     .help("The running review goes on; the newest commit is not reviewed.")
             } else if active {
                 PRReviewPill(title: "Cancel review", symbol: "xmark") { store.cancel(pr) }
-            } else {
+            } else if store.failedAttempt(for: pr) == nil {
+                // After a re-review that ended without a result, Re-review sits in its banner instead.
                 PRReviewPill(title: reviewTitle, symbol: "arrow.clockwise") { model.reReview(pr) }
                     .help(followUp ? "Reviews only the new commits against the earlier findings: much faster than a full review. ⌘R" : "Starts a read-only review of the latest commit. ⌘R")
                 if followUp {

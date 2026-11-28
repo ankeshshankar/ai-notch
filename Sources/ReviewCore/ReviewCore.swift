@@ -233,6 +233,9 @@ public struct ReviewRecord: Codable, Sendable, Equatable {
 public struct ReviewLedger: Codable, Sendable, Equatable {
     public var version = 1
     public var records: [String: ReviewRecord] = [:]
+    /// The finished result of a commit while a later run of the same commit is queued, running, failed or was
+    /// cancelled: a run that ends without a result never takes the good one off the screen.
+    public var lastDone: [String: ReviewRecord]? = nil
 
     public init() {}
 
@@ -245,7 +248,31 @@ public struct ReviewLedger: Codable, Sendable, Equatable {
         records.values.filter { $0.key == key }.max { ($0.finishedAt ?? $0.queuedAt) < ($1.finishedAt ?? $1.queuedAt) }
     }
 
-    public mutating func set(_ record: ReviewRecord) { records[Self.recordKey(record.key, head: record.head)] = record }
+    public mutating func set(_ record: ReviewRecord) {
+        let id = Self.recordKey(record.key, head: record.head)
+        var kept = lastDone ?? [:]
+        if record.phase == .done { kept[id] = nil }
+        else if let old = records[id], old.phase == .done { kept[id] = old }
+        lastDone = kept.isEmpty ? nil : kept
+        records[id] = record
+    }
+
+    /// The record whose result is shown for a commit: the last finished one when a later run of it failed or was
+    /// cancelled (`attempt` is that run, for its reason and Re-review), else the record itself.
+    public func shown(_ key: String, head: String) -> (record: ReviewRecord, attempt: ReviewRecord?)? {
+        let id = Self.recordKey(key, head: head)
+        guard let record = records[id] else { return nil }
+        if record.phase == .failed || record.phase == .cancelled, let good = lastDone?[id] { return (good, record) }
+        return (record, nil)
+    }
+
+    /// A run that is dropped (a waiting one replaced, or queued when the notch quit): the finished result it would have replaced comes back.
+    public mutating func drop(_ key: String, head: String) {
+        let id = Self.recordKey(key, head: head)
+        records[id] = lastDone?[id]
+        lastDone?[id] = nil
+        if lastDone?.isEmpty == true { lastDone = nil }
+    }
 
     /// After a restart nothing is running: what was reviewing failed, what was queued is dropped
     /// (the next poll queues it again if it still needs a review).
@@ -258,7 +285,8 @@ public struct ReviewLedger: Codable, Sendable, Equatable {
                 record.finishedAt = now
                 records[id] = record
             case .queued:
-                records[id] = nil
+                records[id] = lastDone?[id]
+                lastDone?[id] = nil
             default: break
             }
         }
@@ -280,6 +308,8 @@ public struct ReviewLedger: Codable, Sendable, Equatable {
         records = records.filter { _, record in
             record.isActive || openKeys.contains(record.key) || now - (record.finishedAt ?? record.queuedAt) < 30 * 86_400
         }
+        lastDone = lastDone?.filter { records[$0.key] != nil }
+        if lastDone?.isEmpty == true { lastDone = nil }
     }
 }
 

@@ -50,6 +50,34 @@ public enum ReviewRuns {
         for name in resultFiles { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
     }
 
+    /// A saved run that reached a result: its report has a VERDICT line and its `out.json` (if any) is not an error.
+    public static func isGood(_ run: URL) -> Bool {
+        guard let report = try? String(contentsOf: run.appendingPathComponent("report.md"), encoding: .utf8), ReviewParse.parse(report) != nil else { return false }
+        if let data = try? Data(contentsOf: run.appendingPathComponent("out.json")), !data.isEmpty {
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if object?["is_error"] as? Bool == true { return false }
+        }
+        return true
+    }
+
+    /// A run of a commit that already had a result ended without one (failed, cancelled): that run is kept as the
+    /// next `runs/<n>/`, and the newest good run's files go back to the top level, so the report and the gate on
+    /// screen are the good ones. Returns the run put back (nil: none was good, nothing changed at the top).
+    @discardableResult
+    public static func restoreLastGood(_ folder: URL) -> Int? {
+        if hasResults(folder), !isSaved(folder) { snapshot(folder) }
+        guard let good = numbers(folder).reversed().first(where: { isGood(runsURL(folder).appendingPathComponent(String($0))) }) else { return nil }
+        let fm = FileManager.default
+        let source = runsURL(folder).appendingPathComponent(String(good))
+        for name in resultFiles {
+            try? fm.removeItem(at: folder.appendingPathComponent(name))
+            if fm.fileExists(atPath: source.appendingPathComponent(name).path) {
+                try? fm.copyItem(at: source.appendingPathComponent(name), to: folder.appendingPathComponent(name))
+            }
+        }
+        return good
+    }
+
     /// After a run finished: it is kept as the next `runs/<n>/` (the top level already holds it).
     @discardableResult
     public static func finish(_ folder: URL) -> Int? { snapshot(folder) }

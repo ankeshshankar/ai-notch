@@ -636,7 +636,9 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
   `~/Library/Application Support/AINotch/reviews/<repo>-<id>-<commit>/report.md` (**View report**;
   outside `~/.claude`, because Claude Code refuses writes there; older reports still open). The row shows
   `Review queued`, `Reviewing…`, `APPROVE · 1 should-fix`, `REQUEST CHANGES · 2 blocking` or
-  `Review failed` (hover for why). Its tokens count in usage like any session.
+  `Review failed` (hover for why). Its tokens count in usage like any session. A re-review of the same commit that
+  fails or is cancelled never replaces the earlier result: its cards, gate and report stay, under a `Re-review failed`
+  banner with the reason and **Re-review**.
   - *New commits while a review waits or runs.* One review runs at a time, and a pull request has at most one
     waiting review: a newer commit takes the place of the older waiting one (same spot in the line) and keeps what
     was asked for (by hand, **Full re-review**, for you only). Whether a review is a full one or a follow-up is decided

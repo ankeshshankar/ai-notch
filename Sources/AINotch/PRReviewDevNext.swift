@@ -98,6 +98,18 @@ extension PRReviewDev {
         try? Data(#"[{"id":"c1","severity":"blocking","path":"a.ts","line":3,"body":"Old card."}]"#.utf8).write(to: oldFolder.appendingPathComponent("comments.json"))
         let old = PRChatSession(ref: oldRef, head: "oooooooooooo", folder: oldFolder)
         expect(old.cards.count == 1 && old.cards[0].unchecked == nil && old.cards[0].include, "old folder: opens with no badge")
+        // A re-review that ends in an API error: its text is the reason, never the report.
+        let errRef = PullRequestRef(workspace: "acme", repo: "web-app", id: 34)
+        let errFolder = PRReviewStore.folder(errRef, head: "eeeeeeeeeeee")
+        try? FileManager.default.createDirectory(at: errFolder, withIntermediateDirectories: true)
+        try? "Good report.\nVERDICT: REQUEST CHANGES".write(to: errFolder.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
+        let errJSON: [String: Any] = ["result": "API Error: Can't reach the API server", "is_error": true, "session_id": "s-err"]
+        if let data = try? JSONSerialization.data(withJSONObject: errJSON), let out = ReviewOutput.parse(data) {
+            let settled = PRReviewStore.settle(ReviewRecord(key: errRef.key, head: "eeeeeeeeeeee", phase: .reviewing, auto: false, queuedAt: 1), ref: errRef, outcome: .finished(out))
+            let report = try? String(contentsOf: errFolder.appendingPathComponent("report.md"), encoding: .utf8)
+            expect(settled.phase == .failed && settled.error?.hasPrefix("API Error") == true && report == "Good report.\nVERDICT: REQUEST CHANGES",
+                   "settle: an error run keeps the good report.md and puts the error in the record")
+        } else { expect(false, "settle: error fixture parses") }
     }
 
     /// The merge gate: read at settle, the three outcomes, every reason code, Approve only on READY, the override's lines.

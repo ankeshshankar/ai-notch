@@ -156,9 +156,16 @@ final class PRReviewStore: ObservableObject {
     /// The run that counts for a row: the one for its head now; else the newest older one,
     /// which shows as outdated.
     func record(for pr: PullRequest) -> (record: ReviewRecord, outdated: Bool)? {
-        if let head = pr.head, let record = ledger.record(pr.ref.key, head: head) { return (record, false) }
+        // A re-review of this commit that failed or was cancelled leaves the earlier result on screen (`failedAttempt` has it).
+        if let head = pr.head, let shown = ledger.shown(pr.ref.key, head: head) { return (shown.record, false) }
         if let latest = ledger.latest(pr.ref.key) { return (latest, pr.head != nil) }
         return nil
+    }
+
+    /// A re-review of the current commit that ended without a result while an earlier one stands: its reason, for the banner.
+    func failedAttempt(for pr: PullRequest) -> ReviewRecord? {
+        guard let head = pr.head else { return nil }
+        return ledger.shown(pr.ref.key, head: head)?.attempt
     }
 
     func gate(_ action: ReviewAction, for pr: PullRequest) -> ReviewGate {
@@ -320,7 +327,7 @@ final class PRReviewStore: ObservableObject {
             let merged = ReviewQueueRules.merged(old: .init(key: ref.key, head: old.head, auto: old.auto, full: old.full, own: old.own),
                                                  new: .init(key: ref.key, head: head, auto: auto, full: full, own: own))
             auto = merged.auto; full = merged.full; own = merged.own
-            if let waiting = ledger.record(ref.key, head: old.head), waiting.phase == .queued { ledger.records[ReviewLedger.recordKey(ref.key, head: old.head)] = nil }
+            if let waiting = ledger.record(ref.key, head: old.head), waiting.phase == .queued { ledger.drop(ref.key, head: old.head) }
             place = at
         }
         var record = ReviewRecord(key: ref.key, head: head, phase: .queued, auto: auto, queuedAt: Date().timeIntervalSince1970)
@@ -463,6 +470,10 @@ final class PRReviewStore: ObservableObject {
             }
             ReviewRuns.finish(Self.folder(ref, head: existing.head))
         }
+        // A re-review of a commit that had a result ended without one: the good run's files go back to the top level.
+        if record.phase == .failed || record.phase == .cancelled, ledger.lastDone?[ReviewLedger.recordKey(ref.key, head: head)] != nil {
+            ReviewRuns.restoreLastGood(Self.folder(ref, head: existing.head))
+        }
         if record.phase == .done, record.notified != true, record.own != true {
             record.notified = true
             ledger.set(record)
@@ -558,7 +569,8 @@ final class PRReviewStore: ObservableObject {
             record.costUSD = output.costUSD
             record.sessionID = output.sessionID
             let folder = Self.folder(ref, head: existing.head)
-            if !output.text.isEmpty {
+            // An error's text is the reason (record.error), never the report: a good report is not overwritten by it.
+            if !output.text.isEmpty, !output.isError {
                 try? output.text.write(to: folder.appendingPathComponent("report.md"), atomically: true, encoding: .utf8)
                 record.reportFile = "report.md"
             }

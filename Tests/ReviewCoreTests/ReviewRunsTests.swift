@@ -92,3 +92,78 @@ final class ReviewRunsTests: XCTestCase {
         XCTAssertTrue(ReviewCommand.prompt(prNumber: 3, scratch: "/s/r1", skill: "body").contains("do not draft cards yourself"))
     }
 }
+
+/// A re-review of a commit that ends without a result (the shape of a real run: the first run finished, the second
+/// hit "Can't reach the API server") keeps the first result on screen and in the folder.
+final class FailedReReviewTests: XCTestCase {
+    private func done(_ head: String = "aaaaaaaaaaaa") -> ReviewRecord {
+        var r = ReviewRecord(key: "acme/web-app#7", head: head, phase: .done, auto: false, queuedAt: 1)
+        r.verdict = .requestChanges; r.finishedAt = 10
+        r.findings = ReviewFindings(blocking: 0, shouldFix: 2, nits: 1)
+        return r
+    }
+
+    func testAFailedReReviewLeavesTheEarlierResultShown() throws {
+        var ledger = ReviewLedger()
+        let good = done()
+        ledger.set(good)
+        var again = ReviewRecord(key: good.key, head: good.head, phase: .queued, auto: false, queuedAt: 20)
+        ledger.set(again)
+        XCTAssertEqual(ledger.shown(good.key, head: good.head)?.record.phase, .queued, "a queued or running re-review is what is shown")
+        again.phase = .reviewing; ledger.set(again)
+        again.phase = .failed; again.error = "API Error: Can't reach the API server (ENOTFOUND)"; ledger.set(again)
+        let shown = try XCTUnwrap(ledger.shown(good.key, head: good.head))
+        XCTAssertEqual(shown.record, good, "the earlier result stands")
+        XCTAssertEqual(shown.attempt?.error, again.error, "the failed run is there for its reason")
+        // It survives a save and a restart, and goes once a run of the commit finishes.
+        let decoded = try JSONDecoder().decode(ReviewLedger.self, from: JSONEncoder().encode(ledger))
+        XCTAssertEqual(decoded.shown(good.key, head: good.head)?.record, good)
+        var next = again; next.phase = .done; next.verdict = .approve; next.error = nil; ledger.set(next)
+        XCTAssertNil(ledger.shown(good.key, head: good.head)?.attempt)
+        XCTAssertNil(ledger.lastDone)
+        // An older ledger with no lastDone key still decodes.
+        XCTAssertNoThrow(try JSONDecoder().decode(ReviewLedger.self, from: Data(#"{"version":1,"records":{}}"#.utf8)))
+    }
+
+    func testADroppedReReviewBringsTheResultBack() {
+        var ledger = ReviewLedger()
+        let good = done()
+        ledger.set(good)
+        ledger.set(ReviewRecord(key: good.key, head: good.head, phase: .queued, auto: true, queuedAt: 20))
+        ledger.settleAfterRestart(now: 30)
+        XCTAssertEqual(ledger.record(good.key, head: good.head), good, "queued when the notch quit: the result comes back")
+        ledger.set(ReviewRecord(key: good.key, head: good.head, phase: .queued, auto: true, queuedAt: 40))
+        ledger.drop(good.key, head: good.head)
+        XCTAssertEqual(ledger.record(good.key, head: good.head), good)
+        XCTAssertNil(ledger.lastDone)
+    }
+
+    func testTheGoodRunsFilesGoBackToTheTop() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("restore-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        func put(_ text: String, _ name: String) { try? text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        func read(_ name: String) -> String? { try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
+        put(#"{"result":"…VERDICT: REQUEST CHANGES","is_error":false}"#, "out.json")
+        put("Two should-fix findings.\nVERDICT: REQUEST CHANGES", "report.md")
+        put(#"{"gate":"NOT_READY"}"#, "gate.json")
+        ReviewRuns.finish(folder)
+        ReviewRuns.begin(folder)
+        // The second run: an API error, written the way a run before this fix wrote it (report.md = the error).
+        put(#"{"result":"API Error: Can't reach the API server","is_error":true}"#, "out.json")
+        put("API Error: Can't reach the API server", "report.md")
+        XCTAssertEqual(ReviewRuns.restoreLastGood(folder), 1)
+        XCTAssertEqual(ReviewRuns.numbers(folder), [1, 2], "the failed run is kept too")
+        XCTAssertEqual(read("report.md"), "Two should-fix findings.\nVERDICT: REQUEST CHANGES")
+        XCTAssertEqual(read("gate.json"), #"{"gate":"NOT_READY"}"#)
+        XCTAssertFalse(ReviewRuns.isGood(folder.appendingPathComponent("runs/2")))
+        // A folder with no good run is left as it is.
+        let lone = fm.temporaryDirectory.appendingPathComponent("restore-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: lone, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: lone) }
+        try Data(#"{"is_error":true}"#.utf8).write(to: lone.appendingPathComponent("out.json"))
+        XCTAssertNil(ReviewRuns.restoreLastGood(lone))
+        XCTAssertTrue(fm.fileExists(atPath: lone.appendingPathComponent("out.json").path))
+    }
+}

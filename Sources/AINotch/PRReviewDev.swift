@@ -746,6 +746,13 @@ enum PRReviewDev {
             }
             ledger.set(record)
             writeFolder(PRReviewStore.folder(fixture.ref, head: record.head), fixture: fixture.ref.id, record: record, followup: followup, suggestion: suggestion)
+            if args.contains("--rereview-failed"), fixture.ref.id == 214 {
+                // A re-review of the same commit that ended without a result: the first result stays, with the reason.
+                var attempt = ReviewRecord(key: record.key, head: record.head, phase: .failed, auto: false, queuedAt: now() - 200)
+                attempt.startedAt = now() - 190; attempt.finishedAt = now() - 60
+                attempt.error = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
+                ledger.set(attempt)
+            }
         }
         if let own = ownFixtures(args) { ledger.set(own) }
         if let mode = value("--queue") { queuePreview(mode: mode, ledger: &ledger, heads: heads, env: env) }
