@@ -160,7 +160,7 @@ struct PRMarkdownView: View {
 
 /// Add / Skip on a comment card: the side that is on is filled (Add green with a tick, Skip grey),
 /// so the choice reads at a glance.
-struct AddSkipSwitch: View {
+private struct AddSkipSwitch: View {
     var include: Bool
     var set: (Bool) -> Void
 
@@ -211,7 +211,7 @@ struct PRFollowUpBadge: View {
 }
 
 /// A small on/off pill under a card: "Post as suggestion", "Also add a task".
-struct CardOption: View {
+private struct CardOption: View {
     var title: String
     var on: Bool
     var help: String
@@ -374,10 +374,6 @@ struct PRReviewTimeline: View {
     @State private var showExisting = false
     @FocusState private var listFocused: Bool
     @FocusState private var inputFocused: Bool
-    /// A finished full review drawn as its pipeline: its progress and pipeline, read once.
-    @State private var pipe: (progress: ReviewProgress, pipeline: ReviewPipeline)?
-    /// The list item shown in the detail when it is not a card: "drop:<id>" or "chat".
-    @State private var pipeItem: String?
 
     private var own: Bool { pr.role == .mine || store.record(for: pr)?.record.own == true }
     private var reviewFolder: URL? { store.record(for: pr).flatMap { store.folder(for: $0.record) } }
@@ -407,13 +403,6 @@ struct PRReviewTimeline: View {
     }
 
     var body: some View {
-        Group {
-            if !own, let pipe { pipelineBody(pipe.progress, pipe.pipeline) } else { classicBody }
-        }
-        .task(id: "\(reviewFolder?.path ?? "")|\(store.record(for: pr)?.record.phase.rawValue ?? "")|\(store.record(for: pr)?.record.finishedAt ?? 0)") { await loadPipeline() }
-    }
-
-    private var classicBody: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -449,150 +438,9 @@ struct PRReviewTimeline: View {
         .task(id: "\(reviewFolder?.path ?? "")|\(session.cards.count)|\(store.record(for: pr)?.record.phase.rawValue ?? "")") { buildSummary() }
     }
 
-    // MARK: The pipeline
-
-    private func loadPipeline() async {
-        guard !own, let found = store.record(for: pr), found.record.phase == .done, found.record.baseHead == nil, let folder = reviewFolder else { pipe = nil; return }
-        let record = found.record
-        let gate = record.mergeGate?.gate ?? (record.verdict == .approve ? MergeGate.ready : .notReady)
-        let since = record.startedAt ?? record.queuedAt
-        let read = await Task.detached(priority: .userInitiated) {
-            PipelineRunReader.read(folder: folder, sessionID: record.sessionID, since: since, finishedAt: record.finishedAt, gate: gate)
-        }.value
-        pipe = read.map { (progress: $0.0, pipeline: $0.1) }
-    }
-
-    private func pipelineBody(_ progress: ReviewProgress, _ pipeline: ReviewPipeline) -> some View {
-        PipelineShell(
-            mapHeight: { w, tall in PipelineMapPane.height(pipeline, width: w, tall: tall) },
-            hasAsk: true,
-            map: { w, tall in PipelineMapPane(pipeline: pipeline, width: w, tall: tall, ticker: nil) },
-            timeline: { results in PipelineTimelineView(pipeline: pipeline, ticker: nil, results: results) },
-            log: { PipelineLogView(pipeline: pipeline) },
-            list: { pipelineList(progress) },
-            detail: { pipelineDetail(progress) },
-            files: { PipelineFilesView(progress: progress) },
-            ask: {
-                footer
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.panel))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.hairline, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            },
-            timelineRows: pipeline.bars.count, logRows: pipeline.events.count, fileRows: progress.fileMap.count)
-        .focusable()
-        .focused($listFocused)
-        .focusEffectDisabled()
-        .onKeyPress(phases: .down) { press in
-            let result = handle(press, proxy: nil)
-            if result == .handled { pipeItem = nil }
-            return result
-        }
-        .background(shortcutButtons)
-        .onAppear {
-            DispatchQueue.main.async { if !model.sidebarFocused { listFocused = true } }
-            session.loadExisting(maxAge: 30)
-            if model.focusedCard == nil { model.focusedCard = shownCards.first?.id }
-        }
-        .onChange(of: model.focusChat) { inputFocused = true }
-        .onChange(of: model.focusedCard) { _, id in if id != nil { pipeItem = nil } }
-    }
-
-    /// The card the detail shows: the focused one, else the first.
-    private var pipeCard: SuggestedComment? {
-        let cards = shownCards
-        return cards.first { $0.id == model.focusedCard } ?? cards.first
-    }
-
-    private func pipelineList(_ progress: ReviewProgress) -> some View {
-        let cards = shownCards
-        let on = cards.filter { $0.include && !$0.isPosted }.count
-        let current = pipeItem == nil ? pipeCard?.id : nil
-        return PipelineCard {
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    PipelineListHeader(title: "COMMENTS", trailing: cards.isEmpty ? "none" : "\(on) on · \(cards.count) total")
-                    if cards.isEmpty {
-                        Text(session.needsDraft ? "No comments drafted yet." : "No comments to post.").font(Typo.label()).foregroundStyle(Palette.ink3).padding(12)
-                    }
-                    ForEach(cards) { card in
-                        PipelineListRow(title: card.title ?? card.body, subtitle: PipelineNames.spot(card.path, card.line).isEmpty ? "General comment" : PipelineNames.spot(card.path, card.line),
-                                        tone: PRReviewSeverityChip.color(card.severity), selected: current == card.id,
-                                        trailing: AnyView(cardMark(card)), dim: !card.include && !card.isPosted) {
-                            pipeItem = nil; model.focusedCard = card.id
-                        }
-                        Divider().opacity(0.5)
-                    }
-                    if !progress.drops.isEmpty {
-                        PipelineListHeader(title: "DROPPED", trailing: "\(progress.drops.count)")
-                        ForEach(progress.drops) { drop in
-                            PipelineListRow(title: drop.title, subtitle: drop.reason, tone: Palette.ink3.opacity(0.5), selected: pipeItem == "drop:" + drop.id,
-                                            trailing: nil, dim: true) { pipeItem = "drop:" + drop.id }
-                            Divider().opacity(0.5)
-                        }
-                    }
-                    PipelineListHeader(title: "REVIEW AND CHAT", trailing: session.log.messages.isEmpty ? "" : "\(session.log.messages.count)")
-                    PipelineListRow(title: "The review and the chat", subtitle: session.running ? "Claude is answering…" : "Report, replies, existing comments",
-                                    tone: Palette.claude, selected: pipeItem == "chat", trailing: nil) { pipeItem = "chat" }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func cardMark(_ card: SuggestedComment) -> some View {
-        if card.isPosted {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.done).font(Typo.body()).help("Posted")
-        } else if card.include {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.done).font(Typo.body()).help("Switched on: posts with the others")
-        } else {
-            Image(systemName: "circle.dashed").foregroundStyle(Palette.ink3).font(Typo.body()).help("Switched off")
-        }
-    }
-
-    @ViewBuilder private func pipelineDetail(_ progress: ReviewProgress) -> some View {
-        let cards = shownCards
-        if pipeItem == "chat" || (pipeItem == nil && cards.isEmpty) {
-            PipelineCard {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            reviewMessage
-                            followUpNotes
-                            repliesBar
-                            existingSection
-                            resolveFailures
-                            if session.needsDraft {
-                                PRReviewPill(title: session.drafting ? "Drafting…" : "Draft comments", symbol: "text.badge.plus", enabled: !session.running) { session.draftComments() }
-                            }
-                            ForEach(session.log.messages) { message in messageView(message) }
-                            if session.running { streamingView }
-                            Color.clear.frame(height: 1).id("bottom")
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .onChange(of: session.log.messages.count) { withAnimation(Motion.ease(0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } }
-                    .onChange(of: session.streaming) { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-            }
-        } else if let item = pipeItem, item.hasPrefix("drop:"), let i = progress.drops.firstIndex(where: { "drop:" + $0.id == item }) {
-            PipelineDropDetail(drop: progress.drops[i], prURL: pr.url, index: i, count: progress.drops.count) { step in
-                let j = min(max(0, i + step), progress.drops.count - 1)
-                pipeItem = "drop:" + progress.drops[j].id
-            }
-        } else if let card = pipeCard, let i = cards.firstIndex(where: { $0.id == card.id }) {
-            let finding = PipelineRunReader.finding(for: card, in: progress)
-            let note = card.path.flatMap { ReportNote.find(in: session.reportText, path: $0, line: card.line) }
-            PipelineCommentDetail(card: card, session: session, pr: pr, finding: finding, note: note, index: i, count: cards.count) { step in
-                let j = min(max(0, i + step), cards.count - 1)
-                model.focusedCard = cards[j].id
-            }
-            .id(card.id)
-        }
-    }
-
     // MARK: Keyboard
 
-    private func handle(_ press: KeyPress, proxy: ScrollViewProxy?) -> KeyPress.Result {
+    private func handle(_ press: KeyPress, proxy: ScrollViewProxy) -> KeyPress.Result {
         guard !press.modifiers.contains(.command) else { return .ignored }
         let key: String
         switch press.key {

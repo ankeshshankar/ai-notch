@@ -89,27 +89,6 @@ public struct LiveAgent: Sendable, Equatable {
     public var lastRead: String?
     /// The pass's last message ended its turn.
     public var ended = false
-    /// The time of the pass's first line (its prompt); 0 when unknown.
-    public var firstAt: Double = 0
-    /// The first time each file was opened, oldest first (at most `LiveAgent.readLogLimit`).
-    public var readLog: [LiveRead] = []
-    public static let readLogLimit = 400
-}
-
-/// One file a pass opened, and when.
-public struct LiveRead: Sendable, Equatable {
-    public var at: Double
-    /// The full path as the session wrote it.
-    public var file: String
-    public init(at: Double, file: String) { self.at = at; self.file = file }
-}
-
-/// A session file that is no lens reviewer (the final check, a helper): when it began and last wrote.
-public struct LiveSpan: Sendable, Equatable {
-    public var firstAt: Double
-    public var lastAt: Double
-    public var ended: Bool
-    public init(firstAt: Double, lastAt: Double, ended: Bool) { self.firstAt = firstAt; self.lastAt = lastAt; self.ended = ended }
 }
 
 public struct LivePassKey: Sendable, Hashable {
@@ -132,10 +111,6 @@ public struct ReviewLive: Sendable, Equatable {
     public var mainDoing: String?
     /// A main session file was read.
     public var found = false
-    /// The main session's first line; nil when unknown.
-    public var mainFirstAt: Double?
-    /// The subagents that are no lens reviewer, by first line (the final check is the newest one after the reviewers).
-    public var others: [LiveSpan] = []
 
     public init() {}
 
@@ -206,18 +181,10 @@ public final class ReviewLiveTracker: @unchecked Sendable {
         live.mainLastAt = main.agent.lastAt > 0 ? main.agent.lastAt : nil
         live.mainSteps = main.agent.steps
         live.mainDoing = main.agent.doing
-        live.mainFirstAt = main.agent.firstAt > 0 ? main.agent.firstAt : nil
         for state in files.values {
-            guard let outer = state.key else { continue }
-            guard let key = outer else {
-                if state.agent.firstAt > 0 {
-                    live.others.append(LiveSpan(firstAt: state.agent.firstAt, lastAt: max(state.agent.lastAt, state.agent.firstAt), ended: state.agent.ended))
-                }
-                continue
-            }
+            guard let outer = state.key, let key = outer else { continue }
             live.agents[LivePassKey(area: key.area, chunk: key.chunk, pass: key.pass)] = state.agent
         }
-        live.others.sort { $0.firstAt < $1.firstAt }
         return live
     }
 
@@ -235,10 +202,6 @@ public final class ReviewLiveTracker: @unchecked Sendable {
     private func fold(lines: [Data], into state: inout FileState, timesKey: String) {
         let assistant = Data(#""type":"assistant""#.utf8), user = Data(#""type":"user""#.utf8)
         for line in lines {
-            if state.agent.firstAt == 0, let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
-               let at = (object["timestamp"] as? String).flatMap(Self.time), at > 0 {
-                state.agent.firstAt = at
-            }
             if line.range(of: assistant) != nil {
                 guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                       let message = object["message"] as? [String: Any] else { continue }
@@ -252,10 +215,7 @@ public final class ReviewLiveTracker: @unchecked Sendable {
                     let file = (input["file_path"] as? String) ?? (tool == "Read" ? nil : input["path"] as? String)
                     state.agent.steps += 1
                     if at > 0 { times[timesKey, default: []].append(at) }
-                    if let file, tool == "Read" || tool == "Grep" || tool == "Glob", state.agent.reads.insert(file).inserted,
-                       at > 0, state.agent.readLog.count < LiveAgent.readLogLimit {
-                        state.agent.readLog.append(LiveRead(at: at, file: file))
-                    }
+                    if let file, tool == "Read" || tool == "Grep" || tool == "Glob" { state.agent.reads.insert(file) }
                     if let file, tool == "Read" { state.agent.lastRead = file }
                     state.agent.doing = LiveWords.doing(tool: tool, file: file, command: input["command"] as? String)
                 }
