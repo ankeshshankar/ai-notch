@@ -42,6 +42,8 @@ final class PRReviewStore: ObservableObject {
 
     init() {
         autoOn = UserDefaults.standard.object(forKey: Self.autoKey) as? Bool ?? true
+        // A pass left running by a copy that quit or crashed is stopped before anything is resumed.
+        PRReviewRunner.sweepOrphans(base: Self.baseURL, grace: 3)
         var loaded = Self.load()
         loaded.settleAfterRestart(now: Date().timeIntervalSince1970)
         ledger = loaded

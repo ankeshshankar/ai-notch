@@ -153,6 +153,7 @@ enum PRReviewDev {
             await selfCheckLessons(scratch: scratch, expect: expect)
             await selfCheckHandoff(scratch: scratch, expect: expect)
             await selfCheckQueue(expect: expect)
+            selfCheckOrphans(scratch: scratch, expect: expect)
             done = true
         }
         let limit = Date().addingTimeInterval(20)

@@ -167,3 +167,20 @@ final class FailedReReviewTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: lone.appendingPathComponent("out.json").path))
     }
 }
+
+/// A pass whose app quit (the shape of a real run: marked "interrupted" while the process went on for half an hour).
+final class RunMarkerTests: XCTestCase {
+    func testAnUntrackedPassIsStoppedAndNothingElseIsTouched() throws {
+        let mark = RunMarker(pid: 4242, started: 1_000, path: "/opt/tools/claude", owner: 100)
+        XCTAssertEqual(mark.verdict(live: (1_000.2, "/opt/tools/claude"), ownerRuns: false), .stop, "the app is gone, the pass runs: stop it")
+        XCTAssertEqual(mark.verdict(live: (1_000, "/opt/tools/claude"), ownerRuns: true), .tracked, "its app still runs it")
+        XCTAssertEqual(mark.verdict(live: nil, ownerRuns: false), .gone)
+        XCTAssertEqual(mark.verdict(live: (2_000, "/opt/tools/claude"), ownerRuns: false), .notOurs, "a reused pid is never signalled")
+        XCTAssertEqual(mark.verdict(live: (1_000, "/usr/bin/other"), ownerRuns: false), .notOurs)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mark-\(UUID().uuidString).pid")
+        defer { try? FileManager.default.removeItem(at: url) }
+        mark.write(to: url)
+        XCTAssertEqual(RunMarker.read(url), mark)
+        XCTAssertEqual(RunMarker.fileName(reply: true), "reply-run.pid")
+    }
+}

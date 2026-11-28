@@ -94,6 +94,79 @@ final class PRReviewRunner: @unchecked Sendable {
 
     static func release(_ key: String) { busyLock.lock(); busy.remove(key); busyLock.unlock() }
 
+    // MARK: Runs never left untracked
+
+    private static let liveLock = NSLock()
+    nonisolated(unsafe) private static var live: [Int32: Process] = [:]
+
+    /// A started pass: listed for `stopAll`, and its mark written in the folder for the next launch's sweep.
+    static func track(_ process: Process, marker: URL) {
+        let pid = process.processIdentifier
+        liveLock.lock(); live[pid] = process; liveLock.unlock()
+        if let now = processInfo(pid) { RunMarker(pid: pid, started: now.started, path: now.path, owner: getpid()).write(to: marker) }
+    }
+
+    static func untrack(_ process: Process, marker: URL) {
+        liveLock.lock(); live[process.processIdentifier] = nil; liveLock.unlock()
+        try? FileManager.default.removeItem(at: marker)
+    }
+
+    /// The app is quitting: every pass it runs is stopped (SIGTERM, SIGKILL after `grace`), so none goes on untracked.
+    /// The record stays "reviewing" in the ledger and is marked interrupted at the next launch, which may start it once more.
+    static func stopAll(grace: Double = 2) {
+        liveLock.lock(); let processes = Array(live.values); liveLock.unlock()
+        let running = processes.filter(\.isRunning)
+        guard !running.isEmpty else { return }
+        running.forEach { $0.terminate() }
+        let deadline = Date().addingTimeInterval(grace)
+        while running.contains(where: \.isRunning), Date() < deadline { usleep(50_000) }
+        for process in running where process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        if !running.isEmpty { NotchLog.append("review: stopped \(running.count) pass\(running.count == 1 ? "" : "es") as the app quit") }
+    }
+
+    /// At launch: a pass left running by a copy of the app that quit or crashed (its mark in a review folder, the same
+    /// process by pid, start time and executable) is stopped; a mark whose process is gone, or whose pid is now another
+    /// process, is only removed. Returns the folders whose pass was stopped.
+    @discardableResult
+    static func sweepOrphans(base: URL, grace: Double = 5) -> [URL] {
+        let fm = FileManager.default
+        var stopped: [URL] = []
+        for folder in (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [] {
+            for name in [RunMarker.fileName(reply: false), RunMarker.fileName(reply: true)] {
+                let url = folder.appendingPathComponent(name)
+                guard let mark = RunMarker.read(url) else { continue }
+                let me = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+                let ownerRuns = mark.owner == getpid() || (processInfo(mark.owner)?.path).map { $0 == me } == true
+                switch mark.verdict(live: processInfo(mark.pid), ownerRuns: ownerRuns) {
+                case .tracked: continue
+                case .gone, .notOurs: try? fm.removeItem(at: url)
+                case .stop:
+                    kill(mark.pid, SIGTERM)
+                    let deadline = Date().addingTimeInterval(grace)
+                    while mark.verdict(live: processInfo(mark.pid), ownerRuns: false) == .stop, Date() < deadline { usleep(50_000) }
+                    if mark.verdict(live: processInfo(mark.pid), ownerRuns: false) == .stop { kill(mark.pid, SIGKILL) }
+                    try? fm.removeItem(at: url)
+                    stopped.append(folder)
+                    NotchLog.append("review: stopped a pass left running in \(folder.lastPathComponent) (pid \(mark.pid))")
+                }
+            }
+        }
+        return stopped
+    }
+
+    /// The kernel's start time and executable of a process (nil: no such process).
+    static func processInfo(_ pid: Int32) -> (started: Double, path: String)? {
+        guard pid > 0 else { return nil }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        let start = info.kp_proc.p_starttime
+        var buffer = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return (Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000, String(cString: buffer))
+    }
+
     private func run(_ job: Job) -> Outcome {
         if PRReviewStore.isDevRun, PRReviewStore.isRealFolder(job.dir) { return .failed("a dev run never writes in the real review folders") }
         guard let slot = Self.claim(job) else { return .failed("a pass is already running for this commit") }
@@ -154,6 +227,10 @@ final class PRReviewRunner: @unchecked Sendable {
         do { try process.run() } catch { lock.unlock(); return .failed("could not start claude") }
         self.process = process
         lock.unlock()
+        // Tracked while it runs: stopped when the app quits, and found by its mark if the app crashed.
+        let marker = job.dir.appendingPathComponent(RunMarker.fileName(reply: job.replyRead != nil))
+        Self.track(process, marker: marker)
+        defer { Self.untrack(process, marker: marker) }
 
         let limit = Self.timeoutOverride ?? Self.timeout
         let startedAt = Date()

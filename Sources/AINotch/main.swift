@@ -135,6 +135,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // Hooks still waiting see the socket close and leave the prompt to the editor.
         store.approvals.stop()
+        // A review pass never goes on after the app: stopped now, marked interrupted at the next launch.
+        PRReviewRunner.stopAll()
         store.flushUsage()
         KeepAwake.shared.stop()
         LidAwake.shared.stop()

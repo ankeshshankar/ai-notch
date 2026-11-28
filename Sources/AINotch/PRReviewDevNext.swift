@@ -477,4 +477,54 @@ extension PRReviewDev {
         poller.release(key: "k")
         expect(!poller.isRunning, "poller: an extra release changes nothing")
     }
+
+    /// Runs never left untracked, with fake children only (`/bin/sleep`): no real claude process is ever signalled.
+    static func selfCheckOrphans(scratch: URL, expect: (Bool, String) -> Void) {
+        let base = scratch.appendingPathComponent("orphans", isDirectory: true)
+        try? FileManager.default.removeItem(at: base)
+        let logURL = NotchLog.url
+        NotchLog.url = scratch.appendingPathComponent("orphans-notch.log")
+        defer { NotchLog.url = logURL }
+        func sleeper() -> Process? {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            p.arguments = ["120"]
+            return (try? p.run()) != nil ? p : nil
+        }
+        func folder(_ name: String) -> URL {
+            let url = base.appendingPathComponent(name, isDirectory: true)
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }
+        guard let orphan = sleeper(), let stranger = sleeper(), let tracked = sleeper() else { expect(false, "orphans: fake children start"); return }
+        defer { [orphan, stranger, tracked].forEach { if $0.isRunning { kill($0.processIdentifier, SIGKILL) } } }
+        // A pass left by an app that quit (owner pid 0 never runs): stopped.
+        guard let info = PRReviewRunner.processInfo(orphan.processIdentifier) else { expect(false, "orphans: process info"); return }
+        RunMarker(pid: orphan.processIdentifier, started: info.started, path: info.path, owner: 0).write(to: folder("a").appendingPathComponent("run.pid"))
+        // A mark whose pid is now another process (other start time): never signalled.
+        RunMarker(pid: stranger.processIdentifier, started: info.started - 500, path: info.path, owner: 0).write(to: folder("b").appendingPathComponent("run.pid"))
+        // A pass this app still runs: left alone.
+        if let mine = PRReviewRunner.processInfo(tracked.processIdentifier) {
+            RunMarker(pid: tracked.processIdentifier, started: mine.started, path: mine.path, owner: getpid()).write(to: folder("c").appendingPathComponent("reply-run.pid"))
+        }
+        // A mark whose process is gone.
+        RunMarker(pid: 999_999, started: 1, path: "/bin/sleep", owner: 0).write(to: folder("d").appendingPathComponent("run.pid"))
+        let stopped = PRReviewRunner.sweepOrphans(base: base, grace: 2)
+        orphan.waitUntilExit()
+        expect(stopped.map(\.lastPathComponent) == ["a"] && !orphan.isRunning, "orphans: the untracked pass is stopped: \(stopped.map(\.lastPathComponent))")
+        expect(stranger.isRunning, "orphans: a reused pid is never signalled")
+        expect(tracked.isRunning, "orphans: a pass the app still runs is left alone")
+        let marks = ["a/run.pid", "b/run.pid", "c/reply-run.pid", "d/run.pid"].map { FileManager.default.fileExists(atPath: base.appendingPathComponent($0).path) }
+        expect(marks == [false, false, true, false], "orphans: stale marks are removed, the tracked one stays: \(marks)")
+        // Quitting stops every pass the app tracks.
+        let mark = folder("e").appendingPathComponent("run.pid")
+        PRReviewRunner.track(tracked, marker: mark)
+        expect(RunMarker.read(mark)?.pid == tracked.processIdentifier, "orphans: a started pass leaves its mark")
+        PRReviewRunner.stopAll(grace: 2)
+        tracked.waitUntilExit()
+        expect(!tracked.isRunning, "orphans: quitting stops the tracked pass")
+        PRReviewRunner.untrack(tracked, marker: mark)
+        expect(!FileManager.default.fileExists(atPath: mark.path), "orphans: the mark goes with the pass")
+        try? FileManager.default.removeItem(at: base)
+    }
 }
