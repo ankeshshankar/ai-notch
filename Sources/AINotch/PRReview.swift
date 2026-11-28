@@ -409,7 +409,7 @@ final class PRReviewStore: ObservableObject {
             }
             guard let base else { runner.start(spec, done: done); return }
             // A follow-up: what the last review said and did, and the comments on the pull request now.
-            let (log, commits) = await self.followUpInput(job.ref, base: base, head: job.head)
+            var (log, commits) = await self.followUpInput(job.ref, base: base, head: job.head)
             let raw = await PRReviewAPI.rawComments(job.ref)
             var existing: [ExistingComment] = raw?.map(\.existing) ?? []
             if raw == nil { existing = await PRReviewAPI.comments(job.ref) ?? [] }
@@ -419,6 +419,7 @@ final class PRReviewStore: ObservableObject {
                 let file = ReplyFiles.update(raw: raw, ref: job.ref, folder: folder, me: self.meUUID(), posted: ReplyFiles.postedIDs(log))
                 self.setUnseenReplies(job.ref.key, file.unseen(ReplyFiles.seen(job.ref)))
                 threads = file.threads.filter { file.needsAttention($0) }
+                log.markResolved(onBitbucket: file.resolvedOnBitbucket ?? [])
                 others = OtherThreads.open(raw, mine: Set(file.myRoots ?? []), me: self.meUUID())
             }
             if var current = self.ledger.record(job.ref.key, head: job.head) { current.commitCount = commits; self.ledger.set(current); self.save() }
@@ -515,11 +516,12 @@ final class PRReviewStore: ObservableObject {
         let baseFolder = Self.cardsFolder(ref, base: baseHead, head: existing.head)
         var log = FollowUp.baseLog(chatJSON: try? Data(contentsOf: baseFolder.appendingPathComponent("chat.json")),
                                    commentsJSON: try? Data(contentsOf: baseFolder.appendingPathComponent("comments.json")), sessionID: existing.sessionID)
+        log.markResolved(onBitbucket: ReplyFiles.load(folder).resolvedOnBitbucket ?? [])
         let missing = FollowUp.missingCards(previous: previous, log: log)
         let note = log.applyFollowUp(result, from: baseHead, to: existing.head, commits: existing.commitCount, at: Date().timeIntervalSince1970)
         // The gate the follow-up leaves: its own, plus the open findings and any card it could not check. APPROVE only over READY.
         record.mergeGate = FollowUp.finalGate(reported: result.gate, previous: previous?.mergeGate, open: log.openFindings, missingCards: missing,
-                                                preExistingIDs: Set(log.cards.filter { $0.severity == .preExisting }.map(\.id)))
+                                                preExistingIDs: Set(log.cards.filter { $0.severity == .preExisting }.map(\.id)), closedIDs: log.closedPreExistingIDs)
         let standing = FollowUp.standingVerdict(note.verdict, findings: log.openFindings, gate: record.mergeGate)
         log.restateVerdict(standing, note: note.id)
         let encoder = JSONEncoder()

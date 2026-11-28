@@ -51,7 +51,9 @@ extension FollowUp {
     /// The gate a follow-up leaves. The pass's own gate (if any) gains what the app knows: open blocking and
     /// should-fix cards, cards that are missing (NEEDS_LOOK, `cannot-verify`), and a gate the pass forgot to write
     /// after a gated review (also NEEDS_LOOK). Nothing gated before and nothing wrong now: no gate, today's rules.
-    public static func finalGate(reported: GateFile?, previous: GateFile?, open: ReviewFindings, missingCards: Bool, preExistingIDs: Set<String> = []) -> GateFile? {
+    /// `closedIDs`: pre-existing cards that no longer count (fixed, or their thread resolved): taken out of the reason's refs.
+    public static func finalGate(reported: GateFile?, previous: GateFile?, open: ReviewFindings, missingCards: Bool, preExistingIDs: Set<String> = [],
+                                 closedIDs: Set<String> = []) -> GateFile? {
         guard reported != nil || previous != nil || missingCards else { return nil }
         var gate = reported ?? GateFile(stated: .needsLook, pack: previous?.pack, reasons: [], ci: nil, coverage: nil, othersOpen: [], cannotVerify: [],
                                         packChecks: [], nitsNotShown: 0, risk: previous?.risk ?? [], deepCheck: false)
@@ -69,9 +71,17 @@ extension FollowUp {
         }
         var seen = Set<String>()
         gate.reasons = gate.reasons.filter { seen.insert($0.code).inserted || $0.code != "pre-existing" }
+        if !closedIDs.isEmpty {
+            gate.reasons = gate.reasons.compactMap { reason in
+                guard reason.code == "pre-existing", !reason.refs.isEmpty else { return reason }
+                let left = reason.refs.filter { !closedIDs.contains($0) }
+                if left.isEmpty { return nil }
+                return left.count == reason.refs.count ? reason : GateReason(code: reason.code, text: "", refs: left)
+            }
+        }
         if remapped { gate.stated = GateRule.decide(gate) }
         gate.hasPreExisting = open.preExisting > 0
-        if open.preExisting > 0 { add("pre-existing", "\(open.preExisting) problem\(open.preExisting == 1 ? "" : "s") that were there before this PR") }
+        if open.preExisting > 0 { add("pre-existing", "\(open.preExisting) problem\(open.preExisting == 1 ? " that was" : "s that were") there before this PR") }
         else if gate.reasons.contains(where: { $0.code == "pre-existing" }) {
             gate.reasons.removeAll { $0.code == "pre-existing" }
             gate.stated = GateRule.decide(gate)

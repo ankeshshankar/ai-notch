@@ -123,6 +123,28 @@ final class FollowGateTests: XCTestCase {
         XCTAssertEqual(second.counts, "1 still open · 2 fixed earlier")
     }
 
+    func testThreadsResolvedOnBitbucketReachTheFollowUp() throws {
+        var log = ChatLog()
+        log.cards = [{ var c = card("c1", .blocking); c.postedID = 201; return c }()]
+            + (2...4).map { i -> SuggestedComment in var c = card("c\(i)", .preExisting); c.postedID = 200 + i; c.status = .stillOpen; return c }
+        log.cards[1].resolved = true  // resolved from the notch
+        XCTAssertEqual(log.openFindings.preExisting, 2, "a pre-existing thread resolved is closed")
+        log.markResolved(onBitbucket: [203, 999])  // the author resolved c3 on Bitbucket; 999 is not a card
+        XCTAssertEqual(log.openFindings.preExisting, 1)
+        XCTAssertEqual(log.openFindings.blocking, 1, "resolving is not fixing: a blocking card still counts")
+        let data = FollowUp.inputJSON(previousHead: "aaa", newHead: "bbb", previous: previous(blocking: 1), log: log, existing: [])
+        let o = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cards = try XCTUnwrap(o["cards"] as? [[String: Any]])
+        let resolved = cards.filter { $0["resolved"] as? Bool == true }.compactMap { $0["id"] as? String }
+        XCTAssertEqual(resolved, ["c2", "c3"])
+        XCTAssertTrue(FollowUp.prompt(scratch: "/s", previousHead: "aaa", newHead: "bbb").contains(#"A card with "resolved": true"#))
+        // The pass still lists the resolved ones as pre-existing: the app's gate keeps only the open one.
+        let pass = GateFile.parse(Data(#"{"gate":"NOT_READY","reasons":[{"code":"open-blocking","refs":["c1"]},{"code":"pre-existing","refs":["c2","c3","c4"]}]}"#.utf8))
+        let final = FollowUp.finalGate(reported: pass, previous: nil, open: log.openFindings, missingCards: false, preExistingIDs: ["c2", "c3", "c4"],
+                                       closedIDs: log.closedPreExistingIDs)
+        XCTAssertEqual(final?.reasons.first { $0.code == "pre-existing" }?.refs, ["c4"])
+    }
+
     func testInputCarriesOthersAndThePreviousGate() throws {
         let gate = GateFile.parse(Data(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"ci-none"}],"ci":{"state":"none"}}"#.utf8))
         let data = FollowUp.inputJSON(previousHead: "aaa", newHead: "bbb", previous: previous(), log: ChatLog(), existing: [],

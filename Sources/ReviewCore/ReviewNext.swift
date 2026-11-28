@@ -215,6 +215,7 @@ public enum FollowUp {
             var object: [String: Any] = ["id": card.id, "severity": card.severity.rawValue, "body": card.body,
                                          "state": card.isPosted ? "posted" : card.include ? "added" : "skipped"]
             if card.status == .fixed { object["status"] = "fixed" }
+            if card.resolved == true { object["resolved"] = true }
             if let path = card.path { object["path"] = path }
             if let line = card.line { object["line"] = line }
             if let title = card.title { object["title"] = title }
@@ -260,7 +261,7 @@ public enum FollowUp {
 
         Do this:
         1. Read followup-input.json and every part of the diff.
-        2. For every card in followup-input.json that is posted or added, look at the diff and at the code now at its path and line, and decide: "fixed" (the problem is gone), "still_open" (it is still there) or "unclear" (you cannot tell). One short reason, with file:line. Before you write "fixed", read the code at that path and line at the new head a second time, on its own, and write "confirmed": true only if the problem is really gone; otherwise it is still_open or unclear. A card with "status": "fixed" was already confirmed fixed by an earlier follow-up: do not check it again and leave it out of "comments"; it is covered, not missing. If the earlier review had open blocking or should-fix findings (pre-existing findings do not count here) but followup-input.json has no card for them, you cannot check them: the gate is NEEDS_LOOK with the reason "cannot-verify", never APPROVE.
+        2. For every card in followup-input.json that is posted or added, look at the diff and at the code now at its path and line, and decide: "fixed" (the problem is gone), "still_open" (it is still there) or "unclear" (you cannot tell). One short reason, with file:line. Before you write "fixed", read the code at that path and line at the new head a second time, on its own, and write "confirmed": true only if the problem is really gone; otherwise it is still_open or unclear. A card with "status": "fixed" was already confirmed fixed by an earlier follow-up: do not check it again and leave it out of "comments"; it is covered, not missing. A card with "resolved": true has its thread resolved on Bitbucket: a resolved pre-existing card is closed (leave it out of "comments" and out of the "pre-existing" refs); a resolved blocking or should-fix card is still checked, since resolving is not fixing. If the earlier review had open blocking or should-fix findings (pre-existing findings do not count here) but followup-input.json has no card for them, you cannot check them: the gate is NEEDS_LOOK with the reason "cannot-verify", never APPROVE.
         3. Look for new problems introduced by the new commits only (same bar as before: blocking, should-fix, nit; a defect that was already in the base is pre-existing). Do not repeat an earlier card or a comment already on the pull request, and do not re-review code the new commits did not change.
         4. Write \(scratch)/followup.json with the Write tool, exactly: {"verdict": "APPROVE" or "REQUEST CHANGES", "summary": "two sentences", "gate": "READY" | "NOT_READY" | "NEEDS_LOOK", "reasons": [{"code": "open-blocking", "text": "one short line", "refs": ["c1"]}], "othersOpen": [{"id": 123, "author": "name", "asks": true, "severity": "critical" | "major" | "minor" | "unknown"}], "comments": [{"id": "c1", "status": "fixed" | "still_open" | "unclear", "confirmed": true, "reason": "one line", "path": "src/a.ts", "line": 12}], "new": [{"id": "f1", "severity": "blocking" | "should-fix" | "pre-existing" | "nit", "path": "src/a.ts", "line": 12, "title": "five words", "body": "the pull request comment", "suggestion": "optional: the exact new code for that one line"}]}. Verdict is REQUEST CHANGES when any blocking or should-fix problem is still open or new; otherwise APPROVE. Gate: NOT_READY when a blocking or should-fix problem is open or new, or an unresolved critical or major comment from someone else is open; NEEDS_LOOK when none of that but something could not be checked, or an unresolved minor or unknown comment from someone else is open; READY otherwise. A card with severity "pre-existing" (a defect already in the base, not introduced by this PR) never counts as open blocking or should-fix: while it is still open it gives the reason "pre-existing" (NEEDS_LOOK at most), with its card id in refs, and it does not make the verdict REQUEST CHANGES. Reason codes: open-blocking, open-should-fix, others-open, cannot-verify, pre-existing (only when a pre-existing card is open). VERDICT is APPROVE only when the gate is READY.
         5. Reply with a short report (what was fixed, what is still open, what is new) ending in a line `VERDICT: APPROVE` or `VERDICT: REQUEST CHANGES`.\(repliesStep)
@@ -285,10 +286,24 @@ public enum FollowUp {
 }
 
 extension ChatLog {
-    /// The findings that still count: every card not marked fixed, by severity.
+    /// Posted cards whose thread Bitbucket shows resolved (by the author or anyone) are marked resolved; nothing is unmarked.
+    public mutating func markResolved(onBitbucket ids: [Int]) {
+        let done = Set(ids)
+        for index in cards.indices where cards[index].resolved != true {
+            if let id = cards[index].postedID, done.contains(id) { cards[index].resolved = true }
+        }
+    }
+
+    /// Pre-existing cards that no longer count: fixed, or their thread resolved.
+    public var closedPreExistingIDs: Set<String> {
+        Set(cards.filter { $0.severity == .preExisting && ($0.status == .fixed || $0.resolved == true) }.map(\.id))
+    }
+
+    /// The findings that still count: every card not marked fixed, by severity. A pre-existing card whose thread was
+    /// resolved is closed too (it was never this PR's to fix); a resolved blocking or should-fix card still counts.
     public var openFindings: ReviewFindings {
         var findings = ReviewFindings()
-        for card in cards where card.status != .fixed {
+        for card in cards where card.status != .fixed && !(card.severity == .preExisting && card.resolved == true) {
             switch card.severity {
             case .blocking: findings.blocking += 1
             case .shouldFix: findings.shouldFix += 1
