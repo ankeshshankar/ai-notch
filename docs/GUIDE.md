@@ -685,7 +685,21 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
   - *Live progress.* While it runs, the review window shows what is happening instead of a waiting text. Motion
     comes from real work: a moving view is working, a frozen one is stuck. From the top: a strip of five connected
     dots (Reading the PR, Listing files, Reviewers, Final check, Result) with the active one pulsing and the step's
-    fact under it ("168 files, 6 chunks, risk: payments", "Pipeline green"); the "Core": an outer ring with one tick per file (grey until read, orange while read, green once a report lists it, red or amber when a finding landed on it; many files share a tick above 240), a middle ring with one dot per reviewer grouped into arcs by kind and labelled ("Security 2/3 reading"), and in the middle the final check ("4 of 9 reports in" with a progress arc). When the run ends the core takes the verdict colour (Ready, Not ready, Needs look); a failed, cancelled or stalled run shows its own core and reason, with Re-review. A dashed beam runs from a file tick to the reviewer reading it, and a dot travels only for a real event (none with Reduce Motion, none once a run is stopped); the ambient glow pauses when the window is hidden. Wide panes put the diagram left and the LIVE, THIS REVIEW and Merge gate cards in a right column; tall ones put the diagram on top and the cards in a row, then "Findings so far" (not yet confirmed). Below about 480 points the older tiles and file map take its place. After the review a summary band above the comments shows the verdict, counts and filter chips by reviewer kind; each pull request in the sidebar has a small ring (progress arc while reviewing, verdict colour afterwards, dashed when not reviewed). It sits beside "x of y files checked"; a Now line that names the file; an activity
+    fact under it ("168 files, 6 chunks, risk: payments", "Pipeline green"); a circuit board (the "Circuit") of four columns: FILES, one pad per file grouped by chunk (dark until a
+    reviewer opens it, orange while it is being read, green once a report lists it, red or amber when a finding
+    landed on it; hover for its path and who read it); REVIEWERS, one chip per reviewer and chunk (a name, then
+    "Waiting", the file it is reading, or its finding count; a failed one is red; a second pass ends in "b");
+    FINAL CHECK, one block that every reviewer reaches on its own trace ("Re-checks every finding", "4 of 9
+    reports in"; it lights when the check really runs); RESULT, the merge gate, dashed "not decided yet" until
+    the gate is written, then Ready to merge, Not ready or Needs your look in its colour. A trace is solid green
+    when the report is in, dashed orange while the reviewer works, dim and dotted while it waits. A bright dot
+    with a short tail travels only for a real event: from the file bus to a chip while it reads, from a chip to
+    the final check when its report lands, from the final check to the gate when the gate is written (none with
+    Reduce Motion, and none once a run is stopped). If the run does not say which file a reviewer is on, the
+    dot runs without naming one. Up to 12 reviewers get a chip each with its own pin; above that the chips
+    shrink, the reports of a chunk join into one bar and the board scrolls inside the view while the final check
+    and the gate stay in sight (a 44-chunk, 50-reviewer, 150-file run fits). It needs 480 points of width; in a
+    narrower pane the older tiles and file map take its place. It sits beside "x of y files checked"; a Now line that names the file; an activity
     graph of tool calls over the last five minutes; and four counters (blocking, should fix, was already there,
     nit) that tick up as reports arrive. After a minute with no step anywhere it says "No activity for 1m" (then
     2m, and so on); when `gate.json` is written, the main session has ended its turn and the run is still open it

@@ -368,9 +368,6 @@ struct PRReviewTimeline: View {
     @ObservedObject var session: PRChatSession
     @State private var input = ""
     @State private var fullReport = false
-    @State private var summary: ReviewSummary?
-    @State private var band: (diagram: CoreDiagram, reason: String)?
-    @State private var kindFilter: String?
     @State private var showExisting = false
     @FocusState private var listFocused: Bool
     @FocusState private var inputFocused: Bool
@@ -379,35 +376,13 @@ struct PRReviewTimeline: View {
     private var reviewFolder: URL? { store.record(for: pr).flatMap { store.folder(for: $0.record) } }
 
     /// The cards in the order they show, for the arrow keys.
-    private var shownCards: [SuggestedComment] {
-        session.cards.filter { c in
-            !session.log.messages.contains { $0.newCards.contains(c.id) } && (summary?.shows(c.id, area: kindFilter) ?? true)
-        }
-    }
-
-    // MARK: The summary band
-
-    /// What a finished full review adds up to; nil while it cannot be read (no run data, a follow-up, a chat-only review).
-    private func buildSummary() {
-        guard let found = store.record(for: pr), found.record.phase == .done, found.record.baseHead == nil, let folder = reviewFolder else { summary = nil; band = nil; return }
-        let progress = ReviewProgress.read(folder: folder, kind: .full)
-        guard !progress.reviewers.isEmpty else { summary = nil; band = nil; return }
-        let record = found.record
-        let gateFile = record.mergeGate
-        let gate = gateFile?.gate ?? (record.verdict == .approve ? MergeGate.ready : .notReady)
-        let seconds = (record.finishedAt ?? 0) > 0 ? (record.finishedAt ?? 0) - (record.startedAt ?? record.queuedAt) : nil
-        let built = ReviewSummary.make(progress: progress, gate: gate, cards: session.cards, seconds: seconds)
-        summary = built
-        band = (CoreDiagram.finished(progress: progress, gate: gate), ReviewSummary.reason(gate: gate, first: gateFile?.shownReasons.first?.text, kept: session.cards.count))
-        if let kind = kindFilter, !built.kinds.contains(where: { $0.area == kind }) { kindFilter = nil }
-    }
+    private var shownCards: [SuggestedComment] { session.cards.filter { c in !session.log.messages.contains { $0.newCards.contains(c.id) } } }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        if let summary, let band { ReviewSummaryBand(summary: summary, diagram: band.diagram, reason: band.reason, kind: $kindFilter) }
                         reviewMessage
                         followUpNotes
                         if !own { repliesBar }
@@ -421,7 +396,7 @@ struct PRReviewTimeline: View {
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onAppear { if !session.log.messages.isEmpty, !CommandLine.arguments.contains("--scroll-top") { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } } }
+                .onAppear { if !session.log.messages.isEmpty { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } } }
                 .onChange(of: session.log.messages.count) { withAnimation(Motion.ease(0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } }
                 .onChange(of: session.streaming) { proxy.scrollTo("bottom", anchor: .bottom) }
                 .focusable()
@@ -435,7 +410,6 @@ struct PRReviewTimeline: View {
         .background(shortcutButtons)
         .onAppear { DispatchQueue.main.async { if !model.sidebarFocused { listFocused = true } }; if !own { session.loadExisting(maxAge: 30) } else { model.handoff(for: pr).load(folder: reviewFolder) } }
         .onChange(of: model.focusChat) { inputFocused = true }
-        .task(id: "\(reviewFolder?.path ?? "")|\(session.cards.count)|\(store.record(for: pr)?.record.phase.rawValue ?? "")") { buildSummary() }
     }
 
     // MARK: Keyboard

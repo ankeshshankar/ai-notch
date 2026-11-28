@@ -17,10 +17,6 @@ final class LoopLayerView: NSView {
         case glow(radius: CGFloat, lineWidth: CGFloat)
         /// A circle outline, breathing in opacity.
         case ring(lineWidth: CGFloat)
-        /// A filled circle that breathes slowly in opacity (the core's glow).
-        case halo
-        /// A dashed circle turning very slowly (a slow shimmer around the core).
-        case drift(lineWidth: CGFloat)
     }
 
     private let shape = CAShapeLayer()
@@ -69,22 +65,13 @@ final class LoopLayerView: NSView {
         if animated, shape.animation(forKey: "loop") == nil { startLoop() }
     }
 
-    private var occlusionObserver: NSObjectProtocol?
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let token = occlusionObserver { NotificationCenter.default.removeObserver(token); occlusionObserver = nil }
         guard let window else { return }
         shape.contentsScale = window.backingScaleFactor
         // A view taken out of a window and put back loses its layer's animations.
         startLoop()
-        // Nothing loops while the window cannot be seen (covered, minimised, another Space).
-        occlusionObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
-            self?.startLoop()
-        }
     }
-
-    deinit { if let token = occlusionObserver { NotificationCenter.default.removeObserver(token) } }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
@@ -119,14 +106,6 @@ final class LoopLayerView: NSView {
             shape.strokeColor = resolved
             shape.fillColor = nil
             shape.lineWidth = lineWidth
-        case .halo:
-            shape.fillColor = resolved
-            shape.strokeColor = nil
-        case .drift(let lineWidth):
-            shape.strokeColor = resolved
-            shape.fillColor = nil
-            shape.lineWidth = lineWidth
-            shape.lineDashPattern = [2, 9]
         }
         CATransaction.commit()
     }
@@ -140,10 +119,8 @@ final class LoopLayerView: NSView {
             path.addArc(center: CGPoint(x: inset.midX, y: inset.midY), radius: min(inset.width, inset.height) / 2,
                         startAngle: 0, endAngle: -2 * .pi, clockwise: true)
             return path
-        case .dot, .halo:
+        case .dot:
             return CGPath(ellipseIn: rect, transform: nil)
-        case .drift(let lineWidth):
-            return CGPath(ellipseIn: rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2), transform: nil)
         case .ring(let lineWidth):
             return CGPath(ellipseIn: rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2), transform: nil)
         case .glow(let radius, let lineWidth):
@@ -163,7 +140,7 @@ final class LoopLayerView: NSView {
         CATransaction.setDisableActions(true)
         shape.opacity = 1
         CATransaction.commit()
-        guard animated, window.map({ $0.occlusionState.contains(.visible) }) ?? true else { return }
+        guard animated else { return }
         let animation: CABasicAnimation
         switch kind {
         case .spinner:
@@ -178,18 +155,6 @@ final class LoopLayerView: NSView {
             animation.duration = 0.7
             animation.autoreverses = true
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        case .halo:
-            animation = CABasicAnimation(keyPath: "opacity")
-            animation.fromValue = 0.35
-            animation.toValue = 1
-            animation.duration = 2.6
-            animation.autoreverses = true
-            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        case .drift:
-            animation = CABasicAnimation(keyPath: "transform.rotation.z")
-            animation.fromValue = 0
-            animation.toValue = 2 * Double.pi
-            animation.duration = 48
         case .glow, .ring:
             animation = CABasicAnimation(keyPath: "opacity")
             animation.fromValue = 0.3

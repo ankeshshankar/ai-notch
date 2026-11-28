@@ -757,60 +757,12 @@ private struct PRReviewSidebarRow: View {
                 }
             }
         }
-        .padding(.leading, 8).padding(.vertical, 8).padding(.trailing, 34)
+        .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Palette.card : Color.clear))
-        .overlay(alignment: .trailing) {
-            let fraction = live.map { $0.reviewersTotal > 0 ? Double($0.reviewersDone) / Double($0.reviewersTotal) : 0 }
-            PRReviewRingView(ring: ReviewRing.of(record: found?.record, fraction: fraction, outdated: found?.outdated ?? false)).padding(.trailing, 9)
-        }
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? Palette.bitbucket.opacity(0.6) : Color.clear, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .reviewProgress(record: found?.record, folder: found.flatMap { store.folder(for: $0.record) })
-    }
-}
-
-/// The small ring on a row: an arc of the reports in while reviewing, solid in the verdict's colour afterwards
-/// (green ready, red not ready, amber needs a look or new commits since), dashed grey when not reviewed.
-struct PRReviewRingView: View {
-    var ring: ReviewRing
-
-    private var color: Color {
-        switch ring.tone {
-        case .grey: return Palette.ink3
-        case .working: return Palette.claude
-        case .green: return Palette.done
-        case .red: return Palette.failed
-        case .amber: return Palette.waiting
-        }
-    }
-
-    private var words: String {
-        switch ring {
-        case .none: return "Not reviewed"
-        case .reviewing(let f): return "Reviewing, \(Int(f * 100)) percent of reports in"
-        case .done(let gate, let newer): return gate.title + (newer ? ", new commits since" : "")
-        }
-    }
-
-    var body: some View {
-        ZStack {
-            switch ring {
-            case .none:
-                Circle().strokeBorder(color.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2.5]))
-            case .reviewing(let fraction):
-                Circle().strokeBorder(Palette.ink3.opacity(0.3), lineWidth: 2.5)
-                Circle().trim(from: 0, to: max(0.04, fraction)).stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90)).padding(1.25)
-                Circle().fill(color).frame(width: 6, height: 6)
-            case .done:
-                Circle().strokeBorder(color, lineWidth: 2.5)
-                Circle().fill(color).frame(width: 8, height: 8)
-            }
-        }
-        .frame(width: 22, height: 22)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(words)
-        .help(words)
     }
 }
 
@@ -879,29 +831,28 @@ struct PRReviewDetail: View {
         let record = found?.record
         if case .previousRunning(let running, let restarts) = store.queueView(for: pr) {
             // The newest commit waits: the run that is going on stays on screen, with one line about the new commit.
-            return AnyView(VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: restarts ? "arrow.counterclockwise" : "arrow.turn.down.right").font(Typo.micro(.bold)).decorative()
-                    Text(ReviewQueueRules.newCommitLine(newHead: pr.head ?? running.head, restarts: restarts)).font(Typo.label(.medium)).fixedSize(horizontal: false, vertical: true)
+            return AnyView(ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: restarts ? "arrow.counterclockwise" : "arrow.turn.down.right").font(Typo.micro(.bold)).decorative()
+                        Text(ReviewQueueRules.newCommitLine(newHead: pr.head ?? running.head, restarts: restarts)).font(Typo.label(.medium)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(Palette.waiting)
+                    .ax(ReviewQueueRules.newCommitLine(newHead: pr.head ?? running.head, restarts: restarts))
+                    if let live = progress.progress[pr.ref.key] {
+                        ReviewProgressPanel(progress: live, since: running.startedAt ?? running.queuedAt)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
                 }
-                .foregroundStyle(Palette.waiting)
-                .padding(.horizontal, 14).padding(.top, 10)
-                .ax(ReviewQueueRules.newCommitLine(newHead: pr.head ?? running.head, restarts: restarts))
-                if let live = progress.progress[pr.ref.key] {
-                    ReviewCorePage(progress: live, since: running.startedAt ?? running.queuedAt)
-                } else {
-                    ProgressView().controlSize(.small).padding(14)
-                }
+                .padding(14)
             })
         }
         if record?.phase == .reviewing, let live = progress.progress[pr.ref.key] {
-            return AnyView(ReviewCorePage(progress: live, since: record?.startedAt ?? record?.queuedAt))
-        }
-        // A run that ended without a result keeps its picture, with the reason and Re-review, from the top of the pane.
-        if let phase = record?.phase, phase == .failed || phase == .cancelled, let reached = progress.progress[pr.ref.key], !reached.reviewers.isEmpty || !reached.fileMap.isEmpty {
-            return AnyView(ReviewCorePage(progress: reached, since: nil, stopped: phase == .failed, cancelled: phase == .cancelled,
-                                          reason: phase == .failed ? (record?.error ?? "It did not finish.") : nil,
-                                          onReReview: { model.reReview(pr) }))
+            return AnyView(ScrollView {
+                ReviewProgressPanel(progress: live, since: record?.startedAt ?? record?.queuedAt)
+                    .padding(14)
+            })
         }
         return AnyView(VStack(spacing: 8) {
             Spacer(minLength: 0)

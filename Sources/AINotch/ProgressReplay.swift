@@ -42,9 +42,9 @@ enum ProgressReplay {
     private struct ReplayRoot: View {
         @ObservedObject var model: Model
         var body: some View {
-            Group {
+            ScrollView {
                 if let progress = model.progress {
-                    ReviewCorePage(progress: progress, since: nil, fixedNow: model.at)
+                    ReviewProgressPanel(progress: progress, since: nil, fixedNow: model.at).padding(16)
                 } else {
                     Text("Reading the run…").padding(40)
                 }
