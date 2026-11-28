@@ -105,6 +105,24 @@ final class FollowGateTests: XCTestCase {
         XCTAssertEqual(final?.gate, .needsLook)
     }
 
+    func testARerunKeepsTheEarlierFollowUpNote() {
+        var log = ChatLog()
+        log.cards = (1...3).map { i -> SuggestedComment in var c = card("c\(i)"); c.postedID = 100 + i; return c }
+        let first = log.applyFollowUp(result(#"{"verdict":"APPROVE","comments":[{"id":"c1","status":"fixed"},{"id":"c2","status":"fixed"},{"id":"c3","status":"still_open"}]}"#),
+                                      from: "aaaaaaaaaaaa", to: "bbbbbbbbbbbb", commits: 2, at: 1)
+        XCTAssertEqual(first.fixed, 2)
+        // The same head again: the fixed cards are not asked about, so this pass alone finds nothing fixed.
+        let second = log.applyFollowUp(result(#"{"verdict":"REQUEST CHANGES","comments":[{"id":"c3","status":"still_open"}]}"#),
+                                       from: "aaaaaaaaaaaa", to: "bbbbbbbbbbbb", commits: 2, at: 2)
+        XCTAssertEqual(log.followUps.count, 2, "the earlier note stays in the timeline")
+        XCTAssertEqual(log.followUps.first?.fixed, 2)
+        XCTAssertEqual(Set(log.followUps.map(\.id)).count, 2, "each note keeps its own id")
+        XCTAssertEqual(log.followUps.last?.id, second.id)
+        XCTAssertEqual(second.id, "fu-bbbbbbbbbbbb", "the newest note keeps the head's id")
+        XCTAssertEqual(second.alreadyFixed, 2)
+        XCTAssertEqual(second.counts, "1 still open · 2 fixed earlier")
+    }
+
     func testInputCarriesOthersAndThePreviousGate() throws {
         let gate = GateFile.parse(Data(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"ci-none"}],"ci":{"state":"none"}}"#.utf8))
         let data = FollowUp.inputJSON(previousHead: "aaa", newHead: "bbb", previous: previous(), log: ChatLog(), existing: [],

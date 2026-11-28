@@ -124,6 +124,8 @@ public struct FollowUpNote: Codable, Sendable, Equatable, Identifiable {
     public var stillOpen: Int
     public var unclear: Int
     public var newCards: Int
+    /// Cards an earlier follow-up had already confirmed fixed (not asked about again in this pass).
+    public var alreadyFixed: Int? = nil
 
     public var title: String {
         guard let commits else { return "Follow-up on new commits" }
@@ -136,6 +138,7 @@ public struct FollowUpNote: Codable, Sendable, Equatable, Identifiable {
         if stillOpen > 0 { parts.append("\(stillOpen) still open") }
         if unclear > 0 { parts.append("\(unclear) unclear") }
         if newCards > 0 { parts.append("\(newCards) new") }
+        if let alreadyFixed, alreadyFixed > 0 { parts.append("\(alreadyFixed) fixed earlier") }
         return parts.isEmpty ? "nothing to report" : parts.joined(separator: " · ")
     }
 }
@@ -298,10 +301,11 @@ extension ChatLog {
 
     /// Folds a follow-up into the cards: each earlier card gets its status (a card the pass did not
     /// mention is unclear), a fixed card that was never posted switches off, new findings become
-    /// cards, and a note is kept for the timeline. Cards already fixed stay fixed.
+    /// cards, and a note is kept for the timeline (an earlier note for the same head stays). Cards already fixed stay fixed.
     @discardableResult
     public mutating func applyFollowUp(_ result: FollowUpResult, from: String, to: String, commits: Int?, at: Double) -> FollowUpNote {
         var fixed = 0, open = 0, unclear = 0
+        let alreadyFixed = cards.filter { $0.status == .fixed }.count
         for index in cards.indices where cards[index].status != .fixed {
             let item = result.items.first { $0.cardID == cards[index].id } ?? result.items.first { $0.commentID != nil && $0.commentID == cards[index].postedID }
             // The pass is asked about posted and added cards only: a card on Skip it did not mention is not "unclear".
@@ -338,7 +342,13 @@ extension ChatLog {
                                 fixed: fixed, stillOpen: open, unclear: unclear, newCards: added)
         let stands = FollowUp.standingVerdict(result.verdict, findings: openFindings)
         if stands != result.verdict { note.verdict = stands; note.reported = result.verdict }
-        followUps.removeAll { $0.id == note.id }
+        if alreadyFixed > 0 { note.alreadyFixed = alreadyFixed }
+        // A second pass on the same head keeps the earlier note (renamed, so ids stay unique); the newest has the head's id.
+        if let index = followUps.firstIndex(where: { $0.id == note.id }) {
+            var n = 1
+            while followUps.contains(where: { $0.id == "\(note.id)-\(n)" }) { n += 1 }
+            followUps[index].id = "\(note.id)-\(n)"
+        }
         followUps.append(note)
         return note
     }
