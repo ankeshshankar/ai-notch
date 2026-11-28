@@ -32,7 +32,6 @@ public enum ReviewLiveFixture {
         public var quietFor: Double = 3
         /// `gate.json` is written and the main session has finished: the run is closing.
         public var closing = false
-        public var gate = "NOT_READY"
         public var stage: ReviewProgressFixture.Stage = .halfDone
     }
 
@@ -65,13 +64,12 @@ public enum ReviewLiveFixture {
         return Scenario(files: 24, chunks: 3, reviewers: rows.map { Reviewer(area: $0.0, chunk: $0.1, spec: $0.2) })
     }
 
-    /// 176 files in 44 chunks and 50 reviewers over all six kinds (a correctness reviewer on 38 chunks, the rest spread).
+    /// 176 files in 44 chunks and 50 reviewers (a correctness reviewer on every chunk, security on six).
     public static func huge() -> Scenario {
-        var list = (1...38).map { Reviewer(area: "correctness", chunk: $0, spec: .waiting) }
-        let others: [(String, [Int])] = [("security", [3, 15, 30, 41]), ("data", [6, 20]), ("tests", [10, 33, 44]), ("compat", [18, 37]), ("conventions", [8])]
-        for (area, chunks) in others { list += chunks.map { Reviewer(area: area, chunk: $0, spec: .waiting) } }
+        var list = (1...44).map { Reviewer(area: "correctness", chunk: $0, spec: .waiting) }
+        list += [3, 9, 15, 22, 30, 41].map { Reviewer(area: "security", chunk: $0, spec: .waiting) }
         for i in 0..<18 { list[i].spec = .done(findings: i == 2 ? ["BLOCKING"] : i == 5 ? ["SHOULD-FIX"] : i == 8 ? ["NIT", "NIT"] : []) }
-        for (n, i) in [18, 19, 20, 21, 38, 44].enumerated() { list[i].spec = .working(reads: 1 + n % 3) }
+        for (n, i) in [18, 19, 20, 21, 46, 47].enumerated() { list[i].spec = .working(reads: 1 + n % 3) }
         return Scenario(files: 176, chunks: 44, reviewers: list)
     }
 
@@ -175,12 +173,12 @@ public enum ReviewLiveFixture {
             main.append(tool("Agent", ["description": "Lens \(reviewer.area)"], at: end - 210 + Double(n)))
         }
         if s.stage == .finalCheck || s.closing {
-            ReviewProgressFixture.put("F1 blocking\nGATE: \(s.gate)\nVERDICT: REQUEST CHANGES", "review.md", folder)
+            ReviewProgressFixture.put("F1 blocking\nGATE: NOT_READY\nVERDICT: REQUEST CHANGES", "review.md", folder)
         }
         if s.closing {
             ReviewProgressFixture.put("[]", "drops.json", folder)
             ReviewProgressFixture.put(#"[{"id":"c1","finding":"F1","severity":"blocking","path":"a","line":1,"body":"b"}]"#, "comments.json", folder)
-            ReviewProgressFixture.put("{\"gate\":\"\(s.gate)\",\"reasons\":[]}", "gate.json", folder)
+            ReviewProgressFixture.put(#"{"gate":"NOT_READY","reasons":[]}"#, "gate.json", folder)
             main.append(tool("Write", ["file_path": "\(folder.path)/gate.json"], at: end - 2))
             main.append(line("assistant", at: end - 1, content: [["type": "text", "text": "done"]], stop: "end_turn"))
         } else {
@@ -204,12 +202,6 @@ public enum ReviewLiveFixture {
         case "closing":
             var s = small([.done(findings: (["BLOCKING"])), .done(findings: (["SHOULD-FIX", "NIT"])), .done(findings: ([])), .done(findings: ([])), .done(findings: (["NIT"])), .done(findings: ([]))])
             s.closing = true
-            s.quietFor = 40
-            return s
-        case "ready":
-            var s = small([.done(findings: ([])), .done(findings: (["NIT"])), .done(findings: ([])), .done(findings: ([])), .done(findings: ([])), .done(findings: ([]))])
-            s.closing = true
-            s.gate = "READY"
             s.quietFor = 40
             return s
         case "second":

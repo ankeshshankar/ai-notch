@@ -79,8 +79,8 @@ public struct CoreTick: Sendable, Equatable {
     public var flow: CoreFlow
     /// An aggregate tick whose files are only partly reported.
     public var partial: Bool
-    /// The files it stands for (indexes into the file map): one, or a group of neighbours in chunk order.
-    public var files: [Int]
+    /// The files it stands for: one, or a group.
+    public var files: Range<Int>
     public var inner: CorePoint
     public var outer: CorePoint
     public var aggregate: Bool { files.count > 1 }
@@ -122,8 +122,6 @@ public struct CoreDiagram: Sendable, Equatable {
     /// Gap kept free at both ends of an arc.
     static let pad = 6.0
     static let startAngle = -188.0
-    /// The widest angle between a reviewer and the tick it reads for the beam to run to the tick itself.
-    static let beamReach = 12.0
 
     public var arcs: [CoreArc] = []
     public var dots: [CoreDot] = []
@@ -134,9 +132,6 @@ public struct CoreDiagram: Sendable, Equatable {
     public var reviewersTotal = 0
     public var stopped = false
     public var decided: MergeGate?
-
-    /// The furthest an outside label sits from the middle, up or down (unit space); 0 when every label is inside.
-    public var labelReach: Double { arcs.filter { !$0.labelInside }.map { abs($0.labelAt.y) }.max() ?? 0 }
 
     public var fraction: Double { reviewersTotal == 0 ? 0 : Double(reportsIn) / Double(reviewersTotal) }
 
@@ -273,35 +268,29 @@ public struct CoreDiagram: Sendable, Equatable {
             }
         }
 
-        // Ticks: one per file, or one per group when there are more than `maxTicks`. The ring follows the chunk order, from
-        // where the first reviewer arc starts, so a chunk's files sit about where its reviewers are.
+        // Ticks: one per file, or one per group when there are more than `maxTicks`.
         if !cells.isEmpty {
-            let order = cells.indices.sorted { cells[$0].chunk != cells[$1].chunk ? cells[$0].chunk < cells[$1].chunk : $0 < $1 }
             let group = max(1, (cells.count + maxTicks - 1) / maxTicks)
             let n = (cells.count + group - 1) / group
             for t in 0..<n {
                 let lo = t * group, hi = min(cells.count, lo + group)
-                let members = Array(order[lo..<hi])
-                let flows = members.map { cellFlow(cells[$0], stopped: out.stopped) }
+                let flows = (lo..<hi).map { cellFlow(cells[$0], stopped: out.stopped) }
                 let flow = worst(flows)
                 let reported = flows.filter { $0 == .done || $0 == .warning || $0 == .blocking }.count
-                let a = startAngle + (Double(t) + 0.5) * 360 / Double(n)
+                let a = -90 + (Double(t) + 0.5) * 360 / Double(n)
                 let long = flow != .waiting
-                out.ticks.append(CoreTick(angle: a, flow: flow, partial: members.count > 1 && flow == .done && reported < members.count, files: members,
+                out.ticks.append(CoreTick(angle: a, flow: flow, partial: hi - lo > 1 && flow == .done && reported < hi - lo, files: lo..<hi,
                                           inner: .polar(tickRadius, a), outer: .polar(long ? 316 : 310, a)))
             }
         }
 
-        // Beams: a short line from the dot outward. When the tick of the file being read is close to the dot the beam
-        // runs to it; otherwise it is a radial stub to the outer ring and the tick is simply lit. Never a chord.
+        // Beams: from the tick of the file a reviewer is reading to its dot.
         if !out.stopped {
             for dot in out.dots {
                 let row = rows[dot.reviewer]
                 guard row.state == .running, let file = row.currentFile, let ci = cells.firstIndex(where: { $0.path == file }),
                       let tick = out.ticks.first(where: { $0.files.contains(ci) }) else { continue }
-                let gap = abs((tick.angle - dot.angle + 540).truncatingRemainder(dividingBy: 360) - 180)
-                if gap <= beamReach { out.beams.append(CoreBeam(reviewer: dot.reviewer, from: .polar(298, tick.angle), to: dot.at)) }
-                else { out.beams.append(CoreBeam(reviewer: dot.reviewer, from: .polar(298, dot.angle), to: dot.at)) }
+                out.beams.append(CoreBeam(reviewer: dot.reviewer, from: .polar(298, tick.angle), to: dot.at))
             }
         }
 
@@ -311,7 +300,7 @@ public struct CoreDiagram: Sendable, Equatable {
         else if stopped { out.stage = .failed }
         else if let gate = progress.gate { out.stage = .decided(gate) }
         else if let quiet { out.stage = .stalled(quiet) }
-        else if rows.isEmpty { out.stage = .preparing(step == "reading" || step == nil ? "Reading the PR" : step == "listing" || step == "reviewers" ? "Listing files" : "Starting") }
+        else if rows.isEmpty { out.stage = .preparing(step == "listing" ? "Listing files" : step == "reading" || step == nil ? "Reading the PR" : "Starting") }
         else if out.reportsIn == rows.count || step == "final" || step == "result" { out.stage = .checking }
         else { out.stage = .reviewing }
         return out
@@ -416,28 +405,25 @@ public struct CoreFit: Sendable, Equatable {
     /// Text beside the rings that does not scale (the side labels).
     static let labelRoom = 84.0
 
-    /// Half the height the diagram needs at `scale`: the ticks reach 316 units, an outside label `labelY` units plus its two lines of text.
-    static func halfHeight(scale s: Double, labelY: Double) -> Double { max(322 * s, labelY * s + 18) }
-
     /// The scale at which the diagram fits `width` x `height` (height may be infinite: nothing limits it).
-    public static func scale(width: Double, height: Double, labelY: Double = 346) -> Double {
+    public static func scale(width: Double, height: Double) -> Double {
         let byWidth = (width / 2 - labelRoom) / 346
-        let byHeight = min((height / 2 - 4) / 322, (height / 2 - 22) / max(labelY, 1))
+        let byHeight = (height - 60) / 692
         return min(maxScale, byWidth, byHeight)
     }
 
-    public static func size(scale s: Double, labelY: Double = 346) -> (Double, Double) { (2 * (346 * s + labelRoom), 2 * halfHeight(scale: s, labelY: labelY) + 8) }
+    public static func size(scale s: Double) -> (Double, Double) { (2 * (346 * s + labelRoom), 692 * s + 60) }
 
     /// The shape for a pane of `width` x `height` points (padding already taken off).
-    public static func choose(width: Double, height: Double, labelY: Double = 346) -> CoreFit {
-        let wide = scale(width: width - sideWidth - gap, height: height, labelY: labelY)
+    public static func choose(width: Double, height: Double) -> CoreFit {
+        let wide = scale(width: width - sideWidth - gap, height: height)
         if width / max(height, 1) >= 1.0, wide >= 0.55 {
-            let (w, h) = size(scale: wide, labelY: labelY)
+            let (w, h) = size(scale: wide)
             return CoreFit(mode: .wide, scale: wide, width: w, height: h)
         }
-        let tall = scale(width: width, height: .infinity, labelY: labelY)
+        let tall = scale(width: width, height: .infinity)
         guard tall >= minScale else { return CoreFit(mode: .compact, scale: 0, width: width, height: 0) }
-        let (w, h) = size(scale: tall, labelY: labelY)
+        let (w, h) = size(scale: tall)
         return CoreFit(mode: .tall, scale: tall, width: w, height: h)
     }
 }

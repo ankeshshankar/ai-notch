@@ -46,7 +46,7 @@ struct ReviewCorePage: View {
         let diagram = CoreDiagram.make(progress: progress, stopped: stopped, cancelled: cancelled, quiet: quiet(now: now))
         let banner = CoreEndBanner.needed(diagram.stage)
         let width = max(0, pane.width - 2 * Self.pad), height = max(0, pane.height - 2 * Self.pad - (banner ? 76 : 0))
-        let fit = CoreFit.choose(width: width, height: height, labelY: diagram.labelReach)
+        let fit = CoreFit.choose(width: width, height: height)
         VStack(alignment: .leading, spacing: 12) {
             if banner { CoreEndBanner(stage: diagram.stage, progress: progress, reason: reason, onReReview: onReReview) }
             if pane.width == 0 {
