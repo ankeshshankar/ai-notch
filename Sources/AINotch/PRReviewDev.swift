@@ -19,6 +19,9 @@ enum PRReviewDev {
         if let at = arguments.firstIndex(of: "--review-full-live"), at + 5 < arguments.count, let pr = Int(arguments[at + 3]) {
             exit(liveFull(workspace: arguments[at + 1], repo: arguments[at + 2], pr: pr, head: arguments[at + 4], folder: arguments[at + 5], blind: arguments.contains("--replay-blind")))
         }
+        if let at = arguments.firstIndex(of: "--review-cursor-live"), at + 6 < arguments.count {
+            exit(liveCursor(repo: arguments[at + 1], branch: arguments[at + 2], target: arguments[at + 3], head: arguments[at + 4], folder: arguments[at + 5], model: arguments[at + 6], probe: arguments.contains("--probe")))
+        }
         if let at = arguments.firstIndex(of: "--review-chat-live"), at + 3 < arguments.count {
             exit(liveChat(workspace: arguments[at + 1], folder: arguments[at + 2], message: arguments[at + 3], draft: arguments.contains("--draft")))
         }
@@ -698,6 +701,7 @@ enum PRReviewDev {
             r.denied = denied
             // `--model sonnet|fable`: the run's model (without it, no model: a record from before the picker, read as Opus).
             r.model = value("--model").flatMap { name in ReviewModel.allCases.first { $0.label.lowercased().hasPrefix(name.lowercased()) } }?.rawValue
+            if args.contains("--cursor-done") { r.engine = ReviewEngine.cursor.rawValue; r.model = "claude-opus-5-thinking-high"; r.sessionID = nil }
             return r
         }
         let web = { (id: Int) in PullRequestRef(workspace: "acme", repo: "web-app", id: id) }
@@ -735,6 +739,13 @@ enum PRReviewDev {
                     // The follow-up pass is the main session alone: one lane.
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-live-preview", isDirectory: true)
                     previewTranscript = ReviewLiveFixture.writeLead(transcriptDir: dir, now: now()).path
+                } else if stage == "cursor" {
+                    // A Cursor run: its lanes come from the stream and the guard's events in the folder.
+                    ReviewProgressFixture.writeFull(.listed, to: folder)
+                    writeCursorRun(to: folder, now: now())
+                    record.engine = ReviewEngine.cursor.rawValue
+                    record.model = "composer-2.5"
+                    record.startedAt = now() - 150
                 } else if let scenario = ReviewLiveFixture.named(stage) {
                     // The live visuals: a folder, a main transcript and one session file per reviewer.
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-live-preview", isDirectory: true)
@@ -812,6 +823,7 @@ enum PRReviewDev {
             model.handoff(for: mine).copy(pr: mine, store: store, session: model.session(for: mine))
         }
         if args.contains("--model-menu") { model.modelMenuOpen = true }
+        if args.contains("--cursor-fixture") { cursorMenuFixture(value("--cursor-fixture")) }
         switch value("--overlay") {
         case "post": model.overlay = .post
         case "approve": model.overlay = .action(.approve)

@@ -210,9 +210,9 @@ final class PRReviewWindowModel: ObservableObject {
     }
 
     /// ⌘R and the Re-review button: a follow-up when the pull request has new commits since a finished review.
-    func reReview(_ pr: PullRequest, model: ReviewModel? = nil) {
+    func reReview(_ pr: PullRequest, pick: ReviewPick? = nil) {
         guard store.record(for: pr)?.record.isActive != true else { return }
-        store.reviewNow(pr, model: model)
+        store.reviewNow(pr, pick: pick)
     }
 }
 
@@ -938,8 +938,8 @@ struct PRReviewDetail: View {
                 if let head = pr.head { Text(String(head.prefix(7))).font(Typo.label(mono: true)).foregroundStyle(Palette.ink3).help("Head commit") }
                 if let found { PRReviewChip(pr: pr, store: store).fixedSize(horizontal: false, vertical: true).id(found.record.phase) }
                 if let record, record.phase == .done {
-                    Text("Reviewed with \(record.reviewModel.label)").font(Typo.label(.medium)).foregroundStyle(Palette.ink3)
-                        .help(record.reviewModel.detail)
+                    Text("Reviewed with \(record.reviewEngine == .cursor ? CursorMenuState.shared.label(record.pick) : record.reviewModel.label)").font(Typo.label(.medium)).foregroundStyle(Palette.ink3)
+                        .help(record.reviewEngine == .cursor ? "Run by the Cursor agent on \(record.pick.model), read only." : record.reviewModel.detail)
                 }
             }
             let reviewerRows = pr.reviewerRows
@@ -1000,10 +1000,10 @@ struct PRReviewDetail: View {
                 PRReviewPill(title: "Cancel review", symbol: "xmark") { store.cancel(pr) }
             } else if store.failedAttempt(for: pr) == nil {
                 // After a re-review that ended without a result, Re-review sits in its banner instead.
-                PRReviewSplitPill(title: reviewTitle, symbol: "arrow.clockwise", model: store.nextModel(for: pr), menuOpen: $model.modelMenuOpen,
+                PRReviewSplitPill(title: reviewTitle, symbol: "arrow.clockwise", pick: store.nextPick(for: pr), menuOpen: $model.modelMenuOpen,
                                   help: (followUp ? "Reviews only the new commits against the earlier findings: much faster than a full review. ⌘R" : "Starts a read-only review of the latest commit. ⌘R")
                                       + " Runs on the model shown; the arrow picks another for this review.",
-                                  action: { model.reReview(pr) }, onPick: { model.reReview(pr, model: $0) })
+                                  action: { model.reReview(pr) }, onPick: { model.reReview(pr, pick: $0) })
                     .zIndex(1)
                 if followUp {
                     PRReviewPill(title: "Full re-review", symbol: "arrow.triangle.2.circlepath") { store.reviewNow(pr, full: true) }

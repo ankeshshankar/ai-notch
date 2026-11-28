@@ -20,7 +20,17 @@ final class LiveTrackerBook: @unchecked Sendable {
         return made
     }
 
-    func drop(_ key: String) { lock.lock(); trackers[key] = nil; lock.unlock() }
+    private var cursorTrackers: [String: CursorLiveTracker] = [:]
+
+    func cursorTracker(for key: String) -> CursorLiveTracker {
+        lock.lock(); defer { lock.unlock() }
+        if let found = cursorTrackers[key] { return found }
+        let made = CursorLiveTracker()
+        cursorTrackers[key] = made
+        return made
+    }
+
+    func drop(_ key: String) { lock.lock(); trackers[key] = nil; cursorTrackers[key] = nil; lock.unlock() }
 }
 
 /// Polls the watched folders. One timer, on a utility queue, alive only while something is watched.
@@ -104,7 +114,12 @@ final class ReviewProgressPoller: @unchecked Sendable {
         for (key, watch) in watches {
             let activity = ReviewActivity.parse(files, title: watch.title, since: watch.since)
             // The run's own files beside its transcript; anything unreadable leaves the folder-only view.
-            let live = activity?.transcript.map { trackers.tracker(for: key).update(transcript: URL(fileURLWithPath: $0), now: now) }
+            var live = activity?.transcript.map { trackers.tracker(for: key).update(transcript: URL(fileURLWithPath: $0), now: now) }
+            // A Cursor run keeps no Claude session: its lanes come from its stream and the guard's events in the folder.
+            let cursorStream = watch.folder.appendingPathComponent(CursorRunner.streamFile)
+            if live == nil, !watch.title.isEmpty, fm.fileExists(atPath: cursorStream.path) {
+                live = trackers.cursorTracker(for: key).update(stream: cursorStream, events: watch.folder.appendingPathComponent(CursorRunner.eventsFile), now: now)
+            }
             out[key] = ReviewProgress.read(folder: watch.folder, kind: watch.kind, activity: activity, live: live, now: now)
         }
         return out
