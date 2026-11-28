@@ -231,6 +231,11 @@ public enum ReviewLiveFixture {
             s.stage = .finalCheck
             s.finalAgent = true
             return s
+        case "skipped":
+            // The final check is at work while one reviewer never started.
+            var s = small([.done(findings: (["SHOULD-FIX"])), .done(findings: ([])), .done(findings: (["NIT"])), .done(findings: ([])), .waiting, .done(findings: ([]))])
+            s.finalAgent = true
+            return s
         case "failed":
             var s = small([.done(findings: ([])), .done(findings: (["SHOULD-FIX"])), .working(reads: 4), .working(reads: 2), .waiting, .waiting])
             s.quietFor = 20

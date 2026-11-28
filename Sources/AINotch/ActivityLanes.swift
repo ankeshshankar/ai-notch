@@ -145,7 +145,7 @@ struct LaneBoardView: View {
                 }
             }
             .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width = $0 }
-            if !board.done.isEmpty || !board.waiting.isEmpty { footer.padding(.top, 2) }
+            if !board.done.isEmpty || !board.waiting.isEmpty || !board.skipped.isEmpty { footer.padding(.top, 2) }
         }
         .opacity(grey ? 0.7 : 1)
     }
@@ -192,6 +192,12 @@ struct LaneBoardView: View {
                 Text(board.waiting.joined(separator: " · ")).font(Typo.label()).foregroundStyle(Palette.ink3)
                     .fixedSize(horizontal: false, vertical: true)
                     .ax("Waiting", value: board.waiting.joined(separator: ", "))
+            }
+            if !board.skipped.isEmpty {
+                Text("Not run").font(Typo.label(.bold)).foregroundStyle(Palette.ink3).padding(.leading, board.done.isEmpty && board.waiting.isEmpty ? 0 : 6)
+                Text(board.skipped.joined(separator: " · ") + " · \(board.ran) of \(board.total) ran").font(Typo.label()).foregroundStyle(Palette.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .ax("Not run", value: board.skipped.joined(separator: ", ") + ", \(board.ran) of \(board.total) ran")
             }
         }
     }
@@ -356,7 +362,7 @@ struct LanesInfoMark: View {
         ("Bar", "The steps that agent made in one ten-second slice. Newest on the right; the strip covers the last 5 minutes."),
         ("Action line", "The agent's latest step."),
         ("Colours", "Lead light grey, Correctness coral, Security violet, Data blue, Tests amber, Compat teal, Conventions pink, Final check violet."),
-        ("Done / Waiting", "Reviewers that have finished (clean or with findings) and those not started yet."),
+        ("Done / Waiting / Not run", "Reviewers that have finished (clean or with findings), those not started yet, and those that never started because the final check began without them."),
         ("Data", "Each agent's own session file on this Mac, read every few seconds."),
     ]
 

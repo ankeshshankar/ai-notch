@@ -73,6 +73,10 @@ public struct ReviewLaneBoard: Sendable, Equatable {
     public var more: [ReviewLane]
     public var done: [LaneDone]
     public var waiting: [String]
+    /// Reviewers that never started before the final check did.
+    public var skipped: [String] = []
+    /// Reviewers that ran (or run) of all dispatched, for "9 of 10 ran".
+    public var ran = 0, total = 0
     /// Tool calls of every session in the last five minutes.
     public var stepsInWindow: Int
     public var reviewersWorking: Int
@@ -116,21 +120,27 @@ public struct ReviewLaneBoard: Sendable, Equatable {
         } else if live.mainAction == nil { lead.note = lead.working ? "Starting" : "Done" }
         let all = [lead] + reviewers + (final.map { [$0] } ?? [])
         let cap = max(1, maxLanes)
-        var done: [LaneDone] = [], waiting: [String] = []
+        var done: [LaneDone] = [], waiting: [String] = [], skipped: [String] = []
         for row in tiles {
             switch row.state {
             case .done: done.append(LaneDone(title: row.shortTitle, kind: LaneKind(area: row.area), findings: row.findings?.total ?? 0, failed: false))
             case .failed: done.append(LaneDone(title: row.shortTitle, kind: LaneKind(area: row.area), findings: 0, failed: true))
             case .waiting: waiting.append(row.shortTitle)
+            case .skipped: skipped.append(row.shortTitle)
             case .running: break
             }
         }
-        return ReviewLaneBoard(phase: phase, lanes: Array(all.prefix(cap)), more: Array(all.dropFirst(cap)), done: done, waiting: waiting,
+        var board = ReviewLaneBoard(phase: phase, lanes: Array(all.prefix(cap)), more: Array(all.dropFirst(cap)), done: done, waiting: waiting,
                                stepsInWindow: live.stepTimes.filter { $0 <= now && $0 > now - LaneBuckets.window }.count,
                                reviewersWorking: reviewers.count, finalWorking: final != nil, paths: Set(p.fileMap.map(\.path)))
+        board.skipped = skipped
+        board.total = tiles.count
+        board.ran = tiles.count - skipped.count
+        return board
     }
 
-    /// The header's words: "5 reviewers and the lead are working".
+    /// The header's words, one name for every agent at work: "The final check and the lead are working",
+    /// "3 reviewers and the lead are working".
     public var headline: String {
         let leadWorking = lanes.first?.kind == .lead && lanes.first?.working == true
         switch phase {
@@ -139,12 +149,17 @@ public struct ReviewLaneBoard: Sendable, Equatable {
         case .gather: return "The lead is reading the PR"
         case .followUp: return "The lead is checking the new commits"
         case .replies: return "The lead is reading the replies"
-        case .finalCheck: return finalWorking ? "The final check is running" : "The lead is running the final check"
-        case .reviewers:
-            let n = reviewersWorking
-            if n == 0 { return leadWorking ? "The lead is working" : "Waiting for the next step" }
-            let who = "\(n) reviewer\(n == 1 ? "" : "s")"
-            return leadWorking ? "\(who) and the lead are working" : "\(who) \(n == 1 ? "is" : "are") working"
+        case .reviewers, .finalCheck:
+            var who: [String] = []
+            if reviewersWorking > 0 { who.append("\(reviewersWorking) reviewer\(reviewersWorking == 1 ? "" : "s")") }
+            if finalWorking { who.append("the final check") }
+            if leadWorking { who.append("the lead") }
+            if who.isEmpty { return phase == .finalCheck ? "The lead is running the final check" : "Waiting for the next step" }
+            if who == ["the lead"], phase == .finalCheck { return "The lead is running the final check" }
+            let names = who.count == 1 ? who[0] : who.dropLast().joined(separator: ", ") + " and " + who[who.count - 1]
+            let verb = who.count == 1 && who[0] != "\(reviewersWorking) reviewers" ? "is" : "are"
+            let text = names + " \(verb) working"
+            return text.prefix(1).uppercased() + text.dropFirst()
         }
     }
 }

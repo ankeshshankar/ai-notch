@@ -162,7 +162,7 @@ final class ReviewLanesTests: XCTestCase {
         XCTAssertEqual(final.lanes[0].note, "Waiting for the final check")
         XCTAssertTrue(final.lanes[0].pulses(now: now), "the lead waiting on the final check is not quiet")
         XCTAssertEqual(final.done.count, 6)
-        XCTAssertEqual(final.headline, "The final check is running")
+        XCTAssertEqual(final.headline, "The final check and the lead are working")
 
         let closing = try XCTUnwrap(ReviewLaneBoard.make(read(ReviewLiveFixture.named("closing")!), now: now))
         XCTAssertEqual(closing.phase, .closing)
@@ -194,5 +194,83 @@ final class ReviewLanesTests: XCTestCase {
         XCTAssertEqual(LaneKind(area: "security"), .security)
         XCTAssertEqual(LaneKind(area: "lead"), .other, "an area never becomes the lead")
         XCTAssertEqual(LaneKind(area: "performance"), .other)
+    }
+
+    // MARK: final check, skipped reviewers, header
+
+    func testTheStepBarFollowsTheFinalCheckEvenWithAReviewerNeverStarted() {
+        let p = read(try! XCTUnwrap(ReviewLiveFixture.named("skipped")))
+        XCTAssertEqual(p.current?.id, "final", "the final check agent runs: Final check is the current step")
+        XCTAssertEqual(p.steps.first { $0.id == "reviewers" }?.state, .done)
+        XCTAssertEqual(p.steps.first { $0.id == "final" }?.state, .current)
+        XCTAssertEqual(ReviewLaneBoard.make(p, now: now)?.phase, .finalCheck)
+    }
+
+    func testAReviewerThatNeverStartedIsSkippedOnceTheFinalCheckBegins() {
+        let p = read(try! XCTUnwrap(ReviewLiveFixture.named("skipped")))
+        XCTAssertEqual(p.reviewers.filter { $0.state == .skipped }.map(\.shortTitle), ["Compat"])
+        XCTAssertEqual(p.reviewers.filter { $0.state == .waiting }.count, 0)
+        XCTAssertEqual(p.reviewersDone, 5)
+        XCTAssertEqual(p.reviewersTotal, 5, "a skipped reviewer is not counted")
+        XCTAssertEqual(p.steps.first { $0.id == "reviewers" }?.fact?.hasPrefix("5 of 6 ran"), true)
+        let board = try! XCTUnwrap(ReviewLaneBoard.make(p, now: now))
+        XCTAssertEqual(board.skipped, ["Compat"])
+        XCTAssertEqual(board.waiting, [])
+        XCTAssertEqual(board.done.count, 5)
+        XCTAssertEqual(board.ran, 5)
+        XCTAssertEqual(board.total, 6)
+    }
+
+    func testAWaitingReviewerStaysWaitingBeforeTheFinalCheck() {
+        var s = try! XCTUnwrap(ReviewLiveFixture.named("skipped"))
+        s.finalAgent = false
+        let p = read(s)
+        XCTAssertEqual(p.reviewers.filter { $0.state == .waiting }.map(\.shortTitle), ["Compat"])
+        XCTAssertEqual(p.current?.id, "reviewers")
+    }
+
+    func testASpecialistChunkedByItsOwnFilesIsNotAMissingReviewer() throws {
+        // Ledger chunks 1, 2 and 3 all name data; the lead sent "data 1 of 2" (chunks 1 and 2 together) and "data 2 of 2".
+        let folder = tmp().appendingPathComponent("review")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func row(_ path: String, _ chunk: Int) -> String { #"{"path":"\#(path)","chunk":\#(chunk),"tags":[],"reviewers":["correctness","data"]}"# }
+        let files = [row("a.ts", 1), row("b.ts", 2), row("c.ts", 3)]
+        try #"{"files":[\#(files.joined(separator: ","))]}"#.write(to: folder.appendingPathComponent("ledger.json"), atomically: true, encoding: .utf8)
+        for chunk in 1...3 { try "FILES:\n- \(["a", "b", "c"][chunk - 1]).ts — ok\nFINDINGS:\n".write(to: folder.appendingPathComponent("lens-correctness-\(chunk).md"), atomically: true, encoding: .utf8) }
+        try "FILES:\n- a.ts — ok\n- b.ts — ok\nFINDINGS:\n".write(to: folder.appendingPathComponent("lens-data-1.md"), atomically: true, encoding: .utf8)
+        try "FILES:\n- c.ts — ok\nFINDINGS:\n".write(to: folder.appendingPathComponent("lens-data-2.md"), atomically: true, encoding: .utf8)
+        try "brief".write(to: folder.appendingPathComponent("brief.md"), atomically: true, encoding: .utf8)
+        try "x".write(to: folder.appendingPathComponent("review.md"), atomically: true, encoding: .utf8)
+        let p = ReviewProgress.read(folder: folder, kind: .full)
+        XCTAssertEqual(p.reviewers.filter { $0.area == "data" }.map(\.chunk), [1, 2], "data 3 was never a dispatch: its file was in data 2's report")
+        XCTAssertEqual(p.reviewers.filter { $0.state == .skipped }.count, 0)
+        XCTAssertEqual(p.reviewersDone, 5)
+    }
+
+    private func board(_ phase: ReviewLaneBoard.Phase, reviewers: Int, final: Bool, lead: Bool = true) -> ReviewLaneBoard {
+        let lanes = lead ? [ReviewLane(id: "lead", kind: .lead, title: "Lead")] : []
+        return ReviewLaneBoard(phase: phase, lanes: lanes, more: [], done: [], waiting: [], stepsInWindow: 0, reviewersWorking: reviewers, finalWorking: final, paths: [])
+    }
+
+    func testTheHeaderNamesEveryAgentAtWork() {
+        XCTAssertEqual(board(.reviewers, reviewers: 0, final: false).headline, "The lead is working")
+        XCTAssertEqual(board(.finalCheck, reviewers: 0, final: true).headline, "The final check and the lead are working")
+        XCTAssertEqual(board(.finalCheck, reviewers: 0, final: true, lead: false).headline, "The final check is working")
+        XCTAssertEqual(board(.reviewers, reviewers: 3, final: false).headline, "3 reviewers and the lead are working")
+        XCTAssertEqual(board(.reviewers, reviewers: 1, final: false).headline, "1 reviewer and the lead are working")
+        XCTAssertEqual(board(.reviewers, reviewers: 1, final: false, lead: false).headline, "1 reviewer is working")
+        XCTAssertEqual(board(.reviewers, reviewers: 2, final: true).headline, "2 reviewers, the final check and the lead are working")
+        XCTAssertEqual(board(.finalCheck, reviewers: 0, final: false).headline, "The lead is running the final check")
+        XCTAssertEqual(board(.reviewers, reviewers: 0, final: false, lead: false).headline, "Waiting for the next step")
+    }
+
+    func testTheHeaderAgreesWithTheLanesOfARealBoard() throws {
+        let p = read(try XCTUnwrap(ReviewLiveFixture.named("skipped")))
+        let b = try XCTUnwrap(ReviewLaneBoard.make(p, now: now))
+        XCTAssertEqual(b.lanes.map(\.kind), [.lead, .finalCheck])
+        XCTAssertEqual(b.headline, "The final check and the lead are working")
+        let q = try XCTUnwrap(ReviewLaneBoard.make(read(try XCTUnwrap(ReviewLiveFixture.named("small"))), now: now))
+        XCTAssertEqual(q.lanes.filter { $0.kind != .lead }.count, q.reviewersWorking)
+        XCTAssertEqual(q.headline, "2 reviewers and the lead are working")
     }
 }

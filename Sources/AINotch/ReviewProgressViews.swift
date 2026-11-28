@@ -143,6 +143,8 @@ struct ReviewerTile: View {
     var compact: Bool
 
     private var working: Bool { row.state == .running && !stopped }
+    /// Not started, or never to start: grey.
+    private var dim: Bool { row.state == .waiting || row.state == .skipped }
 
     private var detail: String {
         let second = row.pass > 1 ? "Second pass" : nil
@@ -152,12 +154,14 @@ struct ReviewerTile: View {
         case .running: text = stopped ? "Stopped" : row.doing.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Working"
         case .done: text = (row.findings?.total ?? 0) == 0 ? "No findings" : "\(row.findings!.total) finding\(row.findings!.total == 1 ? "" : "s")"
         case .failed: text = "No report"
+        case .skipped: text = "Not run"
         }
         switch row.state {
         case .waiting: return second.map { "\($0), waiting" } ?? text
         case .running: return second.map { "\($0): \(text.prefix(1).lowercased() + text.dropFirst())" } ?? text
         case .done: return second.map { "\($0): \(text.prefix(1).lowercased() + text.dropFirst())" } ?? text
         case .failed: return second.map { "\($0): \(text.lowercased())" } ?? text
+        case .skipped: return text
         }
     }
 
@@ -168,6 +172,7 @@ struct ReviewerTile: View {
         case .running: lines.append(row.doing.map { "Working: \($0)" } ?? "Working"); lines.append("\(row.filesRead) of \(row.filesGiven) files opened")
         case .done: lines.append("\(row.filesReported ?? 0) of \(row.filesGiven) files reported · \(row.findings?.text ?? "none")")
         case .failed: lines.append("The reviewer stopped without writing its report")
+        case .skipped: lines.append("Never started: the final check began without it")
         }
         return lines.joined(separator: "\n")
     }
@@ -176,7 +181,7 @@ struct ReviewerTile: View {
         HStack(alignment: .top, spacing: 6) {
             indicator.frame(width: 14, height: 14).padding(.top, 1)
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.shortTitle).font(Typo.label(.semibold)).foregroundStyle(row.state == .waiting ? Palette.ink3 : Palette.ink).lineLimit(1)
+                Text(row.shortTitle).font(Typo.label(.semibold)).foregroundStyle(dim ? Palette.ink3 : Palette.ink).lineLimit(1)
                 Text(detail).font(Typo.label()).foregroundStyle(row.state == .failed ? Palette.failed : working ? Palette.ink2 : Palette.ink3)
                     .lineLimit(compact ? 1 : 2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
             }
@@ -184,9 +189,9 @@ struct ReviewerTile: View {
         }
         .padding(.horizontal, 7).padding(.vertical, 5)
         .frame(maxWidth: .infinity, minHeight: compact ? 34 : 40, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.card.opacity(row.state == .waiting ? 0.5 : 1)))
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.card.opacity(dim ? 0.5 : 1)))
         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(border, lineWidth: working ? 1 : 0.5))
-        .opacity(row.state == .waiting ? 0.6 : 1)
+        .opacity(dim ? 0.6 : 1)
         .help(tooltip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.title + (row.pass > 1 ? ", second pass" : ""))
@@ -199,6 +204,7 @@ struct ReviewerTile: View {
         case .done: return Palette.done.opacity(0.45)
         case .failed: return Palette.failed.opacity(0.7)
         case .waiting: return Palette.ink3.opacity(0.3)
+        case .skipped: return Palette.ink3.opacity(0.2)
         }
     }
 
@@ -212,6 +218,7 @@ struct ReviewerTile: View {
             }
         case .done: Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundStyle(Palette.done)
         case .failed: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(Palette.failed)
+        case .skipped: Image(systemName: "minus.circle").font(.system(size: 12)).foregroundStyle(Palette.ink3.opacity(0.7))
         }
     }
 }

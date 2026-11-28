@@ -26,6 +26,8 @@ public enum DispatchState: String, Sendable, Equatable {
     case waiting, running, done
     /// The reviewer's session ended and wrote no report (a later pass may be on its way).
     case failed
+    /// Never started: the final check began without it. Neutral, not an error.
+    case skipped
 }
 
 /// What one reviewer reported, by the words it used (BLOCKING, SHOULD-FIX, NIT, PRE-EXISTING).
@@ -151,7 +153,9 @@ public struct ReviewProgress: Sendable, Equatable {
     public var gateWritten = false
 
     public var reviewersDone: Int { reviewers.filter { $0.state == .done }.count }
-    public var reviewersTotal: Int { reviewers.count }
+    /// Reviewers that ran or are to run: a skipped one is not counted.
+    public var reviewersTotal: Int { reviewers.count - reviewersSkipped }
+    public var reviewersSkipped: Int { reviewers.filter { $0.state == .skipped }.count }
     public var current: ReviewStepRow? { steps.first { $0.state == .current } }
 
     /// "4/9": reviewers done of all, once there are reviewers to count; else nil.
@@ -230,6 +234,8 @@ public struct ReviewProgress: Sendable, Equatable {
         /// Distinct (area, chunk) dispatches, in the ledger's order of first mention.
         var dispatches: [(area: String, chunk: Int)] = []
         var given: [String: Int] = [:]
+        /// The files each dispatch key was given by the ledger.
+        var filesOf: [String: [String]] = [:]
         var count: Int { paths.count }
     }
 
@@ -248,6 +254,7 @@ public struct ReviewProgress: Sendable, Equatable {
             for area in file["reviewers"] as? [String] ?? [] {
                 let key = "\(area)-\(chunk)"
                 out.given[key, default: 0] += 1
+                out.filesOf[key, default: []].append(path)
                 if seen.insert(key).inserted { out.dispatches.append((area, chunk)) }
             }
         }
@@ -316,6 +323,9 @@ public struct ReviewProgress: Sendable, Equatable {
         var cells: [String: ReviewFileCell] = [:]
         if let ledger { for path in ledger.ordered { cells[path] = ReviewFileCell(path: path) } }
         let names = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        // The final check has started: reviewers still waiting now will not run.
+        let finalStarted = live?.finalCheck != nil || names.contains("review.md") || names.contains("comments.json") || names.contains("gate.json")
+        var coveredByArea: [String: Set<String>] = [:]
         let sessionsKnown = live.map { $0.found && !$0.agents.isEmpty } ?? false
         if let ledger {
             var runningLeft = activity.map { $0.agentsRunning } ?? Int.max
@@ -343,6 +353,8 @@ public struct ReviewProgress: Sendable, Equatable {
                     let report = lens(text)
                     let listed = report.paths.filter { ledger.paths.contains($0) }
                     reported.formUnion(listed)
+                    coveredByArea[dispatch.area, default: []].formUnion(listed)
+                    if report.paths.count > row.filesGiven { row.filesGiven = report.paths.count }
                     liveFindings = liveFindings + report.findings
                     for p in listed { cells[p]?.reportedBy.append(row.shortTitle) }
                     for item in report.found where cells[item.path] != nil { cells[item.path]!.severity = max(cells[item.path]!.severity ?? .nit, item.severity) }
@@ -359,12 +371,22 @@ public struct ReviewProgress: Sendable, Equatable {
                 }
                 reviewers.append(row)
             }
+            // A specialist's chunks are numbered by its own files, not the ledger's: the lead may send "data 1 of 2" for
+            // ledger chunks 1 and 2 together. A waiting row whose files an earlier report of the same area lists is
+            // already covered, so it is no reviewer of its own.
+            reviewers.removeAll { row in
+                guard row.state != .done, row.state != .failed, row.lastAt == 0, row.steps == 0, let files = ledger.filesOf["\(row.area)-\(row.chunk)"], !files.isEmpty else { return false }
+                return Set(files).isSubset(of: coveredByArea[row.area] ?? [])
+            }
+            if finalStarted {
+                for i in reviewers.indices where reviewers[i].state == .waiting { reviewers[i].state = .skipped }
+            }
         }
         for (path, cell) in cells where cell.state == .unread {
             if !cell.reportedBy.isEmpty { cells[path]!.state = .reported }
             else if !cell.readers.isEmpty { cells[path]!.state = .reading }
         }
-        let allDone = !reviewers.isEmpty && reviewers.allSatisfy { $0.state == .done }
+        let allDone = !reviewers.isEmpty && reviewers.allSatisfy { $0.state == .done || $0.state == .skipped }
         let finalDone = names.contains("gate.json") || names.contains("comments.json")
         let gather = names.contains("brief.md") || ledger != nil
         var listed: String?
@@ -373,11 +395,12 @@ public struct ReviewProgress: Sendable, Equatable {
             if !ledger.tags.isEmpty { listed! += ", risk: " + ledger.tags.prefix(3).joined(separator: ", ") }
         }
         let doneCount = reviewers.filter { $0.state == .done }.count
+        let skipped = reviewers.filter { $0.state == .skipped }.count
         let steps = ordered([
             ("reading", "Reading the PR", gather, gatherFact(folder)),
             ("listing", "Listing files", ledger != nil, listed),
-            ("reviewers", "Reviewers", allDone || finalDone || (names.contains("review.md") && ledger != nil),
-             reviewers.isEmpty ? nil : "\(doneCount) of \(reviewers.count) done, \(reported.count) of \(ledger?.count ?? 0) files"),
+            ("reviewers", "Reviewers", allDone || finalStarted || (names.contains("review.md") && ledger != nil),
+             reviewers.isEmpty ? nil : (skipped > 0 ? "\(doneCount) of \(reviewers.count) ran" : "\(doneCount) of \(reviewers.count) done") + ", \(reported.count) of \(ledger?.count ?? 0) files"),
             ("final", "Final check", finalDone, finalDone ? finalFact(folder) : nil),
             ("result", "Result", false, nil),
         ])
