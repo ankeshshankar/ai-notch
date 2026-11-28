@@ -15,8 +15,8 @@ public enum LaneKind: String, Sendable, CaseIterable {
 public enum LaneRules {
     /// A lane with no step for this long is quiet: it says so and stops its pulse.
     public static let quietAfter: Double = 60
-    /// Lanes shown before the rest fold into a "+N more working" row.
-    public static let maxLanes = 6
+    /// Every working agent has a lane. Up to this many keep the full height; more switch to the compact one.
+    public static let compactAbove = 12
 }
 
 public struct ReviewLane: Sendable, Equatable, Identifiable {
@@ -69,8 +69,6 @@ public struct ReviewLaneBoard: Sendable, Equatable {
 
     public var phase: Phase
     public var lanes: [ReviewLane]
-    /// Working agents past the cap, for the "+N more working" row.
-    public var more: [ReviewLane]
     public var done: [LaneDone]
     public var waiting: [String]
     /// Reviewers that never started before the final check did.
@@ -84,8 +82,11 @@ public struct ReviewLaneBoard: Sendable, Equatable {
     /// The ledger's paths, so a full path in an action shortens to the one the PR shows.
     public var paths: Set<String>
 
+    /// More lanes than fit comfortably: each draws at the compact height.
+    public var compact: Bool { lanes.count > LaneRules.compactAbove }
+
     /// Nil without a readable session file: the view then has no lanes to show.
-    public static func make(_ p: ReviewProgress, now: Double, stopped: Bool = false, maxLanes: Int = LaneRules.maxLanes) -> ReviewLaneBoard? {
+    public static func make(_ p: ReviewProgress, now: Double, stopped: Bool = false) -> ReviewLaneBoard? {
         guard let live = p.live, live.found else { return nil }
         let tiles = p.tiles
         var reviewers: [ReviewLane] = []
@@ -119,7 +120,6 @@ public struct ReviewLaneBoard: Sendable, Equatable {
             lead.note = final != nil ? "Waiting for the final check" : "Waiting for \(reviewers.count) reviewer\(reviewers.count == 1 ? "" : "s")"
         } else if live.mainAction == nil { lead.note = lead.working ? "Starting" : "Done" }
         let all = [lead] + reviewers + (final.map { [$0] } ?? [])
-        let cap = max(1, maxLanes)
         var done: [LaneDone] = [], waiting: [String] = [], skipped: [String] = []
         for row in tiles {
             switch row.state {
@@ -130,7 +130,7 @@ public struct ReviewLaneBoard: Sendable, Equatable {
             case .running: break
             }
         }
-        var board = ReviewLaneBoard(phase: phase, lanes: Array(all.prefix(cap)), more: Array(all.dropFirst(cap)), done: done, waiting: waiting,
+        var board = ReviewLaneBoard(phase: phase, lanes: all, done: done, waiting: waiting,
                                stepsInWindow: live.stepTimes.filter { $0 <= now && $0 > now - LaneBuckets.window }.count,
                                reviewersWorking: reviewers.count, finalWorking: final != nil, paths: Set(p.fileMap.map(\.path)))
         board.skipped = skipped

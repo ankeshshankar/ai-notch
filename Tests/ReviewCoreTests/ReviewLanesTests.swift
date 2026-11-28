@@ -125,13 +125,40 @@ final class ReviewLanesTests: XCTestCase {
         XCTAssertNotEqual(LaneBuckets.make(board.lanes[1].times, now: now).counts, LaneBuckets.make(board.lanes[2].times, now: now).counts, "lanes differ")
     }
 
-    func testTheCapFoldsTheRestIntoMore() throws {
+    func testEveryWorkingAgentGetsALane() throws {
         let p = read(ReviewLiveFixture.named("many")!)
         let board = try XCTUnwrap(ReviewLaneBoard.make(p, now: now))
-        XCTAssertEqual(board.lanes.count, LaneRules.maxLanes)
-        XCTAssertEqual(board.more.count, 3, "the lead and 8 reviewers: 6 shown, 3 more")
+        XCTAssertEqual(board.lanes.count, 9, "the lead and 8 reviewers")
         XCTAssertEqual(board.reviewersWorking, 8)
-        XCTAssertEqual(ReviewLaneBoard.make(p, now: now, maxLanes: 3)?.more.count, 6)
+        XCTAssertFalse(board.compact)
+    }
+
+    func testTwentyWorkingAgentsGiveTwentyLanesInStableOrder() throws {
+        let s = try XCTUnwrap(ReviewLiveFixture.named("manylanes"))
+        let p = read(s)
+        let board = try XCTUnwrap(ReviewLaneBoard.make(p, now: now))
+        XCTAssertEqual(board.lanes.count, 16, "the lead, 14 reviewers and the final check")
+        XCTAssertEqual(board.lanes.first?.kind, .lead)
+        XCTAssertEqual(board.lanes.last?.kind, .finalCheck)
+        let ids = board.lanes.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+        // Areas in tile order, chunks ascending inside an area.
+        let reviewers = board.lanes.dropFirst().dropLast()
+        XCTAssertEqual(reviewers.map(\.id), p.tiles.filter { $0.state == .running }.map { "r-\($0.area)-\($0.chunk)" })
+        XCTAssertEqual(ReviewLaneBoard.make(p, now: now + 7)?.lanes.map(\.id), ids, "the order does not move with the clock")
+        XCTAssertTrue(board.compact)
+        // 20 agents: the generic board shape.
+        let twenty = (0..<20).map { ReviewLane(id: "r\($0)", kind: .tests, title: "T\($0)") }
+        XCTAssertEqual(ReviewLaneBoard(phase: .reviewers, lanes: twenty, done: [], waiting: [], stepsInWindow: 0, reviewersWorking: 19, finalWorking: false, paths: []).lanes.count, 20)
+    }
+
+    func testTheCompactHeightStartsAboveTwelveLanes() {
+        func lanes(_ n: Int) -> ReviewLaneBoard {
+            ReviewLaneBoard(phase: .reviewers, lanes: (0..<n).map { ReviewLane(id: "r\($0)", kind: .tests, title: "T") }, done: [], waiting: [], stepsInWindow: 0, reviewersWorking: n, finalWorking: false, paths: [])
+        }
+        XCTAssertFalse(lanes(12).compact)
+        XCTAssertTrue(lanes(13).compact)
+        XCTAssertFalse(lanes(1).compact)
     }
 
     func testAQuietLaneStopsPulsing() throws {
@@ -249,7 +276,7 @@ final class ReviewLanesTests: XCTestCase {
 
     private func board(_ phase: ReviewLaneBoard.Phase, reviewers: Int, final: Bool, lead: Bool = true) -> ReviewLaneBoard {
         let lanes = lead ? [ReviewLane(id: "lead", kind: .lead, title: "Lead")] : []
-        return ReviewLaneBoard(phase: phase, lanes: lanes, more: [], done: [], waiting: [], stepsInWindow: 0, reviewersWorking: reviewers, finalWorking: final, paths: [])
+        return ReviewLaneBoard(phase: phase, lanes: lanes, done: [], waiting: [], stepsInWindow: 0, reviewersWorking: reviewers, finalWorking: final, paths: [])
     }
 
     func testTheHeaderNamesEveryAgentAtWork() {

@@ -236,6 +236,13 @@ public enum ReviewLiveFixture {
         case "small": return small([.done(findings: ([])), .done(findings: (["SHOULD-FIX"])), .working(reads: 4), .working(reads: 2), .waiting, .waiting])
         case "large": return large(working: 5, done: 6)
         case "many": return large(working: 8, done: 6)
+        case "manylanes":
+            // The lead, 14 reviewers and the final check, all at work.
+            var s = large(working: 0, done: 0)
+            s.reviewers = Array(s.reviewers.prefix(14))
+            for i in s.reviewers.indices { s.reviewers[i].spec = .working(reads: 5 + (i * 7) % 16) }
+            s.finalAgent = true
+            return s
         case "gather":
             var s = Scenario(files: 6, chunks: 1, reviewers: [])
             s.stage = .gather

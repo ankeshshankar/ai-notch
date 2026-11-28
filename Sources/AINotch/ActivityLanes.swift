@@ -134,14 +134,7 @@ struct LaneBoardView: View {
             header
             VStack(spacing: 3) {
                 ForEach(board.lanes) { lane in
-                    LaneRow(lane: lane, now: now, width: width, paths: board.paths, grey: grey, still: still)
-                }
-                if !board.more.isEmpty {
-                    Text("+\(board.more.count) more working")
-                        .font(Typo.label(.medium)).foregroundStyle(Palette.ink3)
-                        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading).padding(.leading, 8)
-                        .help(board.more.map(\.title).joined(separator: ", "))
-                        .ax("\(board.more.count) more working", value: board.more.map(\.title).joined(separator: ", "))
+                    LaneRow(lane: lane, now: now, width: width, paths: board.paths, grey: grey, still: still, compact: board.compact)
                 }
             }
             .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width = $0 }
@@ -211,10 +204,15 @@ struct LaneRow: View {
     var paths: Set<String>
     var grey: Bool
     var still: Bool
+    /// Many lanes: a shorter row, so the whole board stays within reach.
+    var compact = false
 
     // Fixed columns, so the bars never run into the count: dot, name, action, then the bars fill the rest up to the count.
     private static let dotW = 14.0, nameW = 92.0, countW = 72.0, gap = 8.0, pad = 8.0
     static let height = 40.0, barsH = 28.0
+    static let compactHeight = 26.0, compactBarsH = 18.0
+    private var height: Double { compact ? Self.compactHeight : Self.height }
+    private var barsH: Double { compact ? Self.compactBarsH : Self.barsH }
 
     private var rest: Double { max(0, width - 2 * Self.pad - Self.dotW - Self.nameW - Self.countW - 4 * Self.gap) }
     private var actionW: Double { min(300, max(min(200, rest * 0.5), rest * 0.3)).rounded(.down) }
@@ -242,14 +240,14 @@ struct LaneRow: View {
             }
             .frame(width: actionW, alignment: .leading)
             .clipped()
-            LaneBars(buckets: LaneBuckets.make(lane.times, now: now, slices: LaneBuckets.slices(width: barsW)), tone: tone, glow: pulsing && !grey, still: still)
-                .frame(width: barsW, height: Self.barsH)
+            LaneBars(buckets: LaneBuckets.make(lane.times, now: now, slices: LaneBuckets.slices(width: barsW)), tone: tone, glow: pulsing && !grey && !compact, still: still)
+                .frame(width: barsW, height: barsH)
                 .clipShape(Rectangle())
             Text("\(lane.steps) step\(lane.steps == 1 ? "" : "s")").font(Typo.label(.semibold, digits: true)).foregroundStyle(Palette.ink3)
                 .lineLimit(1).frame(width: Self.countW, alignment: .trailing)
         }
         .padding(.horizontal, Self.pad)
-        .frame(height: Self.height)
+        .frame(height: height)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.lane))
         .accessibilityElement(children: .ignore)
@@ -357,7 +355,7 @@ struct LanesInfoMark: View {
 
     static let rows: [(String, String)] = [
         ("Lead", "The main review session. It lists the files, starts the reviewers and runs the final check."),
-        ("Lane", "One agent that is working now."),
+        ("Lane", "One agent that is working now. Every working agent has one; with more than 12 they shrink."),
         ("Step", "One tool call: a read, a search or a command."),
         ("Bar", "The steps that agent made in one ten-second slice. Newest on the right; the strip covers the last 5 minutes."),
         ("Action line", "The agent's latest step."),
