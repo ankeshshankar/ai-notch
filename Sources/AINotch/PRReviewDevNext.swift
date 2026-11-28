@@ -508,6 +508,63 @@ extension PRReviewDev {
     }
 
     /// Runs never left untracked, with fake children only (`/bin/sleep`): no real claude process is ever signalled.
+    /// A follow-up and a reply read in one folder share its checkout: the first to finish must not remove it under the
+    /// other. Runs a fake `claude` (a shell script, never the real one); each pass's start and end go to notch.log.
+    static func selfCheckSharedWorktree(scratch: URL, expect: (Bool, String) -> Void) async {
+        let logURL = NotchLog.url
+        let log = scratch.appendingPathComponent("shared-wt-notch.log")
+        try? FileManager.default.removeItem(at: log)
+        NotchLog.url = log
+        defer { NotchLog.url = logURL; PRReviewRunner.claudeForCheck = nil }
+        let fake = scratch.appendingPathComponent("fake-claude.sh")
+        let script = """
+        #!/bin/sh
+        case "$*" in
+          *reply-input*) sleep 1.5; if [ -d "$AI_NOTCH_REVIEW_DIR/wt" ]; then r="wt there"; else r="wt gone"; fi ;;
+          *) sleep 0.3; r="VERDICT: APPROVE" ;;
+        esac
+        printf '{"type":"result","is_error":false,"result":"%s","total_cost_usd":0,"duration_ms":1}' "$r"
+        """
+        try? script.write(to: fake, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+        PRReviewRunner.claudeForCheck = fake.path
+        let repo = scratch.appendingPathComponent("shared-repo", isDirectory: true)
+        try? FileManager.default.removeItem(at: repo)
+        try? FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        func git(_ args: [String]) -> String {
+            let r = runProcess("/usr/bin/git", ["-C", repo.path, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + args, timeout: 60)
+            return String(data: r?.output ?? Data(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        _ = git(["init", "-q", "-b", "main"])
+        try? "a\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8); _ = git(["add", "."]); _ = git(["commit", "-q", "-m", "a"])
+        let base = git(["rev-parse", "HEAD"])
+        try? "b\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8); _ = git(["commit", "-qam", "b"])
+        let head = git(["rev-parse", "HEAD"])
+        let dir = scratch.appendingPathComponent("shared-dir", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let ref = PullRequestRef(workspace: "acme", repo: "web-app", id: 61)
+        var follow = PRReviewRunner.Job(ref: ref, head: head, repoPath: repo.path, dir: dir, token: "x")
+        follow.followUp = .init(baseHead: base, inputJSON: Data("{}".utf8))
+        var reply = PRReviewRunner.Job(ref: ref, head: head, repoPath: repo.path, dir: dir, token: "x")
+        reply.replyRead = .init(inputJSON: Data("{}".utf8))
+        let first = Task.detached { PRReviewRunner().runSync(follow) }
+        let wt = dir.appendingPathComponent("wt")
+        let limit = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: wt.path), Date() < limit { try? await Task.sleep(nanoseconds: 20_000_000) }
+        let second = Task.detached { PRReviewRunner().runSync(reply) }
+        let a = await first.value, b = await second.value
+        var replyText = ""
+        if case .finished(let out) = b { replyText = out.text }
+        if case .finished(let out) = a { expect(out.text.contains("VERDICT"), "shared checkout: the follow-up finished") } else { expect(false, "shared checkout: the follow-up finished") }
+        expect(replyText == "wt there", "shared checkout: the follow-up's cleanup leaves the checkout the reply read is using (\(replyText))")
+        expect(!FileManager.default.fileExists(atPath: wt.path), "shared checkout: removed once the last pass is done")
+        let lines = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        expect(lines.contains("review: start follow-up") && lines.contains("review: start reply read") && lines.contains("review: finished follow-up") && lines.contains("review: finished reply read"),
+               "shared checkout: each pass's start and end are in notch.log")
+        _ = runProcess("/usr/bin/git", ["-C", repo.path, "worktree", "prune"], timeout: 30)
+    }
+
     static func selfCheckOrphans(scratch: URL, expect: (Bool, String) -> Void) {
         let base = scratch.appendingPathComponent("orphans", isDirectory: true)
         try? FileManager.default.removeItem(at: base)

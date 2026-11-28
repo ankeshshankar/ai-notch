@@ -64,8 +64,9 @@ final class PRChatRunner: @unchecked Sendable {
         let names = ReviewNames.load()
         let agents = [names.lens, names.verifier].compactMap { try? String(contentsOfFile: home + "/.claude/agents/\($0).md", encoding: .utf8) }
         let agentsJSON = agents.count == 2 ? ReviewAgents.json(files: agents) : nil
+        PRReviewRunner.useWorktree(job.dir)
         let madeWorktree = Self.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.head)
-        defer { if madeWorktree { PRReviewRunner.removeWorktree(repo: job.repoPath, dir: job.dir) } }
+        defer { PRReviewRunner.leaveWorktree(repo: job.repoPath, dir: job.dir, remove: madeWorktree) }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: claude)

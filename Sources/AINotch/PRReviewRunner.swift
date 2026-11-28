@@ -169,13 +169,58 @@ final class PRReviewRunner: @unchecked Sendable {
 
     private func run(_ job: Job) -> Outcome {
         if PRReviewStore.isDevRun, PRReviewStore.isRealFolder(job.dir) { return .failed("a dev run never writes in the real review folders") }
-        guard let slot = Self.claim(job) else { return .failed("a pass is already running for this commit") }
+        let what = "\(Self.kind(job)) \(job.ref.repo)#\(job.ref.id) \(job.head.prefix(7))"
+        guard let slot = Self.claim(job) else {
+            NotchLog.append("review: not started \(what): a pass is already running for this commit")
+            return .failed("a pass is already running for this commit")
+        }
         defer { Self.release(slot) }
-        return runClaimed(job)
+        NotchLog.append("review: start \(what)")
+        let outcome = runClaimed(job)
+        switch outcome {
+        case .finished(let output) where output.isError: NotchLog.append("review: finished \(what) with an error result")
+        case .finished: NotchLog.append("review: finished \(what)")
+        case .failed(let message): NotchLog.append("review: failed \(what): \(message)")
+        case .cancelled: NotchLog.append("review: cancelled \(what)")
+        case .timedOut: NotchLog.append("review: timed out \(what)")
+        }
+        return outcome
     }
 
+    static func kind(_ job: Job) -> String {
+        job.replyRead != nil ? "reply read" : job.followUp != nil ? "follow-up" : job.branch != nil ? "branch review" : "full review"
+    }
+
+    // MARK: The checkout in a review folder, shared
+
+    private static let worktreeLock = NSLock()
+    nonisolated(unsafe) private static var worktreeUsers: [String: Int] = [:]
+    nonisolated(unsafe) private static var worktreeRemove: Set<String> = []
+
+    /// A pass or chat turn that may read `dir/wt` while it runs.
+    static func useWorktree(_ dir: URL) {
+        let key = dir.standardizedFileURL.path
+        worktreeLock.lock(); worktreeUsers[key, default: 0] += 1; worktreeLock.unlock()
+    }
+
+    /// The pass is done with `dir/wt`; `remove`: it wants the checkout gone. It goes only when no other pass or chat turn
+    /// still uses it (the last one out removes it).
+    static func leaveWorktree(repo: String, dir: URL, remove: Bool) {
+        let key = dir.standardizedFileURL.path
+        worktreeLock.lock()
+        let left = max((worktreeUsers[key] ?? 1) - 1, 0)
+        worktreeUsers[key] = left == 0 ? nil : left
+        if remove { worktreeRemove.insert(key) }
+        let now = left == 0 && worktreeRemove.remove(key) != nil
+        worktreeLock.unlock()
+        if now { removeWorktree(repo: repo, dir: dir) }
+    }
+
+    /// Self-check only: a fake `claude` (a shell script) in place of the real one.
+    nonisolated(unsafe) static var claudeForCheck: String?
+
     private func runClaimed(_ job: Job) -> Outcome {
-        guard let claude = UsageProbe.executable else { return .failed("claude is not installed") }
+        guard let claude = Self.claudeForCheck ?? UsageProbe.executable else { return .failed("claude is not installed") }
         let fm = FileManager.default
         try? fm.createDirectory(at: job.dir, withIntermediateDirectories: true)
         Self.installHelper()
@@ -195,6 +240,9 @@ final class PRReviewRunner: @unchecked Sendable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let names = ReviewNames.load()
         var madeWorktree = false
+        // The checkout may be shared with a reply read or a chat turn in the same folder: the last one out removes it.
+        Self.useWorktree(job.dir)
+        defer { Self.leaveWorktree(repo: job.repoPath, dir: job.dir, remove: job.replyRead == nil || madeWorktree) }
         if let read = job.replyRead {
             do { try read.inputJSON.write(to: job.dir.appendingPathComponent("reply-input.json")) } catch { return .failed("cannot write in \(job.dir.path)") }
             madeWorktree = PRChatRunner.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.head)
@@ -242,7 +290,6 @@ final class PRReviewRunner: @unchecked Sendable {
         DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: watchdog)
         process.waitUntilExit()
         watchdog.cancel()
-        if job.replyRead == nil || madeWorktree { Self.removeWorktree(repo: job.repoPath, dir: job.dir) }
 
         lock.lock()
         let wasCancelled = cancelled, wasTimedOut = timedOut
