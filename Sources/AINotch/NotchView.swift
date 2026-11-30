@@ -78,6 +78,7 @@ enum Palette {
     // The review's activity lanes: one hue per kind of agent, stepped darker on light.
     static let laneLeadNS = adaptiveNS(light: gray(0.38), dark: rgb(0.90, 0.90, 0.91))
     static let laneCorrectnessNS = adaptiveNS(light: rgb(0.78, 0.34, 0.18), dark: rgb(0.94, 0.50, 0.35))
+    static let lanePerfNS = adaptiveNS(light: rgb(0.70, 0.30, 0.62), dark: rgb(0.90, 0.58, 0.82))
     static let laneSecurityNS = adaptiveNS(light: rgb(0.40, 0.33, 0.86), dark: rgb(0.61, 0.55, 1.0))
     static let laneDataNS = adaptiveNS(light: rgb(0.08, 0.44, 0.80), dark: rgb(0.31, 0.66, 1.0))
     static let laneTestsNS = adaptiveNS(light: rgb(0.64, 0.44, 0.0), dark: rgb(0.95, 0.73, 0.29))

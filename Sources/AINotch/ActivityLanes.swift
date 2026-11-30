@@ -104,6 +104,7 @@ extension LaneKind {
         switch self {
         case .lead: return Palette.laneLeadNS
         case .correctness: return Palette.laneCorrectnessNS
+        case .perf: return Palette.lanePerfNS
         case .security: return Palette.laneSecurityNS
         case .data: return Palette.laneDataNS
         case .tests: return Palette.laneTestsNS

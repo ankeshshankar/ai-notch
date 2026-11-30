@@ -108,7 +108,7 @@ public enum ReviewNotice: Sendable, Equatable {
 }
 
 extension ReviewProgress {
-    static let areaOrder = ["correctness", "security", "data", "tests", "compat", "conventions"]
+    static let areaOrder = ["correctness", "perf", "security", "data", "tests", "compat", "conventions"]
 
     /// The reviewers grouped by area, then by chunk, for the tiles: correctness 1…6 sit together.
     public var tiles: [ReviewerRowInfo] {

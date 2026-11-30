@@ -7,7 +7,7 @@ import Foundation
 
 /// Which agent a lane is: one colour each in the view.
 public enum LaneKind: String, Sendable, CaseIterable {
-    case lead, correctness, security, data, tests, compat, conventions, finalCheck, other
+    case lead, correctness, perf, security, data, tests, compat, conventions, finalCheck, other
 
     public init(area: String) { self = LaneKind(rawValue: area).flatMap { [.lead, .finalCheck].contains($0) ? nil : $0 } ?? .other }
 }

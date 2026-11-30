@@ -73,14 +73,19 @@ public struct ReviewerRowInfo: Sendable, Equatable {
     public var stepTimes: [Double] = []
     public var action: LiveAction?
 
+    /// An area's name on a card: "Performance" for `perf`, the capitalised word for the rest (also one this app does not know yet).
+    public static func areaLabel(_ area: String) -> String {
+        area == "perf" ? "Performance" : area.prefix(1).uppercased() + area.dropFirst()
+    }
+
     public var title: String {
-        let name = area.prefix(1).uppercased() + area.dropFirst()
+        let name = Self.areaLabel(area)
         return chunks > 1 ? "\(name) \(chunk) of \(chunks)" : name
     }
 
     /// "Security 2", "Tests": for a tile.
     public var shortTitle: String {
-        let name = area.prefix(1).uppercased() + area.dropFirst()
+        let name = Self.areaLabel(area)
         return chunks > 1 ? "\(name) \(chunk)" : name
     }
 }
