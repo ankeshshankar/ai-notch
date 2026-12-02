@@ -555,17 +555,16 @@ public enum ReviewBranch {
 // MARK: Keyboard
 
 public enum ReviewKeyAction: Equatable, Sendable {
-    case previousCard, nextCard, add, skip, post, reReview, focusChat
+    case previousCard, nextCard, add, skip, post, focusChat
 }
 
 public enum ReviewKeys {
-    /// `key` is "up", "down", "a", "s", "return", "r" or "l". Plain keys only when no text field is
+    /// `key` is "up", "down", "a", "s", "return" or "l". Plain keys only when no text field is
     /// being typed in; the command ones always work.
     public static func action(key: String, command: Bool, typing: Bool) -> ReviewKeyAction? {
         if command {
             switch key.lowercased() {
             case "return": return .post
-            case "r": return .reReview
             case "l": return .focusChat
             default: return nil
             }
@@ -592,9 +591,9 @@ public enum ReviewKeys {
         ("A", "Add the focused card"),
         ("S", "Skip the focused card"),
         ("⌘↩", "Post the added comments (asks first)"),
-        ("⌘R", "Re-review (follow-up when there are new commits)"),
         ("⌘L", "Focus the chat box"),
         ("⌘⇧C", "Own pull request: copy the line that points at the fix list"),
+        ("⌘R", "Refresh (every pane; never starts a review)"),
         ("⌘⇧R", "Refresh the pull request lists"),
         ("⌘F", "Search the pull requests"),
         ("↩", "In the search box: open the first match"),

@@ -26,8 +26,7 @@ struct NotchFill: View {
     }
 }
 
-/// Frosted glass in a shape: Liquid Glass on macOS 26; on earlier versions the menu's blur of what
-/// is behind the window. A light dimming layer sits under it (not over it, so the glass keeps its
+/// Frosted glass in a shape: Liquid Glass. A light dimming layer sits under it (not over it, so the glass keeps its
 /// edge highlights and lensing, and the system's Clear or Tinted choice still shows) for small text.
 struct GlassFill<S: Shape>: View {
     var shape: S
@@ -37,22 +36,14 @@ struct GlassFill<S: Shape>: View {
         let more = contrast == .increased
         let tint = more ? GlassPalette.tintContrast : Palette.glassTint
         let dim = more ? GlassPalette.dimContrast : GlassPalette.dim
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            Color.clear.glassEffect(.regular.tint(tint), in: shape)
-                .background(shape.fill(dim))
-        } else {
-            BehindWindowBlur().clipShape(shape).overlay(shape.fill(dim))
-        }
-        #else
-        BehindWindowBlur().clipShape(shape).overlay(shape.fill(dim))
-        #endif
+        Color.clear.glassEffect(.regular.tint(tint), in: shape)
+            .background(shape.fill(dim))
     }
 }
 
-/// A card that floats above the rows (a hover card, the Prod banner). With Glass on (macOS 26) it is
-/// its own regular glass, a separate layer above the body, not an opaque sheet. Otherwise, and on
-/// earlier macOS or with Increase Contrast, it keeps the solid card over the body's surface so the
+/// A card that floats above the rows (a hover card, the Prod banner). With Glass on it is
+/// its own regular glass, a separate layer above the body, not an opaque sheet. Otherwise, and
+/// with Increase Contrast, it keeps the solid card over the body's surface so the
 /// rows under it do not show through.
 struct FloatingCard: ViewModifier {
     var radius: CGFloat
@@ -62,17 +53,13 @@ struct FloatingCard: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        #if compiler(>=6.2)
-        if #available(macOS 26, *), glass.isOn, !glass.highContrast {
+        if glass.isOn, !glass.highContrast {
             content
                 .background(shape.fill(wash == Palette.card ? Color.clear : glass.color(wash)))
                 .background(Color.clear.glassEffect(.regular, in: shape))
         } else {
             solid(content, shape)
         }
-        #else
-        solid(content, shape)
-        #endif
     }
 
     private func solid(_ content: Content, _ shape: RoundedRectangle) -> some View {
@@ -116,7 +103,7 @@ struct GlassScope: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        content.environment(\.notchGlass, GlassLook(isOn: effects.glass && controller.isExpanded && !reduceTransparency,
+        content.environment(\.notchGlass, GlassLook(isOn: false, // the open body is the notch's own black; glass stays on chrome and controls only
                                                     highContrast: contrast == .increased))
     }
 }
@@ -177,16 +164,44 @@ extension View {
     func floatingCard(radius: CGFloat, wash: Color = Palette.card) -> some View { modifier(FloatingCard(radius: radius, wash: wash)) }
 }
 
-/// A blur of whatever is behind the window. Kept active, since the panel is never the key window
-/// and an inactive one would turn flat grey.
-private struct BehindWindowBlur: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .menu
-        view.blendingMode = .behindWindow
-        view.state = .active
-        return view
-    }
 
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+// MARK: Dashboard glass
+//
+// Liquid Glass belongs to controls, navigation and the notch's own chrome, never to content: the
+// panes' rows, charts and text sit on the plain window background. Under Reduce Transparency a
+// control is a solid fill with a hairline instead.
+
+private struct GlassControl<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var interactive: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+        } else {
+            if interactive {
+                content.glassEffect(.regular.interactive(), in: shape)
+            } else {
+                content.glassEffect(.regular, in: shape)
+            }
+        }
+    }
+}
+
+/// Controls that sit together share one glass sampling region and can merge as they move.
+struct GlassCluster<Content: View>: View {
+    var spacing: CGFloat = 8
+    @ViewBuilder var content: Content
+
+    var body: some View { GlassEffectContainer(spacing: spacing) { content } }
+}
+
+extension View {
+    /// A control on Liquid Glass (a floating button, a segmented picker's capsule). Not for content.
+    func glassControl<S: InsettableShape>(in shape: S = Capsule(), interactive: Bool = true) -> some View {
+        modifier(GlassControl(shape: shape, interactive: interactive))
+    }
 }

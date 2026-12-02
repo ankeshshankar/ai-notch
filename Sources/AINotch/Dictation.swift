@@ -29,7 +29,7 @@ final class Dictation: ObservableObject {
     private var gesture = HotkeyGesture()
     private var retry: Timer?
     private var recorder: MicRecorder?
-    private var speech: Task<SpeechSessionBox, Error>?
+    private var speech: Task<SpeechDictation, Error>?
     private var processing: Task<Void, Never>?
     private var levelClock: Date = .distantPast
     private var maxLength: DispatchWorkItem?
@@ -45,9 +45,6 @@ final class Dictation: ObservableObject {
     var liveTestCapture: ((String) -> Void)?
     /// Set by a debug run: where the Claude call goes, in place of the API.
     var endpointOverride: URL?
-
-    /// Boxes the macOS 26 type so this class can hold it on macOS 15.
-    final class SpeechSessionBox: @unchecked Sendable { let value: Any; init(_ value: Any) { self.value = value } }
 
     /// Called once at launch.
     func start() {
@@ -92,10 +89,9 @@ final class Dictation: ObservableObject {
 
     /// Looks up whether the chosen language is installed and downloads it when not.
     func refreshLocale() {
-        guard #available(macOS 26.0, *) else { localeInstalled = nil; return }
         let id = prefs.locale
         Task { [weak self] in
-            let prefer = await self?.prefs.enginePreference(for: id)
+            let prefer = self?.prefs.enginePreference(for: id)
             guard let found = await SpeechDictation.resolve(id, prefer: prefer) else {
                 await MainActor.run { self?.localeInstalled = nil; self?.lastNote = "Language not supported" }
                 return
@@ -110,7 +106,6 @@ final class Dictation: ObservableObject {
         }
     }
 
-    @available(macOS 26.0, *)
     private func downloadLocale(_ locale: Locale, prefer: SpeechEngine?, show: Bool) async {
         if show { downloadProgress = 0 }
         do {
@@ -154,7 +149,6 @@ final class Dictation: ObservableObject {
     // MARK: Recording
 
     func beginRecording() {
-        guard #available(macOS 26.0, *) else { fail("Needs macOS 26"); return }
         DictationLog.log.info("begin recording; mic \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue, privacy: .public), locale \(self.prefs.locale, privacy: .public)")
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: break
@@ -213,7 +207,7 @@ final class Dictation: ObservableObject {
             let started = try await SpeechDictation.start(
                 localeIdentifier: id, source: source, pump: pump, vocabulary: vocabulary, prefer: prefer,
                 onUpdate: updateHandler, onPhrase: phraseHandler)
-            return SpeechSessionBox(started)
+            return started
         }
         // A forgotten hands-free recording ends after five minutes.
         let limit = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.gesture.reset(); self?.finishRecording() } }
@@ -252,7 +246,7 @@ final class Dictation: ObservableObject {
     }
 
     func finishRecording() {
-        guard case .listening = phase, #available(macOS 26.0, *) else { return }
+        guard case .listening = phase else { return }
         maxLength?.cancel()
         recorder?.stop()
         recorder = nil
@@ -280,8 +274,8 @@ final class Dictation: ObservableObject {
         liveSession += 1
         gesture.reset()
         if case .listening = phase { phase = .idle; pill.hide() }
-        if #available(macOS 26.0, *), let box {
-            Task { if let s = try? await box.value.value as? SpeechDictation { await s.cancel() } }
+        if let box {
+            Task { if let s = try? await box.value { await s.cancel() } }
         }
     }
 
@@ -296,11 +290,11 @@ final class Dictation: ObservableObject {
 
     // MARK: After the recording
 
-    @available(macOS 26.0, *)
-    private func transcribeAndInsert(session box: Task<SpeechSessionBox, Error>?, app: (name: String?, bundle: String?), typer: LiveTyper?) async {
+    private func transcribeAndInsert(session box: Task<SpeechDictation, Error>?, app: (name: String?, bundle: String?), typer: LiveTyper?) async {
         let raw: String
         do {
-            guard let box, let session = try await box.value.value as? SpeechDictation else { return fail("Mic error") }
+            guard let box else { return fail("Mic error") }
+            let session = try await box.value
             raw = try await session.finish()
         } catch let error as DictationError {
             DictationLog.log.error("transcribe failed: \(String(describing: error), privacy: .public)")

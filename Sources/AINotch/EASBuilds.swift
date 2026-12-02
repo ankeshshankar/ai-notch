@@ -331,7 +331,7 @@ enum EASGraphQL {
         }
     }
 
-    private static func post(auth: Auth, query: String, variables: [String: Any]) -> Result<[String: Any], Failure> {
+    static func post(auth: Auth, query: String, variables: [String: Any]) -> Result<[String: Any], Failure> {
         var request = URLRequest(url: endpoint, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

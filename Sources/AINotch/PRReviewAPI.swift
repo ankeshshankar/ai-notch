@@ -11,6 +11,10 @@ import ReviewCore
 /// a confirm that lists them: `POST …/pullrequests/{id}/comments` (`pullrequest:write`, the same
 /// token). With `AI_NOTCH_REVIEW_DRYRUN=1` nothing leaves the machine: each request that would be
 /// sent is recorded in `PRReviewAPI.sent` instead, and answers as a success.
+///
+/// The release board adds one more write with the same token: `POST …/pipelines` to re-run a
+/// pipeline (`pipeline:write`), only after a click and a confirm that names the repo and branch
+/// (ReleaseBoardStore, with its own dry run, `AI_NOTCH_BOARD_DRYRUN=1`).
 enum PRReviewAPI {
     /// A request the dry run recorded instead of sending.
     struct Sent: Equatable, Sendable {

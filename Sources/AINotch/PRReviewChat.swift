@@ -169,6 +169,8 @@ final class PRChatSession: ObservableObject {
     @Published private(set) var notice: String?
     /// The review had its tools refused during a chat turn.
     @Published private(set) var denied: [String] = []
+    /// The last "Resolve all fixed" ended with a failure (read or resolve): the status row is drawn as one.
+    private(set) var lastBulkFailed = false
 
     /// The reply threads under my comments (`replies.json`), the unseen ones as last loaded, and the AI read in progress.
     @Published private(set) var replies = RepliesFile()
@@ -494,8 +496,9 @@ final class PRChatSession: ObservableObject {
         posting = true
         notice = nil
         bulkFailures = []
+        lastBulkFailed = false
         defer { posting = false }
-        guard await readComments() else { notice = "Not resolved: could not read the comments"; return notice ?? "" }
+        guard await readComments() else { lastBulkFailed = true; notice = "Not resolved: could not read the comments"; return notice ?? "" }
         let now = resolvableThreads(currentHead: currentHead)
         let todo = confirmed.filter { now.contains($0) }
         let dropped = confirmed.count - todo.count
@@ -513,6 +516,7 @@ final class PRChatSession: ObservableObject {
             }
         }
         bulkFailures = failures
+        lastBulkFailed = !failures.isEmpty
         _ = await readComments()
         var text = failures.isEmpty ? "Resolved \(done) thread\(done == 1 ? "" : "s")" : "Not all resolved: \(done) done, \(failures.count) failed"
         if dropped > 0 { text += "; \(dropped) skipped (changed since the confirm)" }

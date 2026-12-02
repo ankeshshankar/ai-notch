@@ -193,7 +193,7 @@ struct DictationPillView: View {
             let c = model.caption
             let lead = c.cut ? "…" : ""
             let gap = (c.final.isEmpty || c.volatile.isEmpty) ? "" : " "
-            (Text(lead + c.final).foregroundColor(Strip.ink) + Text(gap + c.volatile).foregroundColor(Strip.ink.opacity(0.5)))
+            Text("\(Text(lead + c.final).foregroundColor(Strip.ink))\(Text(gap + c.volatile).foregroundColor(Strip.ink.opacity(0.5)))")
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -17,8 +17,8 @@ APP="$1"
 case "$APP" in *.app) ;; *) echo "$0: the path must end in .app" >&2; exit 2 ;; esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE_ID="info.ankeshshiv.notch"
-VERSION="0.15.0"
-BUILD="20"
+VERSION="0.16.0"
+BUILD="21"
 IDENTITY="${NOTCH_SIGN_IDENTITY:-}"
 TEAM="${NOTCH_TEAM_ID:-}"
 if [ -n "$IDENTITY" ] && [ -n "$TEAM" ]; then
@@ -65,7 +65,7 @@ if [ -n "$GROUP" ]; then
   # The widget extension: SwiftPM has no extension product, so it is compiled here, with the
   # extension entry point WidgetKit's host calls.
   mkdir -p "$APPEX/Contents/MacOS"
-  xcrun swiftc -O -parse-as-library -application-extension -target arm64-apple-macos15.0 \
+  xcrun swiftc -O -parse-as-library -application-extension -target arm64-apple-macos26.0 \
     -sdk "$(xcrun --sdk macosx --show-sdk-path)" -module-name AINotchWidget \
     "$ROOT/Sources/NotchCore/WidgetSnapshot.swift" "$ROOT/Widget/SessionsWidget.swift" \
     -Xlinker -e -Xlinker _NSExtensionMain -o "$APPEX/Contents/MacOS/AINotchWidget"
@@ -81,7 +81,7 @@ if [ -n "$GROUP" ]; then
   <key>CFBundlePackageType</key><string>XPC!</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
-  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
   $GROUP_KEY
   <key>NSExtension</key>
   <dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>
@@ -124,7 +124,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
-  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
   $GROUP_KEY
   <key>CFBundleURLTypes</key>
   <array><dict>

@@ -71,6 +71,8 @@ final class SessionStore: ObservableObject {
     /// `CLAUDE_NOTCH_POLL_ONLY=1`: no folder watch and the old 0.5 s tick, to measure the poll.
     private static let pollOnly = ProcessInfo.processInfo.environment["CLAUDE_NOTCH_POLL_ONLY"] != nil
     private var folderWatch: DispatchSourceFileSystemObject?
+    /// A subagent transcript's model, once read.
+    private var agentModelCache: [String: String] = [:]
     private var reloadQueued = false
     /// Each state file as last decoded, by path, with its modification time and size: a file
     /// that has not changed is not read again.
@@ -387,12 +389,16 @@ final class SessionStore: ObservableObject {
     /// Each subagent's model, from the last reply in its own transcript.
     private func readAgentModels(_ live: [SessionState]) -> [String: String] {
         var models: [String: String] = [:]
+        if agentModelCache.count > 500 { agentModelCache.removeAll() }
         for session in live {
             guard let path = session.transcriptPath else { continue }
             let folder = URL(fileURLWithPath: path).deletingPathExtension().appendingPathComponent("subagents")
             for agent in session.agents {
                 let file = folder.appendingPathComponent("agent-\(agent.id).jsonl").path
-                if let model = tail(file, isAgent: true).model { models[agent.id] = model }
+                // A subagent's model is set by its first reply: once known, its transcript is not
+                // read again while it grows (a busy one rewrote its 64 KB tail every second).
+                if let known = agentModelCache[file] { models[agent.id] = known; continue }
+                if let model = tail(file, isAgent: true).model { models[agent.id] = model; agentModelCache[file] = model }
             }
         }
         return models

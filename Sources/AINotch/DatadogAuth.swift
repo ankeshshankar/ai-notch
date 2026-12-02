@@ -271,6 +271,7 @@ final class LoopbackCallback: @unchecked Sendable {
     let port: UInt16
     private let fd: Int32
     private let state: String
+    private var brand = "Datadog"
     private let queue = DispatchQueue(label: "ai-notch.datadog-callback")
     private var source: DispatchSourceRead?
     private let lock = NSLock()
@@ -285,7 +286,7 @@ final class LoopbackCallback: @unchecked Sendable {
 
     /// Binds 127.0.0.1 on the first free port of `ports` (0: any free port). Nil when none is.
     /// No SO_REUSEADDR: a port another server listens on (even on 0.0.0.0) counts as taken.
-    static func bind(ports: [UInt16], state: String) -> LoopbackCallback? {
+    static func bind(ports: [UInt16], state: String, brand: String = "Datadog") -> LoopbackCallback? {
         for port in ports {
             let fd = socket(AF_INET, SOCK_STREAM, 0)
             guard fd >= 0 else { continue }
@@ -305,6 +306,7 @@ final class LoopbackCallback: @unchecked Sendable {
             }
             _ = fcntl(fd, F_SETFL, O_NONBLOCK)
             let callback = LoopbackCallback(fd: fd, port: UInt16(bigEndian: actual.sin_port), state: state)
+            callback.brand = brand
             callback.start()
             return callback
         }
@@ -372,11 +374,11 @@ final class LoopbackCallback: @unchecked Sendable {
         let answer = Answer(code: value("code")?.nonEmpty, error: value("error")?.nonEmpty, errorDescription: value("error_description"),
                             org: value("dd_org_name")?.nonEmpty, domain: value("domain")?.nonEmpty)
         if answer.error != nil {
-            respond(client, status: "200 OK", page: Self.page(title: "Sign-in did not finish.", text: "You can close this tab. AI Notch shows what Datadog said."))
+            respond(client, status: "200 OK", page: Self.page(title: "Sign-in did not finish.", text: "You can close this tab. AI Notch shows what \(brand) said."))
         } else if answer.code != nil {
-            respond(client, status: "200 OK", page: Self.page(title: "You can close this tab.", text: "AI Notch finishes signing in to Datadog."))
+            respond(client, status: "200 OK", page: Self.page(title: "You can close this tab.", text: "AI Notch finishes signing in to \(brand)."))
         } else {
-            respond(client, status: "400 Bad Request", page: Self.page(title: "Datadog sent no code.", text: "Start again from AI Notch's Setup."))
+            respond(client, status: "400 Bad Request", page: Self.page(title: "\(brand) sent no code.", text: "Start again from AI Notch's Setup."))
             return
         }
         finish(.answer(answer))

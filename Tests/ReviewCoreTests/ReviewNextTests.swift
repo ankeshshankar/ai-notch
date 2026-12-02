@@ -254,7 +254,7 @@ final class WaitingAndKeysTests: XCTestCase {
         XCTAssertEqual(ReviewKeys.action(key: "S", command: false, typing: false), .skip)
         XCTAssertEqual(ReviewKeys.action(key: "up", command: false, typing: false), .previousCard)
         XCTAssertEqual(ReviewKeys.action(key: "return", command: true, typing: true), .post)
-        XCTAssertEqual(ReviewKeys.action(key: "r", command: true, typing: false), .reReview)
+        XCTAssertNil(ReviewKeys.action(key: "r", command: true, typing: false), "⌘R never starts a review")
         XCTAssertEqual(ReviewKeys.action(key: "l", command: true, typing: true), .focusChat)
         XCTAssertNil(ReviewKeys.action(key: "x", command: true, typing: false))
         XCTAssertEqual(ReviewKeys.move(current: nil, ids: ["a", "b"], by: 1), "a")

@@ -1,29 +1,38 @@
 import ReviewCore
 import SwiftUI
 
-// The live review view: a pipeline strip, one tile per reviewer, a map of the changed files, one activity lane per
-// agent at work and counters for the findings. Every moving part follows real work: a ring pulses only while a
-// reviewer's session is open, a square fills when a session opens that file, and a lane's bars are its tool calls. Frozen
-// means nothing happened, and after a minute the view says so in words. Reduce Motion turns the pulses into
-// still marks. Colour is never the only sign: every colour has a mark or a word beside it.
+// The live review view, drawn with native controls: steps, findings so far, a reviewers table, a file table and the
+// newest activity first. Every status has a symbol and a word. Looping marks are DashSpinner (a LoopLayer) only.
 
-enum ReviewTone {
-    static func severity(_ s: FindingSeverity) -> Color {
-        switch s {
-        case .blocking: return Palette.failed
-        case .shouldFix: return Palette.waiting
-        case .preExisting: return Palette.mcp
-        case .nit: return Palette.ink3
+extension FindingSeverity {
+    var tint: Color {
+        switch self {
+        case .blocking: .red
+        case .shouldFix: .yellow
+        case .preExisting: .orange
+        case .nit: .secondary
         }
     }
 
-    static func symbol(_ s: FindingSeverity) -> String {
-        switch s {
-        case .blocking: return "xmark.octagon.fill"
-        case .shouldFix: return "exclamationmark.triangle.fill"
-        case .preExisting: return "clock.arrow.circlepath"
-        case .nit: return "circle.dotted"
+    var symbol: String {
+        switch self {
+        case .blocking: "xmark.octagon.fill"
+        case .shouldFix: "exclamationmark.triangle.fill"
+        case .preExisting: "clock.arrow.circlepath"
+        case .nit: "line.3.horizontal"
         }
+    }
+}
+
+/// One small status mark: a check, a spinner, a clock, a cross.
+private struct StateMark: View {
+    var symbol: String
+    var color: Color = .secondary
+    var spinning = false
+
+    var body: some View {
+        if spinning { DashSpinner(size: 13).frame(width: 16) }
+        else { Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(color).frame(width: 16) }
     }
 }
 
@@ -34,333 +43,302 @@ struct ReviewProgressPanel: View {
     /// The run ended without a result (failed, stopped, timed out): the step it reached is marked.
     var stopped: Bool = false
     var compact = false
+    /// A branch review: no pull request to read, so the steps use the branch wording.
+    var branch = false
     /// Dev replay of a finished run: the moment it is read at.
     var fixedNow: Double? = nil
 
+    private var showReviewers: Bool {
+        !progress.reviewers.isEmpty && progress.steps.first(where: { $0.id == "reviewers" })?.state != .pending
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            PipelineStrip(steps: progress.steps, stopped: stopped)
-            if !progress.reviewers.isEmpty, progress.steps.first(where: { $0.id == "reviewers" })?.state != .pending {
-                ReviewerTiles(rows: progress.tiles, stopped: stopped)
+        VStack(alignment: .leading, spacing: 28) {
+            HStack(alignment: .top, spacing: 48) {
+                ReviewStepsList(steps: progress.steps, branch: branch, stopped: stopped, reviewersDone: progress.reviewersDone, reviewersTotal: progress.reviewersTotal)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                if progress.reviewersTotal > 0 {
+                    FindingCounters(findings: progress.liveFindings, checked: progress.checked).frame(width: 340, alignment: .topLeading)
+                }
             }
-            if !progress.fileMap.isEmpty { FileMapView(cells: progress.fileMap, reported: progress.filesReported, stopped: stopped) }
             if stopped, let step = progress.current {
-                Text("Stopped at: \(step.title)" + (step.id == "reviewers" ? " · \(progress.reviewersDone) of \(progress.reviewersTotal) reviewers done" : ""))
-                    .font(Typo.label(.medium)).foregroundStyle(Palette.failed)
+                Label("Stopped at: \(step.title)" + (step.id == "reviewers" ? " \u{00B7} \(progress.reviewersDone) of \(progress.reviewersTotal) reviewers done" : ""),
+                      systemImage: "xmark.octagon.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.red)
             }
-            ActivityLanes(progress: progress, since: since, stopped: stopped, fixedNow: fixedNow)
-            if progress.reviewersTotal > 0 { FindingCounters(findings: progress.liveFindings, checked: progress.checked) }
+            if showReviewers { ReviewerTable(rows: progress.tiles, stopped: stopped) }
+            if !progress.fileMap.isEmpty { FileTable(cells: progress.fileMap, reported: progress.filesReported, stopped: stopped) }
+            ActivityList(progress: progress, since: since, stopped: stopped, fixedNow: fixedNow)
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.panel))
     }
 }
 
-// MARK: Pipeline strip
+// MARK: Steps
 
-struct PipelineStrip: View {
+struct ReviewStepsList: View {
     var steps: [ReviewStepRow]
+    var branch = false
     var stopped: Bool
+    var reviewersDone: Int
+    var reviewersTotal: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
-                    column(step, index: index)
-                }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("Steps").font(.headline)
+                Text("\(steps.count) steps").foregroundStyle(.secondary)
             }
-            if let detail { Text(detail).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                if index > 0 { Divider() }
+                HStack(spacing: 8) {
+                    switch step.state {
+                    case .done: StateMark(symbol: "checkmark.circle.fill", color: .green)
+                    case .current: stopped ? StateMark(symbol: "xmark.octagon.fill", color: .red) : StateMark(symbol: "circle.dotted", spinning: true)
+                    case .pending: StateMark(symbol: "clock")
+                    }
+                    Text(title(step)).foregroundStyle(step.state == .pending ? .secondary : .primary)
+                    Spacer(minLength: 12)
+                    Text(detail(step)).num().foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                }
+                .padding(.vertical, 3)
+                .help(step.fact ?? "")
+                .accessibilityElement(children: .combine)
+            }
         }
     }
 
-    /// The running step's detail; the newest finished step's when it has none yet.
-    private var detail: String? {
-        if let step = steps.first(where: { $0.state == .current }), let fact = step.fact { return "\(step.title): \(fact)" }
-        if let step = steps.last(where: { $0.state == .done && $0.fact != nil }), let fact = step.fact { return "\(step.title): \(fact)" }
-        return nil
-    }
-
-    private func column(_ step: ReviewStepRow, index: Int) -> some View {
-        let reached = step.state != .pending
-        let tone: Color = step.state == .done ? Palette.done : stopped ? Palette.failed : Palette.claude
-        return VStack(spacing: 4) {
-            ZStack {
-                HStack(spacing: 0) {
-                    Rectangle().fill(reached ? Palette.done.opacity(0.7) : Palette.ink3.opacity(0.3)).frame(height: 2).opacity(index == 0 ? 0 : 1)
-                    Rectangle().fill(step.state == .done ? Palette.done.opacity(0.7) : Palette.ink3.opacity(0.3)).frame(height: 2).opacity(index == steps.count - 1 ? 0 : 1)
-                }
-                dot(step, tone: tone)
-            }
-            .frame(height: 20)
-            Text(step.title).font(Typo.label(step.state == .current ? .semibold : .medium))
-                .foregroundStyle(step.state == .pending ? Palette.ink3 : Palette.ink).lineLimit(1).minimumScaleFactor(0.8)
+    private func title(_ step: ReviewStepRow) -> String {
+        guard branch else { return step.title }
+        switch step.id {
+        case "reading": return "Read the diff"
+        case "listing": return "Map the files to reviewers"
+        case "reviewers": return "Reviewers read the code"
+        case "final": return "Check each finding against the code"
+        case "result": return "Write the report and the merge gate"
+        default: return step.title
         }
-        .frame(maxWidth: .infinity)
-        .help(step.title + ": " + (step.fact ?? (step.state == .pending ? "not started" : step.state == .current ? "in progress" : "done")))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(step.title)
-        .accessibilityValue((step.state == .done ? "Done" : step.state == .current ? (stopped ? "Stopped" : "In progress") : "Not started") + (step.fact.map { ". \($0)" } ?? ""))
     }
 
-    @ViewBuilder private func dot(_ step: ReviewStepRow, tone: Color) -> some View {
+    private func detail(_ step: ReviewStepRow) -> String {
+        if branch, step.state == .pending {
+            switch step.id {
+            case "final": return "after the reviewers"
+            case "result": return "last"
+            default: break
+            }
+        }
+        if branch, step.id == "reading", step.state == .done { return "done" }
+        if step.id == "reviewers", step.state == .current, reviewersTotal > 0 { return "\(reviewersDone) of \(reviewersTotal) done" }
+        if let fact = step.fact, step.state != .pending { return fact }
         switch step.state {
-        case .done:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 15)).foregroundStyle(tone).background(Circle().fill(Palette.panel))
-        case .current:
-            ZStack {
-                if stopped {
-                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 15)).foregroundStyle(tone)
-                } else {
-                    Circle().fill(Palette.panel).frame(width: 18, height: 18)
-                    LoopLayer(kind: .ring(lineWidth: 2), color: Palette.claudeNS, animated: !Motion.reduce).frame(width: 18, height: 18)
-                    Circle().fill(tone).frame(width: 8, height: 8)
-                }
-            }
-        case .pending:
-            Circle().strokeBorder(Palette.ink3.opacity(0.6), lineWidth: 1.5).background(Circle().fill(Palette.panel)).frame(width: 11, height: 11)
+        case .pending: return "not started"
+        case .current: return stopped ? "stopped" : "in progress"
+        case .done: return "done"
         }
     }
 }
 
-// MARK: Reviewer tiles
-
-struct ReviewerTiles: View {
-    var rows: [ReviewerRowInfo]
-    var stopped: Bool
-
-    var body: some View {
-        let compact = rows.count > 9
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 124 : 150), spacing: 6, alignment: .top)], alignment: .leading, spacing: 6) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in ReviewerTile(row: row, stopped: stopped, compact: compact) }
-        }
-    }
-}
-
-struct ReviewerTile: View {
-    var row: ReviewerRowInfo
-    var stopped: Bool
-    var compact: Bool
-
-    private var working: Bool { row.state == .running && !stopped }
-    /// Not started, or never to start: grey.
-    private var dim: Bool { row.state == .waiting || row.state == .skipped }
-
-    private var detail: String {
-        let second = row.pass > 1 ? "Second pass" : nil
-        let text: String
-        switch row.state {
-        case .waiting: text = "Waiting"
-        case .running: text = stopped ? "Stopped" : row.doing.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Working"
-        case .done: text = (row.findings?.total ?? 0) == 0 ? "No findings" : "\(row.findings!.total) finding\(row.findings!.total == 1 ? "" : "s")"
-        case .failed: text = "No report"
-        case .skipped: text = "Not run"
-        }
-        switch row.state {
-        case .waiting: return second.map { "\($0), waiting" } ?? text
-        case .running: return second.map { "\($0): \(text.prefix(1).lowercased() + text.dropFirst())" } ?? text
-        case .done: return second.map { "\($0): \(text.prefix(1).lowercased() + text.dropFirst())" } ?? text
-        case .failed: return second.map { "\($0): \(text.lowercased())" } ?? text
-        case .skipped: return text
-        }
-    }
-
-    private var tooltip: String {
-        var lines = [row.title + (row.pass > 1 ? " (second pass)" : "")]
-        switch row.state {
-        case .waiting: lines.append("Waiting to start")
-        case .running: lines.append(row.doing.map { "Working: \($0)" } ?? "Working"); lines.append("\(row.filesRead) of \(row.filesGiven) files opened")
-        case .done: lines.append("\(row.filesReported ?? 0) of \(row.filesGiven) files reported · \(row.findings?.text ?? "none")")
-        case .failed: lines.append("The reviewer stopped without writing its report")
-        case .skipped: lines.append("Never started: the final check began without it")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 6) {
-            indicator.frame(width: 14, height: 14).padding(.top, 1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(row.shortTitle).font(Typo.label(.semibold)).foregroundStyle(dim ? Palette.ink3 : Palette.ink).lineLimit(1)
-                Text(detail).font(Typo.label()).foregroundStyle(row.state == .failed ? Palette.failed : working ? Palette.ink2 : Palette.ink3)
-                    .lineLimit(compact ? 1 : 2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 7).padding(.vertical, 5)
-        .frame(maxWidth: .infinity, minHeight: compact ? 34 : 40, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.card.opacity(dim ? 0.5 : 1)))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(border, lineWidth: working ? 1 : 0.5))
-        .opacity(dim ? 0.6 : 1)
-        .help(tooltip)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(row.title + (row.pass > 1 ? ", second pass" : ""))
-        .accessibilityValue(detail)
-    }
-
-    private var border: Color {
-        switch row.state {
-        case .running: return stopped ? Palette.ink3.opacity(0.4) : Palette.claude.opacity(0.7)
-        case .done: return Palette.done.opacity(0.45)
-        case .failed: return Palette.failed.opacity(0.7)
-        case .waiting: return Palette.ink3.opacity(0.3)
-        case .skipped: return Palette.ink3.opacity(0.2)
-        }
-    }
-
-    @ViewBuilder private var indicator: some View {
-        switch row.state {
-        case .waiting: Circle().strokeBorder(Palette.ink3.opacity(0.6), lineWidth: 1.2).frame(width: 9, height: 9).frame(width: 14, height: 14)
-        case .running:
-            ZStack {
-                LoopLayer(kind: .ring(lineWidth: 1.8), color: stopped ? NSColor.secondaryLabelColor : Palette.claudeNS, animated: working && !Motion.reduce)
-                Circle().fill(stopped ? Palette.ink3 : Palette.claude).frame(width: 4, height: 4)
-            }
-        case .done: Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundStyle(Palette.done)
-        case .failed: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(Palette.failed)
-        case .skipped: Image(systemName: "minus.circle").font(.system(size: 12)).foregroundStyle(Palette.ink3.opacity(0.7))
-        }
-    }
-}
-
-// MARK: File map
-
-struct FileMapView: View {
-    var cells: [ReviewFileCell]
-    var reported: Int
-    var stopped: Bool
-    @State private var width: Double = 0
-    @State private var hovered: Int?
-
-    private var grid: ReviewFileGrid { ReviewFileGrid.layout(width: width, count: cells.count) }
-    private var reading: Int { cells.filter { $0.state == .reading }.count }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(reported) of \(cells.count) files").font(Typo.label(.semibold)).foregroundStyle(Palette.ink2)
-                Text(reading > 0 && !stopped ? "checked, \(reading) being read" : "checked").font(Typo.label()).foregroundStyle(Palette.ink3)
-                InfoMark(text: "One square per changed file. It fills when a reviewer opens the file, turns solid when a reviewer's report lists it, and takes a colour when a finding lands on it. Hover a square for the path and who read it.")
-                Spacer(minLength: 0)
-            }
-            canvas
-            Text(hovered.map { cells[$0].tooltip.replacingOccurrences(of: "\n", with: " · ") } ?? legendHint)
-                .font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(2).truncationMode(.middle)
-                .frame(maxWidth: .infinity, minHeight: 24, alignment: .topLeading)
-            legend
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("File map")
-        .accessibilityValue("\(reported) of \(cells.count) files checked, \(reading) being read")
-    }
-
-    private var legendHint: String { "Hover a square for its path and who read it." }
-
-    private var canvas: some View {
-        let g = grid
-        return Canvas { context, _ in
-            for (i, cell) in cells.enumerated() {
-                let x = Double(i % max(g.columns, 1)) * (g.cell + g.gap), y = Double(i / max(g.columns, 1)) * (g.cell + g.gap)
-                let rect = CGRect(x: x, y: y, width: g.cell, height: g.cell)
-                let path = Path(roundedRect: rect, cornerRadius: min(3, g.cell / 4))
-                context.fill(path, with: .color(fill(cell)))
-                if cell.state == .reading { context.stroke(path, with: .color(Palette.claude), lineWidth: 1) }
-                if let severity = cell.severity, g.cell >= 9 {
-                    // A mark inside as well as the colour: bars for blocking, a dot for should-fix, nothing for the rest.
-                    let c = CGPoint(x: rect.midX, y: rect.midY)
-                    if severity == .blocking { context.fill(Path(CGRect(x: c.x - g.cell * 0.28, y: c.y - 1, width: g.cell * 0.56, height: 2)), with: .color(.white)) }
-                    else if severity == .shouldFix { context.fill(Path(ellipseIn: CGRect(x: c.x - 1.5, y: c.y - 1.5, width: 3, height: 3)), with: .color(.white)) }
-                }
-            }
-        }
-        .frame(height: g.height)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width = $0 }
-        .onContinuousHover { phase in
-            switch phase {
-            case .active(let point): hovered = grid.index(x: point.x, y: point.y, count: cells.count)
-            case .ended: hovered = nil
-            }
-        }
-        .help(hovered.map { cells[$0].tooltip } ?? "")
-    }
-
-    private func fill(_ cell: ReviewFileCell) -> Color {
-        if let severity = cell.severity { return ReviewTone.severity(severity) }
-        switch cell.state {
-        case .unread: return Palette.ink3.opacity(0.22)
-        case .reading: return Palette.claude.opacity(0.35)
-        case .reported: return Palette.done.opacity(0.85)
-        }
-    }
-
-    private var legend: some View {
-        let present = FindingSeverity.allCases.reversed().filter { s in cells.contains { $0.severity == s } }
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6, alignment: .leading)], alignment: .leading, spacing: 2) {
-            swatch(Palette.ink3.opacity(0.22), "Not read")
-            swatch(Palette.claude.opacity(0.35), "Being read")
-            swatch(Palette.done.opacity(0.85), "Checked")
-            ForEach(present, id: \.self) { swatch(ReviewTone.severity($0), $0.words.prefix(1).uppercased() + $0.words.dropFirst()) }
-        }
-    }
-
-    private func swatch(_ color: Color, _ text: String) -> some View {
-        HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8)
-            Text(text).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1)
-        }
-    }
-}
-
-// MARK: Activity lanes: see ActivityLanes.swift
-
-struct NoticeLine: View {
-    var notice: ReviewNotice
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: notice == .closing ? "checkmark.seal" : "pause.circle").font(Typo.label(.semibold)).decorative()
-            Text(notice.text).font(Typo.label(.semibold))
-        }
-        .foregroundStyle(notice == .closing ? Palette.done : Palette.waiting)
-    }
-}
-
-// MARK: Finding counters
+// MARK: Findings so far
 
 struct FindingCounters: View {
     var findings: ReportedFindings
     var checked: Bool
 
     private var rows: [(FindingSeverity, Int, String)] {
-        [(.blocking, findings.blocking, "blocking"), (.shouldFix, findings.shouldFix, "should fix"),
-         (.preExisting, findings.preExisting, "was already there"), (.nit, findings.nits, "nit")]
+        [(.blocking, findings.blocking, "Blocking"), (.shouldFix, findings.shouldFix, "Should fix"),
+         (.preExisting, findings.preExisting, "Was already there"), (.nit, findings.nits, "Nits")]
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            ForEach(rows, id: \.0) { severity, count, word in chip(severity, count, word) }
-            if !checked && findings.total > 0 {
-                Text("not yet checked").font(Typo.label(.medium)).foregroundStyle(Palette.waiting)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("Findings so far").font(.headline)
+                Text(checked ? "checked" : "before the check").foregroundStyle(.secondary)
                 InfoMark(text: "What the reviewers wrote so far. The final check re-opens each one in the code and drops what it cannot confirm; only what it keeps becomes a comment.")
             }
-            Spacer(minLength: 0)
+            HStack(alignment: .top, spacing: 28) {
+                ForEach(rows.filter { $0.1 > 0 || $0.0 != .preExisting }, id: \.0) { severity, count, word in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(count)").font(.largeTitle.weight(.regular)).num().contentTransition(.numericText())
+                        Label(word, systemImage: severity.symbol).symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(count > 0 ? severity.tint : .secondary).font(.subheadline)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            if !checked { Text("Findings are checked against the code before they reach the report.").foregroundStyle(.secondary) }
+        }
+    }
+}
+
+// MARK: Reviewers
+
+struct ReviewerTable: View {
+    var rows: [ReviewerRowInfo]
+    var stopped: Bool
+
+    private func stateText(_ row: ReviewerRowInfo) -> String {
+        let second = row.pass > 1 ? "Second pass \u{00B7} " : ""
+        switch row.state {
+        case .waiting: return second + "Waiting for a free slot"
+        case .running: return stopped ? second + "Stopped" : second + (row.doing.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Reading \(row.filesRead) of \(row.filesGiven) files")
+        case .done: return second + "Done"
+        case .failed: return second + "No report"
+        case .skipped: return "Not run"
         }
     }
 
-    private func chip(_ severity: FindingSeverity, _ count: Int, _ word: String) -> some View {
-        let tone = count > 0 ? ReviewTone.severity(severity) : Palette.ink3
-        return HStack(spacing: 3) {
-            Image(systemName: ReviewTone.symbol(severity)).font(.system(size: 9)).decorative()
-            Text("\(count)").font(Typo.label(.semibold)).contentTransition(.numericText())
-            Text(word).font(Typo.label())
+    private func fraction(_ row: ReviewerRowInfo) -> Double {
+        switch row.state {
+        case .done: 1
+        case .waiting, .skipped: 0
+        default: row.filesGiven > 0 ? min(1, Double(row.filesRead) / Double(row.filesGiven)) : 0
         }
-        .foregroundStyle(tone)
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(Capsule().fill(tone.opacity(count > 0 ? 0.14 : 0.07)))
-        .opacity(count > 0 ? 1 : 0.7)
-        .animation(Motion.reduce ? nil : .snappy(duration: 0.25), value: count)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(count) \(word)")
+    }
+
+    private func found(_ row: ReviewerRowInfo) -> String {
+        switch row.state {
+        case .done: row.findings.map { $0.total == 0 ? "No findings" : $0.text } ?? "none"
+        case .running: (row.findings?.total ?? 0) > 0 ? row.findings!.text + " so far" : "nothing so far"
+        case .failed: "no report"
+        case .skipped: "not run"
+        case .waiting: "not started"
+        }
+    }
+
+    private func mark(_ row: ReviewerRowInfo) -> StateMark {
+        switch row.state {
+        case .done: StateMark(symbol: "checkmark.circle.fill", color: .green)
+        case .running: stopped ? StateMark(symbol: "xmark.octagon.fill", color: .red) : StateMark(symbol: "circle.dotted", spinning: true)
+        case .waiting: StateMark(symbol: "clock")
+        case .failed: StateMark(symbol: "exclamationmark.triangle.fill", color: .red)
+        case .skipped: StateMark(symbol: "minus.circle")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("Reviewers").font(.headline)
+                Text("each reads its own part of the diff").foregroundStyle(.secondary)
+            }
+            Table(Array(rows.enumerated()).map { Indexed(id: $0.offset, value: $0.element) }) {
+                TableColumn("Reviewer") { r in
+                    HStack(spacing: 8) { mark(r.value); Text(r.value.title) }
+                        .help(r.value.state == .failed ? "The reviewer stopped without writing its report" : r.value.state == .skipped ? "Never started: the final check began without it" : "")
+                }
+                TableColumn("State") { r in Text(stateText(r.value)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                TableColumn("Progress") { r in ProgressView(value: fraction(r.value)).progressViewStyle(.linear) }
+                TableColumn("Found") { r in Text(found(r.value)).foregroundStyle(.secondary) }
+            }
+            .frame(height: CGFloat(rows.count) * 28 + 34)
+            .scrollDisabled(true)
+        }
+    }
+}
+
+struct Indexed<T>: Identifiable { var id: Int; var value: T }
+
+// MARK: Files
+
+struct FileTable: View {
+    var cells: [ReviewFileCell]
+    var reported: Int
+    var stopped: Bool
+    private static let limit = 40
+
+    private var shown: [Indexed<ReviewFileCell>] {
+        let order: (ReviewFileCell) -> Int = { $0.state == .reading ? 0 : $0.state == .unread ? 1 : 2 }
+        let sorted = cells.enumerated().sorted { order($0.element) < order($1.element) || (order($0.element) == order($1.element) && $0.offset < $1.offset) }
+        return sorted.prefix(Self.limit).map { Indexed(id: $0.offset, value: $0.element) }
+    }
+
+    private func readBy(_ c: ReviewFileCell) -> String {
+        let names = c.reportedBy + c.readers.filter { !c.reportedBy.contains($0) }
+        return names.isEmpty ? "\u{2014}" : names.joined(separator: ", ")
+    }
+
+    var body: some View {
+        let rows = shown
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("File map").font(.headline)
+                Text(cells.count > rows.count ? "\(rows.count) of \(cells.count) shown" : "\(reported) of \(cells.count) checked").foregroundStyle(.secondary)
+                InfoMark(text: "One row per changed file: who has opened it and whether a reviewer's report lists it. A finding on a file shows its severity.")
+            }
+            Table(rows) {
+                TableColumn("File") { r in
+                    HStack(spacing: 6) {
+                        Text(r.value.path).font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
+                        if let s = r.value.severity { Image(systemName: s.symbol).symbolRenderingMode(.hierarchical).foregroundStyle(s.tint).help("Finding: \(s.words)") }
+                    }
+                }
+                TableColumn("Read by") { r in Text(readBy(r.value)).foregroundStyle(.secondary).lineLimit(1) }
+                TableColumn("State") { r in
+                    switch r.value.state {
+                    case .reported: Label("Read", systemImage: "checkmark.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.primary)
+                    case .reading: HStack(spacing: 6) { if stopped { Image(systemName: "xmark.octagon.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.red) } else { DashSpinner(size: 12) }; Text(stopped ? "Stopped" : "Reading") }
+                    case .unread: Label("Waiting", systemImage: "clock").symbolRenderingMode(.hierarchical)
+                    }
+                }
+            }
+            .frame(height: CGFloat(rows.count) * 28 + 34)
+            .scrollDisabled(true)
+        }
+    }
+}
+
+// MARK: Activity
+
+/// Newest first: what each reviewer's session did last, then the run itself.
+struct ActivityList: View {
+    var progress: ReviewProgress
+    var since: Double?
+    var stopped: Bool
+    var fixedNow: Double?
+
+    private var items: [(Double, String, String)] {
+        var list: [(Double, String, String)] = []
+        for r in progress.tiles where r.state == .running && r.lastAt > 0 {
+            list.append((r.lastAt, r.shortTitle, r.doing.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Working"))
+        }
+        if let a = progress.activity, a.updatedAt > 0, let tool = a.tool {
+            list.append((a.updatedAt, "Run", ReviewActivity.words(tool)))
+        }
+        return list.sorted { $0.0 > $1.0 }
+    }
+
+    var body: some View {
+        let clock = fixedNow ?? Date().timeIntervalSince1970
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("Activity").font(.headline)
+                Text("newest first").foregroundStyle(.secondary)
+                if !stopped, let notice = progress.notice(now: clock, since: since) { NoticeLine(notice: notice) }
+            }
+            if items.isEmpty {
+                Text(stopped ? "The run stopped here." : progress.nowLine(elapsed: since.map { clock - $0 })).foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    if index > 0 { Divider() }
+                    HStack {
+                        Text(item.1).frame(width: 140, alignment: .leading)
+                        Text(item.2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(ReviewProgress.short(max(0, clock - item.0)) + " ago").num().foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+}
+
+struct NoticeLine: View {
+    var notice: ReviewNotice
+
+    var body: some View {
+        Label(notice.text, systemImage: notice == .closing ? "checkmark.seal.fill" : "pause.circle.fill")
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(notice == .closing ? Color.green : .yellow)
     }
 }

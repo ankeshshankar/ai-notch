@@ -52,7 +52,8 @@ struct PipelinesSection: View {
         if rows.isEmpty {
             Text(emptyText).font(Typo.body()).foregroundStyle(Palette.ink3)
         }
-        ForEach(rows.prefix(max(1, limit))) { row in
+        let shownRows = rows.prefix(max(1, limit))
+        ForEach(shownRows) { row in
             BuildRowButton(row: row, now: now, isDetailed: detailId == row.id, showsQR: qrId == row.id, copy: builds.copying[row.id],
                            open: { url in
                                controller.collapse()
@@ -68,7 +69,10 @@ struct PipelinesSection: View {
                            togglePin: { builds.togglePin(row.id) },
                            mute: { builds.toggleMute(row.muteKey) },
                            onlyBranch: { builds.setBranch(row.branch) })
+            .transition(Motion.listRow)
         }
+        .animation(Motion.spring(0.35, 0.85), value: shownRows.map(\.id))
+        .animation(Motion.ease(0.25), value: shownRows.map(\.state))
         if rows.count > max(1, limit) {
             Text("+\(rows.count - max(1, limit)) more").font(Typo.body()).foregroundStyle(Palette.ink3)
         }
@@ -388,8 +392,7 @@ struct BuildRowView: View {
                 }
                 if row.wait == nil, let progress = row.progress, let detail = row.detail {
                     // Where it is, then the commit, on one line.
-                    (Text(progress).font(Typo.body(.medium)).foregroundStyle(Palette.claude)
-                        + Text("  ·  " + detail).font(Typo.body()).foregroundStyle(Palette.ink2))
+                    Text("\(Text(progress).font(Typo.body(.medium)).foregroundStyle(Palette.claude))\(Text("  ·  " + detail).font(Typo.body()).foregroundStyle(Palette.ink2))")
                         .lineLimit(1).truncationMode(.tail)
                         .help(detail)
                 } else if let detail = row.detail {

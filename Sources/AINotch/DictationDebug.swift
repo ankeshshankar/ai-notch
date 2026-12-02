@@ -90,14 +90,12 @@ enum DictationDebug {
             // Asset state in this app's identity; `--release` gives the reserved languages back first.
             let semaphore = DispatchSemaphore(value: 0)
             Task.detached {
-                if #available(macOS 26.0, *) {
-                    if args.contains("--release") { for l in await AssetInventory.reservedLocales { _ = await AssetInventory.release(reservedLocale: l) } }
-                    let l = Locale(identifier: value("--locale") ?? "en-IN")
-                    let m = SpeechTranscriber(locale: l, preset: .transcription)
-                    print("reserved: \(await AssetInventory.reservedLocales.map { $0.identifier(.bcp47) })")
-                    print("status:   \(await AssetInventory.status(forModules: [m]))")
-                    print("installedLocales has it: \(await SpeechDictation.isInstalled(l))")
-                }
+                if args.contains("--release") { for l in await AssetInventory.reservedLocales { _ = await AssetInventory.release(reservedLocale: l) } }
+                let l = Locale(identifier: value("--locale") ?? "en-IN")
+                let m = SpeechTranscriber(locale: l, preset: .transcription)
+                print("reserved: \(await AssetInventory.reservedLocales.map { $0.identifier(.bcp47) })")
+                print("status:   \(await AssetInventory.status(forModules: [m]))")
+                print("installedLocales has it: \(await SpeechDictation.isInstalled(l))")
                 semaphore.signal()
             }
             semaphore.wait()
@@ -113,7 +111,7 @@ enum DictationDebug {
                 let pill = DictationPill()
                 let steps: [(DictationPhase, Double)] = [
                     (.listening(since: Date()), 6), (.downloading, 2), (.transcribing, 2), (.cleaning, 2), (.inserted, 2), (.copied, 2),
-                    (.message("Secure field"), 2), (.message("Needs macOS 26"), 2),
+                    (.message("Secure field"), 2),
                 ]
                 var at = 0.5
                 // Made-up words while listening: settled text growing, a dimmer tail after it.
@@ -150,7 +148,6 @@ enum DictationDebug {
         @Sendable func note(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
         DispatchQueue.main.asyncAfter(deadline: .now() + after) {
             MainActor.assumeIsolated {
-                guard #available(macOS 26.0, *) else { note("needs macOS 26"); exit(1) }
                 let front = NSWorkspace.shared.frontmostApplication
                 note("typing into \(front?.localizedName ?? "?"); accessibility \(AXIsProcessTrusted()); secure input \(DictationInsert.secureInputOn)")
                 let typer = LiveTyper(style: .keepMyWords, app: front)
@@ -229,7 +226,6 @@ enum DictationDebug {
     }
 
     static func transcribeFile(_ path: String, locale: String, engine: SpeechEngine?, vocabulary: [String]) async {
-        guard #available(macOS 26.0, *) else { print("needs macOS 26"); return }
         do {
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
             let pump = AudioPump()

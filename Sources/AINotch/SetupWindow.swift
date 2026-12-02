@@ -305,6 +305,8 @@ enum SetupFocus: Equatable {
     case sounds
     /// Dev only: `--setup-preview --focus dictation`.
     case dictation
+    /// Dev only: `--setup-preview --focus effects`.
+    case effects
 }
 
 /// builds.json in Setup: whether it is there and what it sets up.
@@ -729,7 +731,7 @@ struct SetupView: View {
                     .resizable().interpolation(.high)
                     .frame(width: 88, height: 88)
                     .decorative()
-                (Text("Welcome to ") + Text("AI Notch").foregroundStyle(wordmark))
+                Text("Welcome to \(Text("AI Notch").foregroundStyle(wordmark))")
                     .font(Typo.figureLarge(.bold))
                 Text(isDone ? "You're all set." : "Your agents' sessions, live under the notch.")
                     .font(Typo.title()).foregroundStyle(.secondary)
@@ -739,7 +741,7 @@ struct SetupView: View {
             if let problem = model.location.problem { blocked(problem) } else if model.hookBlocked { hookBlocked }
 
             section("Connect") {
-                row("Claude Code", icon: "terminal.fill", tint: Color(red: 0.85, green: 0.47, blue: 0.34),
+                row("Claude Code", icon: "terminal.fill", tint: Palette.claudeHue,
                     info: "Adds AI Notch's hook to 13 Claude Code events and wraps your status line, in ~/.claude/settings.json. Your own hooks and settings stay as they are. A backup is saved first.") {
                     status(model.claude, done: "Connected", error: model.errors["claude"])
                 }
@@ -779,7 +781,7 @@ struct SetupView: View {
             }
 
             section("Optional") {
-                row("Notifications", icon: "bell.badge.fill", tint: Color(red: 0.90, green: 0.30, blue: 0.27),
+                row("Notifications", icon: "bell.badge.fill", tint: Palette.failedHue,
                     info: "Only while the screen is locked: a session that needs you, or a long turn finishing.") {
                     optional("Notifications", granted: model.notifications == .authorized || model.notifications == .provisional,
                              unavailable: model.notifications == nil,
@@ -787,25 +789,25 @@ struct SetupView: View {
                              wants: $model.wantsNotifications, ask: model.askForNotifications)
                 }
                 divider
-                row("Limit alerts", icon: "gauge.with.dots.needle.67percent", tint: Color(red: 0.96, green: 0.62, blue: 0.14),
+                row("Limit alerts", icon: "gauge.with.dots.needle.67percent", tint: Palette.waitingHue,
                     info: "A notification, while unlocked too, when Claude's 5-hour or weekly limit passes 80% and again at 95%: when it resets and, from the last readings, when this pace runs out. Once per window and mark.") {
                     Toggle("Limit alerts", isOn: Binding(get: { model.limitAlertsOn }, set: { model.setLimitAlerts($0) }))
                         .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 }
                 divider
-                row("Context alerts", icon: "gauge.with.dots.needle.100percent", tint: Color(red: 0.96, green: 0.62, blue: 0.14),
+                row("Context alerts", icon: "gauge.with.dots.needle.100percent", tint: Palette.waitingHue,
                     info: "A notification, only while the screen is locked, when a Claude Code session's context window is nearly full (about 92% of where Claude compacts it on its own). Once each time it gets there, and again after a compaction. The percent comes from the session's transcript; the notch shows it on the row either way.") {
                     Toggle("Context alerts", isOn: Binding(get: { model.contextAlertsOn }, set: { model.setContextAlerts($0) }))
                         .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 }
                 divider
-                row("Failed turns", icon: "exclamationmark.octagon.fill", tint: Color(red: 0.90, green: 0.30, blue: 0.27),
+                row("Failed turns", icon: "exclamationmark.octagon.fill", tint: Palette.failedHue,
                     info: "A notification, only while the screen is locked, when a Claude Code turn ends on an API error (rate limited, overloaded, sign-in or billing problem, server error, output limit). The row and the strip's dot turn red until your next message. A failed tool call is not one: Claude recovers from those.") {
                     Toggle("Failed turns", isOn: Binding(get: { model.failureAlertsOn }, set: { model.setFailureAlerts($0) }))
                         .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 }
                 divider
-                row("Jump to window", icon: "macwindow.on.rectangle", tint: Color(red: 0.25, green: 0.52, blue: 0.93),
+                row("Jump to window", icon: "macwindow.on.rectangle", tint: Palette.runningHue,
                     info: "Accessibility access lets a click on a session raise its exact window. Without it, the app it runs in comes to the front.") {
                     optional("Jump to window", granted: model.accessibility, unavailable: false, denied: false,
                              wants: $model.wantsAccessibility, ask: model.askForAccessibility)
@@ -831,6 +833,7 @@ struct SetupView: View {
             }
 
             effectsSection
+                .id(SetupFocus.effects)
 
             soundsSection
                 .id(SetupFocus.sounds)
@@ -930,13 +933,13 @@ struct SetupView: View {
             info = "Contents/MacOS/ai-notch-hook is missing from the app. Install it again."
         }
         return HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).decorative()
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.waitingHue).decorative()
             Text(text).font(Typo.title(.medium))
             InfoMark(text: info)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.14)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.waitingHue.opacity(0.14)))
     }
 
     /// The helper does not run: the one command that frees it, to copy, and Check Again below.
@@ -948,7 +951,7 @@ struct SetupView: View {
         if let mark = model.quarantine { info += " Quarantine flag: \(mark)" }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).decorative()
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.waitingHue).decorative()
                 Text("macOS is blocking AI Notch's helper.").font(Typo.title(.medium))
                 InfoMark(text: info)
                 Spacer(minLength: 0)
@@ -967,7 +970,7 @@ struct SetupView: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.14)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Palette.waitingHue.opacity(0.14)))
     }
 
     /// EAS builds and Bitbucket Pipelines in the notch: builds.json, each source's state, and
@@ -981,7 +984,7 @@ struct SetupView: View {
                 }
                 .controlSize(.small)
                 badge(config.text, symbol: config.ok ? "checkmark.circle.fill" : config.problems.isEmpty ? "circle.dashed" : "exclamationmark.circle.fill",
-                      color: config.ok ? .green : config.problems.isEmpty ? .secondary : .orange)
+                      color: config.ok ? Palette.doneHue : config.problems.isEmpty ? .secondary : Palette.waitingHue)
                     .help(config.problems.isEmpty ? "" : "In \(BuildsConfig.displayPath): " + config.problems.joined(separator: "; "))
                     .lineLimit(1).fixedSize()
             }
@@ -989,16 +992,16 @@ struct SetupView: View {
             if let eas = model.eas {
                 divider
                 row("EAS builds", icon: "shippingbox.fill", tint: Color(white: 0.2), info: eas.help) {
-                    badge(eas.text, symbol: eas.ok ? "checkmark.circle.fill" : "circle.dashed", color: eas.ok ? .green : .secondary)
+                    badge(eas.text, symbol: eas.ok ? "checkmark.circle.fill" : "circle.dashed", color: eas.ok ? Palette.doneHue : .secondary)
                 }
             }
             if let bitbucket = model.bitbucket {
                 divider
-                row("Bitbucket Pipelines", icon: "arrow.triangle.branch", tint: Color(red: 0.15, green: 0.52, blue: 1.0), info: bitbucket.help) {
+                row("Bitbucket Pipelines", icon: "arrow.triangle.branch", tint: Palette.bitbucketHue, info: bitbucket.help) {
                     if bitbucket.needsSetup {
                         Button("Check Again", action: model.recheckBitbucket).controlSize(.small)
                     }
-                    badge(bitbucket.text, symbol: bitbucket.ok ? "checkmark.circle.fill" : "circle.dashed", color: bitbucket.ok ? .green : .secondary)
+                    badge(bitbucket.text, symbol: bitbucket.ok ? "checkmark.circle.fill" : "circle.dashed", color: bitbucket.ok ? Palette.doneHue : .secondary)
                         .lineLimit(1).fixedSize()
                 }
                 if bitbucket.needsSetup { bitbucketSteps }
@@ -1015,11 +1018,11 @@ struct SetupView: View {
     /// Pull requests: the switch, how they read (a missing scope in grey), which news notifies.
     @ViewBuilder
     private func pullRequestsRow(_ prs: PRSetupInfo, stepsShown: Bool) -> some View {
-        row("Pull requests", icon: "arrow.triangle.pull", tint: Color(red: 0.15, green: 0.52, blue: 1.0), info: prs.help) {
+        row("Pull requests", icon: "arrow.triangle.pull", tint: Palette.bitbucketHue, info: prs.help) {
             if let error = model.errors["prs"] {
-                badge("Not saved", symbol: "exclamationmark.circle.fill", color: .orange).help(error)
+                badge("Not saved", symbol: "exclamationmark.circle.fill", color: Palette.waitingHue).help(error)
             } else {
-                badge(prs.text, symbol: prs.ok ? "checkmark.circle.fill" : "circle.dashed", color: prs.ok ? .green : .secondary)
+                badge(prs.text, symbol: prs.ok ? "checkmark.circle.fill" : "circle.dashed", color: prs.ok ? Palette.doneHue : .secondary)
                     .lineLimit(1).fixedSize()
             }
             Toggle("Pull requests", isOn: Binding(get: { prs.on }, set: { model.setPullRequests($0) }))
@@ -1038,7 +1041,7 @@ struct SetupView: View {
         }
         if prs.on {
             divider
-            row("Notify", icon: "bell.badge.fill", tint: Color(red: 0.90, green: 0.30, blue: 0.27),
+            row("Notify", icon: "bell.badge.fill", tint: Palette.failedHue,
                 info: "Only while the screen is locked, once each: one of your pull requests approved, changes requested on it, new comments (grouped per pull request, at most every 10 minutes), a review asked of you, a failed build on yours (not when Pipelines already notified that run), one of yours merged or declined, and one of yours ready to merge (every merge check passes; once per commit). Right-click a row in the notch to mute a pull request.") {
                 let notify = model.prNotify
                 VStack(alignment: .leading, spacing: 4) {
@@ -1063,24 +1066,24 @@ struct SetupView: View {
             }
             .padding(.vertical, 4)
             divider
-            row("Auto review", icon: "checkmark.seal.fill", tint: Color(red: 0.15, green: 0.52, blue: 1.0),
+            row("Auto review", icon: "checkmark.seal.fill", tint: Palette.bitbucketHue,
                 info: "Pull requests where you are a reviewer are reviewed by Claude (your own login, your review skill, read only, one at a time, 90 minutes at most) when they appear or get new commits, in the repositories listed under Auto-review repos (none by default). A review cut short because the notch quit is started once more on the next launch. The verdict shows on the row, with the full report to open. Nothing is posted, commented or committed on its own. Approve appears only for an APPROVE verdict on the current commit with a green pipeline, and asks twice. A run needing anything beyond reading (git push, editing the repo, curl -X) is refused and the review is marked failed.") {
                 Toggle("Auto review", isOn: Binding(get: { model.autoReviewOn }, set: { model.setAutoReview($0) }))
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             .padding(.vertical, 4)
-            row("Auto-review repos", icon: "list.bullet.rectangle", tint: Color(red: 0.15, green: 0.52, blue: 1.0),
+            row("Auto-review repos", icon: "list.bullet.rectangle", tint: Palette.bitbucketHue,
                 info: "Only pull requests in these repositories are reviewed automatically, separated by commas (a repo name or workspace/repo). Empty: no automatic review. Review now works on any repository that has a local clone in builds.json. Stored on this Mac only.") {
                 TextField("Repos", text: Binding(get: { model.autoRepos }, set: { model.autoRepos = $0; ReviewRepos(text: $0).save() }))
                     .textFieldStyle(.roundedBorder).controlSize(.small).frame(width: 190)
             }
             .padding(.vertical, 4)
-            row("Review model", icon: "cpu", tint: Color(red: 0.15, green: 0.52, blue: 1.0),
+            row("Review model", icon: "cpu", tint: Palette.bitbucketHue,
                 info: ReviewModel.explanation + " The Review button's arrow picks another model for one review; a pull request's re-review and follow-up reuse its last model. Stored on this Mac only.") {
                 ReviewModelSetting()
             }
             .padding(.vertical, 4)
-            row("Review skill", icon: "text.book.closed.fill", tint: Color(red: 0.15, green: 0.52, blue: 1.0),
+            row("Review skill", icon: "text.book.closed.fill", tint: Palette.bitbucketHue,
                 info: "The names, in your own Claude setup, of the review skill (~/.claude/skills/<name>/SKILL.md) and its two subagents (~/.claude/agents/<name>.md): the one that reviews through a lens and the one that checks the findings. Stored on this Mac only. Letters, digits, - _ . only.") {
                 TextField("Skill", text: Binding(get: { model.reviewNames.skill }, set: { model.reviewNames.skill = $0; model.reviewNames.save() }))
                     .textFieldStyle(.roundedBorder).controlSize(.small).frame(width: 90)
@@ -1090,10 +1093,10 @@ struct SetupView: View {
                     .textFieldStyle(.roundedBorder).controlSize(.small).frame(width: 80)
             }
             .padding(.vertical, 4)
-            row("Approve token", icon: "key.fill", tint: Color(red: 0.15, green: 0.52, blue: 1.0),
+            row("Approve token", icon: "key.fill", tint: Palette.bitbucketHue,
                 info: "Approve and Request changes use a second, separate token (Keychain \(PRReviewAPI.writeService)) with the scope write:pullrequest (pullrequest:write), so the token that reads stays read only. Without it the verdicts still show and the buttons say what is missing.") {
                 badge(model.writeTokenSet ? "Stored" : "Not set", symbol: model.writeTokenSet ? "checkmark.circle.fill" : "circle.dashed",
-                      color: model.writeTokenSet ? .green : .secondary).fixedSize()
+                      color: model.writeTokenSet ? Palette.doneHue : .secondary).fixedSize()
                 Button(showsWriteSteps ? "Hide" : "How") { showsWriteSteps.toggle() }.controlSize(.small)
                 Button("Check Again") { SetupWindowController.shared.reviews?.autoReview.refreshWriteToken(force: true); model.refresh() }.controlSize(.small)
             }
@@ -1183,12 +1186,12 @@ struct SetupView: View {
     private var prodSection: some View {
         section("Prod", highlighted: model.focus == .prod) {
             let prod = model.prod
-            row("Datadog", icon: "waveform.path.ecg", tint: Color(red: 0.39, green: 0.17, blue: 0.64), info: prod.help) {
+            row("Datadog", icon: "waveform.path.ecg", tint: Palette.datadogHue, info: prod.help) {
                 if prod.needsConfig {
                     Button(showsProdExample ? "Hide" : "How") { showsProdExample.toggle() }.controlSize(.small)
                 }
                 badge(prod.text, symbol: prod.ok ? "checkmark.circle.fill" : prod.text == "Key rejected" ? "exclamationmark.circle.fill" : "circle.dashed",
-                      color: prod.ok ? .green : prod.text == "Key rejected" ? .orange : .secondary)
+                      color: prod.ok ? Palette.doneHue : prod.text == "Key rejected" ? Palette.waitingHue : .secondary)
                     .lineLimit(1).fixedSize()
             }
             if prod.needsConfig && showsProdExample { prodConfigSteps }
@@ -1197,23 +1200,24 @@ struct SetupView: View {
                 if showsProdSteps && !isSignedIn { datadogSteps }
             }
             divider
-            row("Agent analytics", icon: "chart.xyaxis.line", tint: Color(red: 0.39, green: 0.17, blue: 0.64), info: Self.telemetryHelp) {
+            row("Agent analytics", icon: "chart.xyaxis.line", tint: Palette.datadogHue, info: Self.telemetryHelp) {
                 if let problem = model.telemetryProblem {
-                    Text(problem).font(Typo.body()).foregroundStyle(.orange).lineLimit(2).frame(maxWidth: 220, alignment: .trailing)
+                    Text(problem).font(Typo.body()).foregroundStyle(Palette.waitingHue).lineLimit(2).frame(maxWidth: 220, alignment: .trailing)
                 }
                 Button(model.telemetryOn ? "Turn Off" : "Turn On…") { model.setTelemetry(!model.telemetryOn) }
                     .controlSize(.small)
                     .disabled(!model.telemetryOn && prod.needsConfig)
             }
             divider
-            row("Datadog alerts", icon: "bell.badge.fill", tint: Color(red: 0.90, green: 0.30, blue: 0.27), info: Self.prodAlertsHelp) {
+            row("Datadog alerts", icon: "bell.badge.fill", tint: Palette.failedHue, info: Self.prodAlertsHelp) {
                 EmptyView()
             }
             prodAlertsGroup
         }
     }
 
-    static let hotkeysHelp = "⌃⌥Space opens or closes the notch. ⌃⌥J jumps to the session that needs you (one waiting first, else the one that finished last). While a prompt waits, ⌃⌥Y answers the oldest with Allow once (Approve plan for a plan) and ⌃⌥N with Deny (Keep planning); those two are taken only then. A shortcut another app already holds is left to it."
+    static let boardTapHelp = "Opens the release board (also \u{2303}\u{2325}B). A quick tap with four fingers on the trackpad; a four-finger swipe or pinch never counts. Uses a private macOS framework: if it is missing, only the shortcut works."
+    static let hotkeysHelp = "⌃⌥Space opens or closes the notch. ⌃⌥B opens the release board. ⌃⌥J jumps to the session that needs you (one waiting first, else the one that finished last). While a prompt waits, ⌃⌥Y answers the oldest with Allow once (Approve plan for a plan) and ⌃⌥N with Deny (Keep planning); those two are taken only then. A shortcut another app already holds is left to it."
 
     static let telemetryHelp = "Sends Claude Code's own telemetry (sessions, tokens, cost, each tool call's name, outcome and time, how long prompts wait, API errors) to Datadog over OTLP, for Datadog's Agent Console and your own dashboards. Not your prompts, code or tool inputs. It needs a Datadog API key, kept in ~/.claude/notch/datadog-otlp.key (only you can read it) and handed over by AI Notch's hook; ~/.claude/settings.json gets the exporter settings, never the key. Sessions started after turning it on send it. Turn Off takes it all back out."
 
@@ -1310,7 +1314,7 @@ struct SetupView: View {
                     Button("Open Again") { auth.reopen() }.controlSize(.small)
                     Button("Cancel") { auth.cancel() }.controlSize(.small)
                 case .signedIn(let org, let tokenSite, let scopes, let expiry):
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).decorative()
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.doneHue).decorative()
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Signed in\(org.map { " as \($0)" } ?? "")").font(Typo.subtitle()).lineLimit(1).truncationMode(.tail)
                         Text("Renews automatically").font(Typo.body()).foregroundStyle(.secondary)
@@ -1396,7 +1400,7 @@ struct SetupView: View {
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             divider
-            row("Notify", icon: "bell.badge.fill", tint: Color(red: 0.90, green: 0.30, blue: 0.27),
+            row("Notify", icon: "bell.badge.fill", tint: Palette.failedHue,
                 info: "Only while the screen is locked: memory critical (under 2 GB available, or the kernel's critical pressure) for 30 seconds, naming the biggest dev process. Its one action opens the Machine panel; nothing is closed from a notification. It comes again only after 10 minutes back at normal.") {
                 Toggle("Memory critical", isOn: Binding(get: { model.machineNotify }, set: { model.setMachineNotify($0) }))
                     .toggleStyle(.checkbox).font(Typo.subtitle()).fixedSize()
@@ -1470,10 +1474,10 @@ struct SetupView: View {
 
     private static func soundTint(_ event: EventSound) -> Color {
         switch event {
-        case .needsInput, .contextFull: return Color(red: 0.96, green: 0.62, blue: 0.14)
-        case .finished, .buildPassed: return Color(red: 0.30, green: 0.76, blue: 0.54)
-        case .failed, .buildFailed, .prodAlert: return Color(red: 0.90, green: 0.30, blue: 0.27)
-        case .prNews: return Color(red: 0.25, green: 0.52, blue: 0.93)
+        case .needsInput, .contextFull: return Palette.waitingHue
+        case .finished, .buildPassed: return Palette.doneHue
+        case .failed, .buildFailed, .prodAlert: return Palette.failedHue
+        case .prNews: return Palette.runningHue
         case .trouble: return Color(red: 0.42, green: 0.45, blue: 0.52)
         }
     }
@@ -1500,6 +1504,24 @@ struct SetupView: View {
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             divider
+            row("Release board tap", icon: "hand.tap", tint: Palette.prHue, info: Self.boardTapHelp) { BoardTapToggle() }
+            divider
+            row("Linear", icon: "checklist", tint: Palette.linearHue, info: "Sign in with Linear in the browser (read only, through Linear's MCP server). The board lists your in-progress tickets and links each to its pull request. Tokens stay in the Keychain and renew themselves. Without a sign-in, a pasted key (next row) is used.") {
+                LinearSignInRow()
+            }
+            divider
+            row("Linear key", icon: "key", tint: Palette.linearHue, info: "A personal API key (read only) from Linear's settings, the fallback when you are not signed in. Stored in the Keychain.") {
+                BoardKeyField(service: ReleaseBoardStore.linearService, label: "Linear", account: LinearStore.keyAccount)
+            }
+            divider
+            row("PostHog", icon: "flag", tint: Palette.posthogHue, info: "Sign in with PostHog in the browser (read only: flags, queries, project). The release board shows each flag's rollout (those starting with app.flagPrefix in builds.json), and the App tab its usage numbers. Tokens stay in the Keychain and renew themselves. Without a sign-in, a pasted key (next row) is used.") {
+                PostHogSignInRow()
+            }
+            divider
+            row("PostHog key", icon: "key", tint: Palette.posthogHue, info: "A personal API key (read only), the fallback when you are not signed in. Stored in the Keychain.") {
+                BoardKeyField(service: ReleaseBoardStore.posthogService, label: "PostHog", account: PostHogStore.keyAccount)
+            }
+            divider
             row("Style", icon: "sparkles", tint: Color(red: 0.93, green: 0.36, blue: 0.62),
                 info: "Light around the closed notch. Scanner: a light running to and fro along its edge, in the working agent's colour. Neon: its edge in a turning rainbow. Lights: coloured bulbs under it, twinkling. Aurora: green, teal and violet light drifting under it. A session waiting on you shows the amber glow instead. Drawn by Core Animation at 30 fps at most, like the spinner.") {
                 Picker("Style", selection: $effects.style) {
@@ -1508,7 +1530,7 @@ struct SetupView: View {
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
             divider
-            row("Only while working", icon: "bolt.fill", tint: Color(red: 0.96, green: 0.62, blue: 0.14),
+            row("Only while working", icon: "bolt.fill", tint: Palette.waitingHue,
                 info: "On: the style shows only while an agent works, a subagent runs or a pipeline runs. Off: whenever the notch is closed. With \"Calm until needed\" on, the style moves only as a cue (see below); this decides when its resting picture shows.") {
                 Toggle("Only while working", isOn: $effects.onlyWhileWorking).toggleStyle(.switch).controlSize(.small).labelsHidden()
                     .disabled(effects.style == .off)
@@ -1519,7 +1541,7 @@ struct SetupView: View {
                 Toggle("Calm until needed", isOn: $effects.calmUntilNeeded).toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             divider
-            row("Pet", icon: "pawprint.fill", tint: Color(red: 0.85, green: 0.47, blue: 0.34),
+            row("Pet", icon: "pawprint.fill", tint: Palette.claudeHue,
                 info: "A small critter beside the session dots that shows the mood of the closed notch: it waves when a session waits for you, looks alarmed when something failed or prod alerts, celebrates when a turn or build finishes, looks focused while an agent works and sleeps when nothing does.") {
                 Toggle("Pet", isOn: $effects.petOn).toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
@@ -1529,7 +1551,7 @@ struct SetupView: View {
                 Toggle("Pointer glow", isOn: $effects.pointerGlow).toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             divider
-            row("Sparkles when done", icon: "party.popper.fill", tint: Color(red: 0.30, green: 0.76, blue: 0.54),
+            row("Sparkles when done", icon: "party.popper.fill", tint: Palette.doneHue,
                 info: "A burst of coloured sparks from the notch when an agent finishes a turn.") {
                 Toggle("Sparkles when done", isOn: $effects.sparkles).toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
@@ -1606,7 +1628,7 @@ struct SetupView: View {
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             divider
-            row("Notify", icon: "bell.badge.fill", tint: Color(red: 0.90, green: 0.30, blue: 0.27),
+            row("Notify", icon: "bell.badge.fill", tint: Palette.failedHue,
                 info: "When a connection that was up ends without Disconnect (the network went away, the server ended it). Also while the screen is unlocked: traffic has stopped going through the VPN. Its one action opens the VPN panel.") {
                 Toggle("Connection dropped", isOn: Binding(get: { vpn.notifyDrop }, set: { vpn.setNotify($0) }))
                     .toggleStyle(.checkbox).font(Typo.subtitle()).fixedSize()
@@ -1660,7 +1682,7 @@ struct SetupView: View {
                 }
             case .notRunning:
                 HStack(spacing: 8) {
-                    badge("Not running", symbol: "exclamationmark.circle.fill", color: .orange)
+                    badge("Not running", symbol: "exclamationmark.circle.fill", color: Palette.waitingHue)
                     if VPNStore.hasBundledEngine { Button("Reinstall…") { vpn.install() }.controlSize(.small) }
                     vpnRemoveMenu
                 }
@@ -1669,7 +1691,7 @@ struct SetupView: View {
                     if vpn.needsUpdate {
                         Button("Update…") { vpn.install() }.controlSize(.small)
                     } else {
-                        badge("Installed", symbol: "checkmark.circle.fill", color: .green)
+                        badge("Installed", symbol: "checkmark.circle.fill", color: Palette.doneHue)
                     }
                     vpnRemoveMenu
                 }
@@ -1730,11 +1752,11 @@ struct SetupView: View {
             badge("Failed", symbol: "xmark.octagon.fill", color: .red).help(error)
         } else {
             switch status {
-            case .done: badge(done, symbol: "checkmark.circle.fill", color: .green)
+            case .done: badge(done, symbol: "checkmark.circle.fill", color: Palette.doneHue)
             case .notSetUp: badge("Not set up", symbol: "circle.dashed", color: .secondary)
-            case .otherCopy(let path): badge("Other copy", symbol: "arrow.triangle.2.circlepath", color: .orange)
+            case .otherCopy(let path): badge("Other copy", symbol: "arrow.triangle.2.circlepath", color: Palette.waitingHue)
                 .help("Points at \(path). Set Up moves it to this copy.")
-            case .incomplete: badge("Incomplete", symbol: "circle.lefthalf.filled", color: .orange)
+            case .incomplete: badge("Incomplete", symbol: "circle.lefthalf.filled", color: Palette.waitingHue)
                 .help("Some entries are missing or differ. Set Up completes them.")
             case .failed(let why): badge("Error", symbol: "exclamationmark.circle.fill", color: .red).help(why)
             }
@@ -1754,7 +1776,7 @@ struct SetupView: View {
     @ViewBuilder
     private func optional(_ name: String, granted: Bool, unavailable: Bool, denied: Bool, wants: Binding<Bool>, ask: @escaping () -> Void) -> some View {
         if granted {
-            badge("On", symbol: "checkmark.circle.fill", color: .green)
+            badge("On", symbol: "checkmark.circle.fill", color: Palette.doneHue)
         } else if unavailable {
             Text("Needs the app").font(Typo.subtitle()).foregroundStyle(.secondary)
         } else if denied {

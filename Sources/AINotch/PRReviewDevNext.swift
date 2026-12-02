@@ -136,8 +136,8 @@ extension PRReviewDev {
         }
         expect(approve(ready) && approve(none) && !approve(look) && !approve(not), "gate: Approve on READY or no gate only (VERDICT: APPROVE in all four)")
         // The window's words.
-        expect(PRReviewBadge.short(ready, outdated: false).text == "Ready" && PRReviewBadge.short(look, outdated: false).text == "Needs look"
-               && PRReviewBadge.short(not, outdated: true).text == "Not ready · older" && PRReviewBadge.short(none, outdated: false).text == "Approve", "gate: sidebar badges")
+        expect(PRReviewBadge.short(ready, outdated: false).text == "Ready to merge" && PRReviewBadge.short(look, outdated: false).text == "Needs your look"
+               && PRReviewBadge.short(not, outdated: true).text == "Not ready · older commit" && PRReviewBadge.short(none, outdated: false).text == "Reviewed", "gate: sidebar badges")
         // Each code, one by one, maps to the outcome the contract names.
         var wrong: [String] = []
         for code in GateCode.all {
@@ -492,7 +492,7 @@ extension PRReviewDev {
         expect(PRReviewBadge.short(record, outdated: false, progress: half).text == "Reviewing · 4m · 4/9", "progress: sidebar text")
         expect(PRReviewChip.describe(record, outdated: false).0 == "Reviewing…", "progress: no folder facts yet, the plain text")
         record.phase = .queued
-        expect(PRReviewChip.describe(record, outdated: false, progress: half).0 == "Review queued", "progress: queued stays as it was")
+        expect(PRReviewChip.describe(record, outdated: false, progress: half).0 == "Queued", "progress: queued stays as it was")
 
         // The poller runs only while something is watched, and counts its watchers.
         let poller = ReviewProgressPoller(sessions: sessions) { _ in }

@@ -84,12 +84,18 @@ private struct DeployReportView: View {
     /// better ones green.
     private func numbers(_ verdict: DeployVerdict) -> some View {
         let parts = verdict.parts
-        var text = Text("")
+        var text = AttributedString()
         for (index, part) in parts.enumerated() {
-            if index > 0 { text = text + Text(" · ").foregroundStyle(Palette.ink3) }
-            text = text + Text(part.text).foregroundStyle(part.tone == .bad ? Palette.failed : part.tone == .good ? Palette.done : Palette.ink2)
+            if index > 0 {
+                var dot = AttributedString(" · ")
+                dot.foregroundColor = Palette.ink3
+                text += dot
+            }
+            var piece = AttributedString(part.text)
+            piece.foregroundColor = part.tone == .bad ? Palette.failed : part.tone == .good ? Palette.done : Palette.ink2
+            text += piece
         }
-        return text.font(Typo.label()).lineLimit(1).minimumScaleFactor(0.8)
+        return Text(text).font(Typo.label()).lineLimit(1).minimumScaleFactor(0.8)
     }
 
     private var color: Color {

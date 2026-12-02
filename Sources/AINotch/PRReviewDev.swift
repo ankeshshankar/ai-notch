@@ -682,13 +682,21 @@ enum PRReviewDev {
 
     @MainActor
     static func preview(_ args: [String]) {
+        guard let model = previewModel(args) else { exit(2) }
+        presentPreview(model, args)
+    }
+
+    /// The preview's model on its fixtures, nil when the dev environment is not set. The dashboard's
+    /// Pull requests pane takes its fixtures from here under `--release-board-preview`.
+    @MainActor
+    static func previewModel(_ args: [String]) -> PRReviewWindowModel? {
         let env = ProcessInfo.processInfo.environment
         guard let reviews = env["CLAUDE_NOTCH_REVIEWS"], !reviews.isEmpty, env["CLAUDE_NOTCH_REVIEW_LEDGER"] != nil, env["AI_NOTCH_REVIEW_DRYRUN"] == "1" else {
             FileHandle.standardError.write(Data("--review-window-preview needs CLAUDE_NOTCH_REVIEWS, CLAUDE_NOTCH_REVIEW_LEDGER and AI_NOTCH_REVIEW_DRYRUN=1\n".utf8))
-            exit(2)
+            return nil
         }
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
-        if args.contains("--long-list") { previewLongList(args); return }
+        if args.contains("--long-list") { return previewLongList(args) }
         let heads = ["a1b2c3d4e5f6", "b2c3d4e5f6a7", "c3d4e5f6a7b8", "d4e5f6a7b8c9"]
 
         func record(_ ref: PullRequestRef, head: String, verdict: ReviewVerdict, findings: ReviewFindings, denied: [String]? = nil) -> ReviewRecord {
@@ -776,10 +784,29 @@ enum PRReviewDev {
             }
         }
         if let own = ownFixtures(args) { ledger.set(own) }
+        if let mode = value("--branch") { branchInstall(mode); branchLedger(mode, ledger: &ledger) }
+        if args.contains("--cancelled") {
+            // A review the owner stopped: a cancelled record, no report.
+            var stopped = ReviewRecord(key: "acme/api-service#88", head: heads[2], phase: .cancelled, auto: false, queuedAt: now() - 400)
+            stopped.startedAt = now() - 380; stopped.finishedAt = now() - 120
+            ledger.set(stopped)
+        }
         if let mode = value("--queue") { queuePreview(mode: mode, ledger: &ledger, heads: heads, env: env) }
         let ledgerData = (try? JSONEncoder().encode(ledger)) ?? Data()
         try? ledgerData.write(to: PRReviewStore.ledgerURL)
         PRReviewAPI.fixtureBehind = 3
+        PRReviewAPI.fixtureChanges = PRChanges(files: [
+            PRChangedFile(path: "apps/mobile/src/features/orders/AddOrderForm.tsx", change: "modified", added: 142, removed: 8),
+            PRChangedFile(path: "apps/mobile/src/features/orders/AddOrderSheet.tsx", change: "added", added: 96, removed: 0),
+            PRChangedFile(path: "apps/mobile/src/features/orders/useAddOrder.ts", change: "modified", added: 44, removed: 2),
+            PRChangedFile(path: "apps/mobile/src/features/orders/api/orders.ts", change: "modified", added: 38, removed: 6),
+            PRChangedFile(path: "apps/mobile/src/features/orders/schema.ts", change: "added", added: 27, removed: 0),
+            PRChangedFile(path: "apps/mobile/src/navigation/routes.ts", change: "modified", added: 4, removed: 1),
+            PRChangedFile(path: "apps/mobile/locales/en/orders.json", change: "added", added: 41, removed: 0)
+        ], commits: [
+            PRCommitLine(hash: "5a07d2c0", title: "orders: add order flow and schema", when: "2 d ago"),
+            PRCommitLine(hash: "1c9e0b70", title: "orders: trim name before the duplicate check", when: "1 d ago")
+        ])
         PRReviewAPI.fixtureComments = [
             ExistingComment(id: 11, author: "John Roe", path: "src/profile/photo.ts", line: 42, text: "Should this also clear the cached thumbnail?"),
             ExistingComment(id: 12, author: "Jane Doe", text: "Thanks for taking a look."),
@@ -790,7 +817,7 @@ enum PRReviewDev {
         if args.contains("--own") || args.contains("--own-moved") || args.contains("--own-comments") { store.meUUID = { "u-me" } }
         // A run under way is not "interrupted" at launch: put it in the store as it stands.
         if let stage = value("--progress"), stage != "failed" { store.injectLedgerForCheck(ledger) }
-        if value("--queue") != nil { store.injectLedgerForCheck(ledger) }
+        if value("--queue") != nil || value("--branch") == "running" { store.injectLedgerForCheck(ledger) }
         if args.contains("--replies") { replyFixtures(store: store, ref: web(214), head: heads[0]) }
         if args.contains("--resolve-all") { resolveAllFixtures(store: store, ref: web(214), head: heads[0], held: args.contains("--nothing-to-resolve")) }
         if args.contains("--override") { overrideFixtures(store: store, ref: web(214), head: heads[0], resolved: !args.contains("--unresolved")) }
@@ -813,6 +840,11 @@ enum PRReviewDev {
         list.prs = fixtures.map { pr($0, role: .reviewing) }
         list.mine = [Fixture(ref: PullRequestRef(workspace: "acme", repo: "web-app", id: 221), title: "Cache the avatar thumbnails", author: "You", source: "feature/avatar-cache",
                              head: "e5f6a7b8c9d0", build: .succeeded, record: nil)].map { pr($0, role: .mine) }
+        if value("--branch") != nil { list.branches = PRReviewStore.branchPRs(in: ledger) }
+        if args.contains("--empty") {
+            list.prs = []; list.mine = []
+            return PRReviewWindowModel(store: store, list: list, defaults: previewDefaults())
+        }
         let model = PRReviewWindowModel(store: store, list: list, defaults: previewDefaults())
         let index = Int(value("--select") ?? "0") ?? 0
         model.selected = list.prs[min(max(index, 0), list.prs.count - 1)].id
@@ -822,6 +854,9 @@ enum PRReviewDev {
             PRHandoff.writePasteboard = { FileHandle.standardError.write(Data("copied-line \($0)\n".utf8)) }
             model.handoff(for: mine).copy(pr: mine, store: store, session: model.session(for: mine))
         }
+        if let mode = value("--branch") {
+            if mode == "none" { model.overlay = .branch } else if let first = list.branches.first { model.selected = first.id }
+        }
         if args.contains("--model-menu") { model.modelMenuOpen = true }
         if args.contains("--cursor-fixture") { cursorMenuFixture(value("--cursor-fixture")) }
         switch value("--overlay") {
@@ -830,13 +865,24 @@ enum PRReviewDev {
         case "changes": model.overlay = .action(.requestChanges)
         case "combined": model.overlay = .combined(.postAndRequestChanges)
         case "thread": model.overlay = .thread(.replyAndResolve, 302)
-        case "override": model.overlay = .override
+        case "override":
+            // The gate allows it once every card is skipped and no thread is open: switch the fixture's cards off.
+            if let pr = list.prs.first(where: { $0.id == model.selected }), let session = model.session(for: pr) {
+                for card in session.cards where !card.isPosted { session.setInclude(card.id, false) }
+                // Every thread of mine resolved on Bitbucket, so the gate reads as open for the confirm.
+                PRReviewAPI.fixtureFresh = PRReviewAPI.Fresh(isOpen: true, head: pr.head ?? "", pipeline: .green, alreadyApproved: false)
+                PRReviewAPI.fixtureRaw = []
+                session.loadExisting()
+                FileHandle.standardError.write(Data("override-gate \(store.overrideGate(for: pr, session: session))\n".utf8))
+            }
+            model.overlay = .override
         case "lessons": model.overlay = .lessons
         case "resolveall": model.overlay = .resolveAll
         case "keys": model.showKeys = true
+        case "picker": model.showPicker = true
         default: break
         }
-        presentPreview(model, args)
+        return model
     }
 
     /// Opens the window on a preview's model and, with `--snapshot`, draws it into a PNG.
@@ -844,34 +890,16 @@ enum PRReviewDev {
     static func presentPreview(_ model: PRReviewWindowModel, _ args: [String]) {
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) } else if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
-        if args.contains("--lanes-info") { ActivityLanes.previewInfoOpen = true }
-        let controller = PRReviewWindowController.shared
-        controller.quitsOnClose = true
-        controller.show(model: model)
-        if let size = value("--size")?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
-            controller.resize(to: NSSize(width: size[0], height: size[1]))
-        }
+        // The review lives in the dashboard now: the same fixtures, shown on Work > Pull requests.
+        PRReviewWindowController.shared.adopt(model)
+        ReleaseBoardDev.preview(Array(args) + ["--pane", DashPane.workPullRequests.rawValue])
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            guard let info = controller.windowInfo else { return }
+            guard let info = DashboardController.shared.windowInfo else { return }
             if let path = value("--snapshot"), let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
                let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 // The screen may be locked (no screen capture): draw the view into a PNG instead.
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-                // `--lanes-info`: the popover's vibrancy does not draw into a cached bitmap, so render its content on a solid background.
-                if args.contains("--lanes-info") {
-                    let card = LanesInfoCard().background(Palette.lane).background(Color(nsColor: .windowBackgroundColor))
-                        .environment(\.colorScheme, NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light)
-                    let host = NSHostingView(rootView: card)
-                    host.appearance = NSApp.effectiveAppearance
-                    host.setFrameSize(host.fittingSize)
-                    host.layoutSubtreeIfNeeded()
-                    if let cardRep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-                        host.cacheDisplay(in: host.bounds, to: cardRep)
-                        try? cardRep.representation(using: .png, properties: [:])?
-                            .write(to: URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: "-info.png")))
-                    }
-                }
             }
             FileHandle.standardError.write(Data("review-window \(info.number) \(Int(info.frame.minX)) \(Int(info.frame.minY)) \(Int(info.frame.width)) \(Int(info.frame.height))\n".utf8))
         }

@@ -9,7 +9,9 @@ struct NotchGeometry {
     var notchWidth: CGFloat
     var notchHeight: CGFloat
     var hasNotch: Bool
-    /// One column: the agents, with the pipelines under them.
+    /// The opened notch: one "Needs you" queue, as wide as the mockup (kept 40 pt from each screen edge).
+    var queueWidth: CGFloat { min(700, screen.width - 80) }
+    /// The old single-column width: what the status cards inside the footer were laid out for.
     let expandedWidth: CGFloat = 470
     /// The gap between the two columns.
     static let gutter: CGFloat = 12
@@ -39,7 +41,7 @@ struct NotchGeometry {
         return NotchGeometry(screen: screen.frame, notchWidth: 120, notchHeight: NSStatusBar.system.thickness, hasNotch: false)
     }
 
-    /// The closed shape: the notch and, with wings, two of `wing` points each (see WingMetrics).
+    /// The closed shape: the notch and, with wings, two of `wing` points each (see ClosedStrip).
     func collapsedWidth(wing: CGFloat?) -> CGFloat {
         notchWidth + (wing.map { $0 * 2 } ?? 0)
     }
@@ -83,10 +85,13 @@ final class NotchPanel: NSPanel {
         ignoresMouseEvents = true
     }
 
-    /// Never key: nothing in it takes typing, and a click on it (the pin, Details, a row) must
+    /// Never key except while typing in the reply field: a click on it (the pin, Details, a row) must
     /// leave your keystrokes with the app you were typing in. Buttons still take the first
     /// click (see ClickThroughHostingView).
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { typing }
+    /// True only while the reply field has focus: then the panel takes keys (it still does not
+    /// activate the app), and gives them back the moment the field is done.
+    var typing = false
     override var canBecomeMain: Bool { false }
 }
 
@@ -185,12 +190,12 @@ final class NotchController: ObservableObject {
             CommandsStore.shared.setPanelOpen(isExpanded && openPanel == Self.commandsPanel)
         }
     }
-    static let machinePanel = "Machine"
-    static let commandsPanel = "Commands"
-    static let vpnPanel = "VPN"
+    nonisolated static let machinePanel = "Machine"
+    nonisolated static let commandsPanel = "Commands"
+    nonisolated static let vpnPanel = "VPN"
     nonisolated static let pullRequestsPanel = "PRs"
     nonisolated static let boardPanel = "Board"
-    static let prodPanel = "Prod"
+    nonisolated static let prodPanel = "Prod"
     /// The pull request a session's link (or a chip) asked the PRs section to show; read once there.
     @Published var focusedPullRequest: String?
     @Published private(set) var geometry = NotchGeometry.current()
@@ -312,16 +317,17 @@ final class NotchController: ObservableObject {
         checkFullScreen()
     }
 
-    var showsWings: Bool { strip.state.hasReasons || !geometry.hasNotch }
+    var showsWings: Bool { true }
 
     /// The closed shape's width now: the notch, and two wings sized to what they show.
     var collapsedWidth: CGFloat {
-        geometry.collapsedWidth(wing: showsWings ? WingMetrics.wing(strip.state, petOn: EffectsPrefs.shared.petOn) : nil)
+        geometry.collapsedWidth(wing: showsWings ? ClosedStrip.wing(strip.state, petOn: EffectsPrefs.shared.petOn) : nil)
     }
 
     /// Pinned and nothing full-screen in the way: the notch stays expanded. Also for a while after
     /// a notification's Open showed a panel.
     private var holdsOpen: Bool {
+        if panel.typing { return true }
         if let revealHold, revealHold > Date() { return !isStill }
         return isPinned && !fullScreenAhead && !isStill
     }
@@ -353,8 +359,21 @@ final class NotchController: ObservableObject {
         }
     }
 
+    /// The reply field takes focus: the panel may become key until `endTyping`.
+    func beginTyping() {
+        panel.typing = true
+        panel.makeKey()
+    }
+
+    func endTyping() {
+        guard panel.typing else { return }
+        panel.typing = false
+        panel.resignKey()
+    }
+
     /// Collapses at once, after a click sent you somewhere else; pinned, it stays open.
     func collapse() {
+        endTyping()
         guard !isStill, !holdsOpen else { return }
         collapseWork?.cancel()
         collapseWork = nil
@@ -426,7 +445,7 @@ final class NotchController: ObservableObject {
 
     private func placeWindow() {
         let g = geometry
-        let width = max(g.wideWidth, g.expandedWidth, g.collapsedWidth(wing: WingMetrics.cap)) + 40
+        let width = max(g.queueWidth, g.collapsedWidth(wing: ClosedStrip.cap)) + 40
         let height = g.notchHeight + g.maxHeight
         let top = isPreview ? g.screen.midY + 300 : g.screen.maxY
         panel.setFrame(NSRect(x: g.screen.midX - width / 2, y: top - height, width: width, height: height), display: true)

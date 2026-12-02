@@ -65,7 +65,7 @@ extension PRReviewDev {
     ]
 
     @MainActor
-    static func previewLongList(_ args: [String]) {
+    static func previewLongList(_ args: [String]) -> PRReviewWindowModel? {
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         let now = Date().timeIntervalSince1970
         func head(_ id: Int) -> String { String(format: "%012x", id * 7919 + 4096) }
@@ -154,6 +154,6 @@ extension PRReviewDev {
         model.selected = (list.prs + list.mine).first { $0.ref.id == wanted }?.id ?? first?.id
         if let text = value("--search") { model.query = text }
         hoverNumber = value("--hover").flatMap { Int($0) }
-        presentPreview(model, args)
+        return model
     }
 }

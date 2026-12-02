@@ -8,7 +8,7 @@ The full detail for AI Notch. The [README](../README.md) is the short version.
   - [Layout](#layout)
   - [Pinned open](#pinned-open)
 - [Install](#install)
-  - [The first open (macOS 15 and later)](#the-first-open-macos-15-and-later)
+  - [The first open](#the-first-open)
 - [Set Up](#set-up)
 - [How it works](#how-it-works)
   - [Chat titles](#chat-titles)
@@ -25,7 +25,7 @@ The full detail for AI Notch. The [README](../README.md) is the short version.
   - [Other agents](#other-agents)
   - [Builds and pipelines](#builds-and-pipelines)
   - [Pull requests](#pull-requests)
-  - [Board](#board)
+  - [Dashboard](#dashboard)
   - [The collapsed notch](#the-collapsed-notch)
   - [Prod health (Datadog)](#prod-health-datadog)
   - [Prod page](#prod-page)
@@ -98,7 +98,7 @@ screen, it opens only on hover, as unpinned; it opens again when you leave full 
 pointer away, a pipeline failure that arrives counts as unseen (its ✕ shows in the wing) until you
 move over the notch, as when it is closed.
 
-Requires macOS 15 (Sequoia) or later and is made for MacBooks with a notch.
+Requires macOS 26 (Tahoe) or later and is made for MacBooks with a notch.
 
 ## Install
 
@@ -112,7 +112,7 @@ Or download `AI-Notch-<version>.dmg` from the
 [Releases page](https://github.com/ankeshshankar/ai-notch/releases), open it, and drag AI Notch to
 Applications.
 
-### The first open (macOS 15 and later)
+### The first open
 
 The app is signed ad hoc and not notarized, so macOS blocks it the first time:
 
@@ -586,7 +586,7 @@ other. Nothing is read until you set it up; until then the section stays hidden.
 
 ### Pull requests
 
-One list: the Pull requests section (opened from the PRs chip or the header menu) and the Board. The
+One list: the Pull requests section (opened from the PRs chip or the header menu) and Work › Pull requests in the dashboard. The
 former header summary, collapsed block and per-header views are gone.
 
 With a `bitbucket` part in `builds.json` (and `pullRequests` not `false`), the notch reads your
@@ -656,7 +656,7 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
     previous commit" instead of "Queued". The header then has two buttons: **Stop review of <old commit>** stops the
     running review (the new commit is then reviewed in full) and **Skip <new commit>** drops the waiting one and lets
     the run finish. **Queued** stays for a review that waits behind another pull request's review, and says which one.
-  - *Finding a pull request in the review window.* The sidebar has a search box (**⌘F** puts the cursor
+  - *Finding a pull request in the review.* The sidebar has a search box (**⌘F** puts the cursor
     in it; **Esc** clears it and returns to the list; **↩** opens the first match). It matches the number
     (with or without `#`), words of the title, the author, the source branch, the repository and a ticket id
     in the title or branch, on **To review** and **Mine** together, as one flat list with "3 of 30".
@@ -668,7 +668,7 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
     A pinned pull request shows only under Pinned (its group still counts it: "1 pinned above"); Recent rows
     are shortcuts and stay in their group too. **↑ ↓** move through the list when it has the keyboard
     (**Esc** from the search box, or **↓** from it); on the comment cards they keep moving between cards.
-    **⌘R**, **⌘L**, **⌘↩** and **⌘⇧R** are unchanged. All of it is in the window's **Shortcuts** list.
+    **⌘L**, **⌘↩** and **⌘⇧R** are unchanged; **⌘R** is Dashboard › Refresh on every pane and never starts a review (Re-review has no shortcut). All of it is in the window's **Shortcuts** list.
   - *Handing my own pull request to the coding chat.* On a pull request of yours (Mine), the **To fix** header has
     **Copy for chat** (**⌘⇧C**; also in the **Shortcuts** list). It first re-reads the pull request's comments from
     Bitbucket (read only; nothing is posted), then writes `<repo>-<id>-fix.md` beside the review folders
@@ -684,7 +684,7 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
     comment, so it works with no review yet. The **Comments from others** list on the same page (author, bot tag,
     file:line, first lines, reply count; **Refresh** reads again) is view only: Post, Resolve and Approve stay off
     for your own pull requests.
-  - *Live progress.* While it runs, the review window shows what is happening instead of a waiting text. Motion
+  - *Live progress.* While it runs, the review shows what is happening instead of a waiting text. Motion
     comes from real work: a moving view is working, a frozen one is stuck. From the top: a strip of five connected
     dots (Reading the PR, Listing files, Reviewers, Final check, Result) with the active one pulsing and the step's
     fact under it ("168 files, 6 chunks, risk: payments", "Pipeline green"); one tile per reviewer and chunk
@@ -774,10 +774,12 @@ answered with a 403 once; from then on the lane sends nothing, shows a grey "nee
 read:pullrequest" in Setup and the PRs chip, and looks for a newer token in the Keychain every 10
 minutes (and on Check Again or opening the notch). Pipelines is not affected.
 
-### Board
+### Dashboard
 
-The **Board** button in the Agents header opens one view of where everything stands: every agent
-session and every pull request of yours, in four groups.
+The dashboard is a full-screen window with a sidebar (Prod and Work). Review of a pull request happens in
+Work › Pull requests: the list on the left, the review on the right (⌘/ lists the shortcuts, ⌘K switches pull
+request, ⌘⇧B reviews a branch). The opened notch has one "Needs you" queue with what is running below it.
+The queue groups every agent session and every pull request of yours in four groups.
 
 - **Needs you:** a session waiting on a permission prompt or a question, and a pull request of
   yours with a failed build, a merge conflict, new comments, changes requested, or a merge that
@@ -794,7 +796,7 @@ when its pull request is ready. A session still working stays under Working whil
 is only in review or ready, since the agent may still change it. A pull request no session is on
 has a card of its own. Drafts with no session are left out. Idle sessions with no pull request sit
 in a collapsed "Idle" line at the bottom. Click a session card to jump to it, a pull request card
-to open it. The Board reads nothing of its own, so it adds no request to the Bitbucket budget, and
+to open it. The queue reads nothing of its own, so it adds no request to the Bitbucket budget, and
 with pull requests off it shows sessions only. On a narrow notch the groups stack; on a wide one they sit
 side by side.
 
@@ -1216,9 +1218,8 @@ state changes fade across. **Compact rows** (Setup → Effects) drops each row's
 line, so eight fit before the list scrolls.
 
 **Glass** (Setup → Effects, off unless turned on) makes the open notch frosted glass: the desktop
-behind it shows through, blurred, instead of a solid body. On macOS 26 it is Liquid Glass, tinted
-towards the theme with a steady shade under it so small text keeps its contrast over any wallpaper;
-on earlier versions it is the blur menus use, with the same tint. The strip on the notch stays black
+behind it shows through, blurred, instead of a solid body. It is Liquid Glass, tinted
+towards the theme with a steady shade under it so small text keeps its contrast over any wallpaper. The strip on the notch stays black
 and fades into the glass below it. Only the body is glass: the session and build rows, the panels
 (Usage, Code, Board, Machine, VPN, Commands, PRs) and the waiting, failed and approval cards turn
 into thin see-through fills on it, and the hover cards and the Prod banner sit on a nearly opaque
@@ -1257,7 +1258,7 @@ Sounds: Material Design sound resources by Google, CC BY 4.0 (levels adjusted).
 ### Dictation
 
 Hold a key anywhere, talk, let go: the words are typed into the app you are in. Off until you turn
-it on in Setup → Dictation (macOS 26 or later).
+it on in Setup → Dictation.
 
 - **Hold the hotkey** (Fn by default; Right Option or Right Command in Setup) to record; let go to
   transcribe and type. **Double-tap** it for hands-free: tap it again, or press Esc, to stop.
@@ -1265,7 +1266,7 @@ it on in Setup → Dictation (macOS 26 or later).
   so does a key pressed along with the hotkey (Right Command used in a shortcut).
 - The notch grows a black pill: a red dot, a level waveform and the time while listening, then
   Transcribing, Cleaning up, and a check mark for Inserted. Problems are one or two words (Secure
-  field, No speech, Needs macOS 26, No mic access); the longer reason is under Setup → Dictation → Last.
+  field, No speech, No mic access); the longer reason is under Setup → Dictation → Last.
 - **Speech to text** is Apple's `SpeechAnalyzer` with `SpeechTranscriber`, on this Mac, through
   `AVAudioEngine`. The language is chosen in Setup (default English (India), `en-IN`; Hindi
   (India) is there too); a language's model downloads once, on first use or when picked.
@@ -1407,7 +1408,7 @@ security delete-generic-password -s info.ankeshshiv.notch.vpn    # optional: a s
 
 ## Building from source
 
-Requires macOS 15 or later and Xcode with the Swift 6 toolchain (Xcode 16 or later).
+Requires macOS 26 or later and Xcode with the Swift 6 toolchain (Xcode 26 or later).
 
 ```sh
 scripts/build-openvpn.sh # once: OpenVPN for the VPN, into .build/openvpn (optional)

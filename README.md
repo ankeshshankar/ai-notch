@@ -24,8 +24,12 @@ Click the preview to play the full video.
   - *Runs.* Each run of a head is kept in `runs/<n>/`; cards are rebuilt from the latest full run and keep your on/off choices.
   - *Lessons.* A card you switch off, a reply you agree with, or a comment from someone else we missed becomes a proposal; only one you approve is added to the skill's `lessons.md`.
   [Details](docs/GUIDE.md#pull-requests)
-- **Board.** One view of every session and pull request of yours, in four groups.
-  [Details](docs/GUIDE.md#board)
+- **Dashboard.** A full-screen window with a sidebar: Prod (overview, alerts, ship, app, release) and Work
+  (overview, pull requests, agents, usage). Pull request review is inside Work › Pull requests; there is no
+  separate review window. A running review shows its live progress there (steps, reviewer tiles, file map,
+  one lane per agent), and the notch lists it under "Reviewing" with a "Review 6/18" chip on the closed strip.
+  Shortcuts: ⌘/ lists them, ⌘K switches pull request, ⌘⇧B reviews a branch.
+  [Details](docs/GUIDE.md#dashboard)
 - **Prod health and the Prod page.** Datadog monitors and incidents in a footer chip, with a Prod
   page and a deploy check. [Health](docs/GUIDE.md#prod-health-datadog),
   [Prod page](docs/GUIDE.md#prod-page)
@@ -44,9 +48,44 @@ Click the preview to play the full video.
 
 The full guide, with every setting and limit, is [docs/GUIDE.md](docs/GUIDE.md).
 
+### Dashboard
+
+The **App** pane (Prod) shows how your app is doing, the old app (events from `posthog-flutter`) and the new app
+(events from `posthog-react-native`) side by side: daily,
+weekly and monthly active users, DAU/MAU, crash-free users, share on the latest version, active users per day
+with the lifecycle split, users by build (long tail lumped), new build pickup by day, health by version, speed
+of the new app (EAS observe through `npx eas-cli@27.11.0`, the global eas-cli is too old) and key flows.
+PostHog is read with "Sign in with PostHog" (Setup, Effects, PostHog row: OAuth in the browser with dynamic
+client registration, PKCE S256 and a loopback redirect, scopes `feature_flag:read openid project:read
+query:read`; tokens and the client in Keychain `ai-notch.posthog`, account `oauth`, renewed automatically; logic
+in `Sources/BoardCore/PostHogOAuth.swift`, tested) or, as a fallback, a pasted personal key (same service,
+account `api-key`). HogQL and lifecycle queries, aggregates only; neither shows "Sign in". Crashes: the old app's fatal `app_crash` reports (severity critical); the new app's crash
+rate from EAS update insights. API errors per version are not shown: backend logs carry no app version. It polls
+only while the tab is open plus one refresh every 30 minutes, and caches the last answers in
+`~/.claude/notch/app-tab-cache.json`.
+
+A full-screen dashboard over the active screen (dark glass over a dimmed, blurred desktop), opened with
+**⌃⌥B** or a quick **four-finger tap** on the trackpad (Setup → Effects switches the tap off; it uses
+the private MultitouchSupport framework through `dlopen` and falls back to the shortcut alone if it
+cannot load; a four-finger swipe or pinch never counts). Esc, the same trigger or a click outside closes it.
+
+It shows, from the notch's own stores: coding agents (click to jump), AI usage today with the weekly
+limit (amber from 90%), prod health, EAS builds, pull requests, pipelines with step bars and deploys.
+Its own sources poll only while it is open, plus a sweep every 15 minutes: EAS update groups,
+store submissions and live-update numbers (GraphQL at api.expo.dev), Linear in-progress tickets ("Sign in with Linear" in Setup: OAuth with DCR and PKCE against
+mcp.linear.app, scope `read`, read through MCP `list_issues`, tokens in Keychain `ai-notch.linear` account
+`oauth`; or a pasted key, account `api-key`, read through GraphQL), PostHog flag rollout (flags starting with `app.flagPrefix`), dev and prod (sign-in or key,
+`ai-notch.posthog`), the release check (local git: how far main is ahead of the newest `prod-*` tag, native
+or JS changes, so OTA or store build) and the dev cluster (its night schedule, when `devCluster` is set).
+Optional `~/.claude/notch/builds.json` keys: `app` (`name`, `flagPrefix`, `flows`: a list of `{label, events}` counted in
+PostHog), `devCluster` (`name`, `offFrom`, `offTo`, `timeZone`, `url`), `linear.workspace`, `posthog` (`host`, `dev` and
+`prod` project ids), `eas.channel`, `release.repos`. Two actions, each behind a confirm sheet naming the exact target:
+**Re-run** a pipeline (Bitbucket, the write token) and **Roll back** an update (`eas update:republish`).
+Code: `Sources/BoardCore` (tested logic), `ReleaseBoard*.swift`, `Multitouch.swift`.
+
 ## Install
 
-Requires macOS 15 (dictation: macOS 26). Made for MacBooks with a notch.
+Requires macOS 26. Made for MacBooks with a notch.
 
 ```sh
 brew install --cask ankeshshankar/tap/ai-notch
@@ -68,7 +107,7 @@ The app is signed ad hoc and not notarized, so macOS blocks it the first time:
    xattr -dr com.apple.quarantine "/Applications/AINotch.app"
    ```
 
-More in [the first open](docs/GUIDE.md#the-first-open-macos-15-and-later).
+More in [the first open](docs/GUIDE.md#the-first-open).
 
 ## Set Up
 
@@ -92,7 +131,7 @@ This takes the hooks out, and removes the app and the login item. Without Homebr
 
 ## Building from source
 
-Requires macOS 15 and Xcode 16 or later (Swift 6).
+Requires macOS 26 and Xcode 26 or later (Swift 6).
 
 ```sh
 swift build -c release

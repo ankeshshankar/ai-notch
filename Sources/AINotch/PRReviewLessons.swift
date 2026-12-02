@@ -16,7 +16,7 @@ final class LessonsStore: ObservableObject {
 
     /// The skill's `lessons.md`. A dev run never touches the real one (CLAUDE_NOTCH_LESSONS or its scratch folder).
     nonisolated static func lessonsURL(skill: String = ReviewNames.load().skill) -> URL {
-        if let path = ProcessInfo.processInfo.environment["CLAUDE_NOTCH_LESSONS"], !path.isEmpty { return URL(fileURLWithPath: path) }
+        if PRReviewStore.isDevRun, let path = ProcessInfo.processInfo.environment["CLAUDE_NOTCH_LESSONS"], !path.isEmpty { return URL(fileURLWithPath: path) }
         if PRReviewStore.isDevRun { return PRReviewStore.devScratch.appendingPathComponent("lessons.md") }
         return BitbucketConfig.home.appendingPathComponent(".claude/skills/\(skill)/lessons.md")
     }

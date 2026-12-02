@@ -697,6 +697,47 @@ enum PullRequestDev {
         expect(PRBudget.plannedPerHour(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) == 72, "budget: 7 repositories plan 72 an hour (mine 30, review 42)")
         expect(Double(PRBudget.mergeMaxPRs) * 3600 / PRBudget.mergeEvery <= Double(PRBudget.mergePerHour), "budget: the merge-check schedule (4 pull requests every 15 minutes = 16) fits its 18 an hour")
         expect(PRBudget.plannedPerHour(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) + PRBudget.detailsReserve + Double(PRBudget.mergePerHour) <= BitbucketLane.pullRequests.hourlyTarget, "budget: 7 repositories, details and merge checks together stay within 120 an hour")
+        // One review vocabulary (pr-review-states-legend.png): the same words on every surface.
+        let vocab: [(ReviewPhase?, MergeGate?, Bool, Bool, String, String?)] = [
+            (nil, nil, false, false, "Not reviewed", nil), (.queued, nil, false, false, "Queued", nil),
+            (.reviewing, nil, false, false, "Reviewing", nil), (.done, .ready, false, false, "Ready to merge", nil),
+            (.done, .needsLook, false, false, "Needs your look", nil), (.done, .notReady, false, false, "Not ready", nil),
+            (.done, .needsLook, true, false, "Needs your look", "older commit"), (.failed, nil, false, false, "Review failed", nil),
+            (.cancelled, nil, false, false, "Review cancelled", nil), (.done, .ready, false, true, "Reviewed", nil)]
+        for (phase, gate, outdated, own, word, detail) in vocab {
+            checks += 1
+            let line = ReviewStateVocabulary.line(phase: phase, gate: gate, outdated: outdated, own: own)
+            if line.word != word || line.detail != detail { expect(false, "vocabulary: \(word) read as \(line.text)") }
+        }
+        checks += 1
+        expect(ReviewStateVocabulary.line(phase: .reviewing, gate: nil, reviewersDone: 3, reviewersTotal: 5).text == "Reviewing · 3 of 5 reviewers", "vocabulary: running count")
+        // Bug fixes (inventory section 6): one wording per state on every surface, and the dead branches gone.
+        var done = ReviewRecord(key: "acme/web#1", head: "a1b2c3d4e5f6", phase: .done, auto: true, queuedAt: 0)
+        done.verdict = .approve
+        checks += 1
+        expect(PRReviewBadge.short(done, outdated: false, own: true).text == "Reviewed", "vocabulary: my own pull request reads Reviewed")
+        var failed = done; failed.phase = .failed
+        var cancelled = done; cancelled.phase = .cancelled
+        checks += 1
+        expect(PRReviewBadge.short(failed, outdated: false).text == "Review failed" && PRReviewBadge.short(cancelled, outdated: false).text == "Review cancelled", "vocabulary: failed and cancelled")
+        checks += 1
+        expect(PRReviewChip.describe(failed, outdated: false).0 == "Review failed" && PRReviewChip.describe(ReviewRecord(key: "k", head: "h", phase: .queued, auto: true, queuedAt: 0), outdated: false).0 == "Queued", "vocabulary: the notch chip uses the same words")
+        checks += 1
+        expect(!ReviewGate.checkCombined(.approveWithComments, pending: [], record: done, currentHead: done.head, pipeline: .green).isAllowed, "6.4: a combined action with no comments is refused, so the post step always has comments")
+        // PRListGroup.build: pinned first, then needs-decision, reviewing, failed, not reviewed; mine and branches after; empty groups left out.
+        func listPR(_ id: Int, role: PRRole = .reviewing) -> PullRequest {
+            PullRequest(ref: PullRequestRef(workspace: "acme", repo: "web", id: id), title: "t\(id)", isDraft: false, author: PRPerson(uuid: nil, name: "a"), source: "s", destination: "main", role: role,
+                        participants: [], myReview: .none, taskCount: 0, commentCount: 0, updatedOn: "", updatedAt: 0, url: nil)
+        }
+        let listRows = [listPR(1), listPR(2), listPR(3), listPR(4), listPR(5)]
+        let listKinds: [Int: ReviewStateLine.Kind] = [1: .ready, 2: .reviewing, 3: .failed, 4: .notReviewed, 5: .reviewed]
+        let groupsOut = PRListGroup.build(prs: listRows, mine: [listPR(6, role: .mine)], branches: [listPR(-7, role: .mine)], pinned: [listRows[3].id], state: { listKinds[$0.ref.id] ?? .notReviewed })
+        checks += 1
+        expect(groupsOut.map { $0.group } == [PRListGroup.pinned, .needsDecision, .reviewing, .failed, .mine, .branches]
+               && groupsOut[0].rows.map { $0.ref.id } == [4] && groupsOut[1].rows.map { $0.ref.id } == [1, 5] && groupsOut[2].rows.map { $0.ref.id } == [2] && groupsOut[3].rows.map { $0.ref.id } == [3] && groupsOut[4].rows.map { $0.ref.id } == [6] && groupsOut[5].rows.map { $0.ref.id } == [-7],
+               "list groups: pinned first, empty groups left out, a pinned row is not repeated: \(groupsOut.map { "\($0.group):\($0.rows.map { $0.ref.id })" })")
+        checks += 1
+        expect(PRListGroup.build(prs: [], mine: [], branches: [], pinned: [], state: { _ in .notReviewed }).isEmpty, "list groups: nothing listRows builds nothing")
         print("pr-selfcheck: \(checks - failures)/\(checks) passed; the busiest schedule plans \(Int(worst.rounded())) an hour (target \(Int(BitbucketLane.pullRequests.hourlyTarget)), \(Int(PRBudget.detailsReserve)) kept for details)")
         return failures == 0 ? 0 : 1
     }

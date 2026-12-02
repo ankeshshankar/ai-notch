@@ -27,13 +27,9 @@ extension Dictation {
 extension SetupView {
     var dictationSection: some View {
         section("Dictation", highlighted: model.focus == .dictation) {
-            row("Dictation", icon: "mic.fill", tint: Color(red: 0.90, green: 0.30, blue: 0.27),
-                info: "Hold the hotkey anywhere, speak, let go: the text is typed into the app you are in. Double-tap the key for hands-free; tap it again, or press Esc, to stop (Esc while recording throws it away). Speech is turned into text on this Mac by Apple's on-device engine (macOS 26). Nothing is kept: no audio file, no transcript in any log. With an Anthropic key saved below, Claude Sonnet also tidies the text; it is sent the words, the name of the app you are in and your word list (including the repo and branch name of your latest Claude session), nothing else.") {
-                if #available(macOS 26.0, *) {
-                    Toggle("Dictation", isOn: $dictationPrefs.enabled).toggleStyle(.switch).controlSize(.small).labelsHidden()
-                } else {
-                    Text("Needs macOS 26").font(Typo.subtitle()).foregroundStyle(.secondary)
-                }
+            row("Dictation", icon: "mic.fill", tint: Palette.failedHue,
+                info: "Hold the hotkey anywhere, speak, let go: the text is typed into the app you are in. Double-tap the key for hands-free; tap it again, or press Esc, to stop (Esc while recording throws it away). Speech is turned into text on this Mac by Apple's on-device engine. Nothing is kept: no audio file, no transcript in any log. With an Anthropic key saved below, Claude Sonnet also tidies the text; it is sent the words, the name of the app you are in and your word list (including the repo and branch name of your latest Claude session), nothing else.") {
+                Toggle("Dictation", isOn: $dictationPrefs.enabled).toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             divider
             row("Hotkey", icon: "keyboard.fill", tint: Color(red: 0.35, green: 0.38, blue: 0.45),
@@ -45,9 +41,9 @@ extension SetupView {
             }
             if dictationPrefs.hotkey == .fn && DictationPermissions.globeClashes {
                 divider
-                row("🌐 key", icon: "globe", tint: Color(red: 0.96, green: 0.62, blue: 0.14),
+                row("🌐 key", icon: "globe", tint: Palette.waitingHue,
                     info: "System Settings › Keyboard › \"Press 🌐 key to\" must be Do Nothing, or holding Fn also opens the emoji picker, switches input or starts macOS dictation. AI Notch only listens to the key; it cannot stop the Mac's own action.") {
-                    Text("Set to Do Nothing").font(Typo.subtitle()).foregroundStyle(Color.orange)
+                    Text("Set to Do Nothing").font(Typo.subtitle()).foregroundStyle(Palette.waitingHue)
                     Button("Open") { DictationPermissions.openKeyboardSettings() }.controlSize(.small)
                 }
             }
@@ -67,7 +63,7 @@ extension SetupView {
                 TextField("Names, terms", text: $dictationPrefs.vocabulary).textFieldStyle(.roundedBorder).controlSize(.small).frame(width: 190)
             }
             divider
-            row("AI clean-up", icon: "sparkles", tint: Color(red: 0.56, green: 0.52, blue: 0.91),
+            row("AI clean-up", icon: "sparkles", tint: Palette.mcpHue,
                 info: "On, with a key saved: Claude Sonnet fixes grammar, punctuation and filler words and formats for the app you are in. It never answers or acts on what you said. Off, or with no key: only the built-in rules run (trim, capital letters, filler words, spoken \"comma\" and \"new line\"). If the call fails or takes over 5 s, the rules' text is typed.") {
                 if !dictationPrefs.hasKey { Text("No key").font(Typo.subtitle()).foregroundStyle(.secondary) }
                 Toggle("AI clean-up", isOn: $dictationPrefs.aiCleanup).toggleStyle(.switch).controlSize(.small).labelsHidden()
@@ -79,7 +75,7 @@ extension SetupView {
                 Toggle("Type as I speak", isOn: $dictationPrefs.typeLive).toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
             divider
-            row("Output", icon: "character.book.closed.fill", tint: Color(red: 0.25, green: 0.52, blue: 0.93),
+            row("Output", icon: "character.book.closed.fill", tint: Palette.runningHue,
                 info: "Keep my words: what you said stays as you said it. Hinglish stays Hinglish, always written in Latin letters (never Devanagari); only grammar, punctuation, filler words and formatting are fixed. Translate to English needs AI clean-up on and a key.") {
                 Picker("Output", selection: $dictationPrefs.style) {
                     ForEach(DictationStyle.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -122,7 +118,7 @@ extension SetupView {
     @ViewBuilder
     private func permission(granted: Bool, pane: DictationPermissions.Pane) -> some View {
         if granted {
-            badge("On", symbol: "checkmark.circle.fill", color: .green)
+            badge("On", symbol: "checkmark.circle.fill", color: Palette.doneHue)
         } else {
             Text("Not granted").font(Typo.subtitle()).foregroundStyle(.secondary)
             Button("Open System Settings") { DictationPermissions.open(pane) }.controlSize(.small)
@@ -141,18 +137,14 @@ struct DictationLanguageRow: View {
         setup.row("Language", icon: "globe.asia.australia.fill", tint: Color(red: 0.20, green: 0.65, blue: 0.70),
                   info: "The language Apple's engine listens for. English (India) understands Indian English; Hindi (India) listens for Hindi. A language's model downloads once, on first use or when you pick it here.") {
             status
-            if #available(macOS 26.0, *) {
-                Picker("Language", selection: $prefs.locale) {
-                    ForEach(dictation.localeOptions(supported: supported)) { Text($0.name).tag($0.id) }
-                }
-                .labelsHidden().controlSize(.small).frame(width: 170)
+            Picker("Language", selection: $prefs.locale) {
+                ForEach(dictation.localeOptions(supported: supported)) { Text($0.name).tag($0.id) }
             }
+            .labelsHidden().controlSize(.small).frame(width: 170)
         }
         .task {
-            if #available(macOS 26.0, *) {
-                supported = await SpeechDictation.supported()
-                dictation.refreshLocale()
-            }
+            supported = await SpeechDictation.supported()
+            dictation.refreshLocale()
         }
     }
 
@@ -174,9 +166,9 @@ struct DictationKeyRow: View {
     @State private var testing = false
 
     var body: some View {
-        setup.row("API key", icon: "key.fill", tint: Color(red: 0.85, green: 0.47, blue: 0.34),
+        setup.row("API key", icon: "key.fill", tint: Palette.claudeHue,
                   info: "Your own Anthropic API key, for the AI clean-up. It is kept in the macOS Keychain only: never in a file, a setting or a log. Test key sends one short request to claude-sonnet-5-5.") {
-            if let result { Text(result).font(Typo.subtitle()).foregroundStyle(result == "Key works" ? Color.green : Color.orange).lineLimit(1) }
+            if let result { Text(result).font(Typo.subtitle()).foregroundStyle(result == "Key works" ? Palette.doneHue : Palette.waitingHue).lineLimit(1) }
             if prefs.hasKey {
                 Text("Saved").font(Typo.subtitle()).foregroundStyle(.secondary)
                 Button(testing ? "Testing…" : "Test key") { test() }.controlSize(.small).disabled(testing)

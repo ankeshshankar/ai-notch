@@ -56,6 +56,9 @@
   listing the stub's repositories>`. Against a stub the muted and seen lists use keys of their
   own (`prs.muted.stub`, `prs.seenNews.stub`).
 - `AINotch --chips-selfcheck` — the footer's chip choice (at most two, by severity; calm = Prod + limit; snoozed Prod; unconfigured sources; the "+n" text).
+- `AINotch --app-tab-render fixture|real out.png [--days N]` — the release board's App tab drawn offscreen to a PNG (1800x1130): `fixture` on the mockup's numbers, `real` on live reads (the Keychain is refused, so PostHog cards show "Add key" and EAS observe shows real data). Never needs the hotkey or the screen.
+- `AINotch --release-board-selfcheck` — the release board: key save and read back through a throwaway Keychain item (a key with a space or quote is refused), re-run and roll back as dry runs (what would be sent, and the confirm text), the config defaults.
+- `AINotch --release-board-preview` — the release board alone on the mockup's sample data, opened at once (`--theme light|dark`, `--ask rollback|rerun` opens a confirm sheet, `--query text` searches); the window number and frame go to stderr as `board-window`. Actions are dry runs and the Keychain is refused.
 - `AINotch --keychain-selfcheck` — the preview keychain guard: a `--preview` run never reads or writes the keychain unless `CLAUDE_NOTCH_ALLOW_KEYCHAIN=1`.
 - `AINotch --preview --panel <Usage|Code|Board|PRs|Prod|Commands|Machine|VPN>` opens a panel for a look.
 - `AINotch --perf-selfcheck` — the speed work: the shared process table, the usage ledger's write gap, `notch.log` rotation (1 MB, one previous file `notch.log.1`).
@@ -234,6 +237,7 @@
   played in real time, the pill shows the words, each final phrase is typed into the app in front (TextEdit).
   `--dictation-trace` on `--dictation-transcribe` prints each partial/final result's size and time.
 - `AINotch --setup-preview --focus dictation` — Setup at the Dictation section.
+- `AINotch --setup-preview --focus effects` — Setup at Effects (the Linear and PostHog sign-in rows).
 
 - `AINotch --review-run <repo> <number> <head12>` — one real headless review (read only, nothing is
   approved or posted) through the app's runner; prints phase, verdict, findings, cost, seconds and

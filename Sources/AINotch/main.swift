@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 /// A preview window for screenshots, never the app: it skips the one-copy check and the first-launch setup.
-let isPreviewRun = CommandLine.arguments.contains("--preview") || CommandLine.arguments.contains("--setup-preview") || CommandLine.arguments.contains("--review-window-preview") || CommandLine.arguments.contains("--progress-replay")
+let isPreviewRun = CommandLine.arguments.contains("--preview") || CommandLine.arguments.contains("--setup-preview") || CommandLine.arguments.contains("--review-window-preview") || CommandLine.arguments.contains("--progress-replay") || CommandLine.arguments.contains("--release-board-preview") || CommandLine.arguments.contains("--app-tab-render") || CommandLine.arguments.contains("--board-bench")
 let showSetupNotification = Notification.Name("info.ankeshshiv.notch.show-setup")
 
 @MainActor
@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let machine = MachineStore()
     private let vpn = VPNStore()
     private let reviews = ReviewStore()
+    private let releaseBoard = ReleaseBoardStore()
     private var controller: NotchController?
     private var cancellables = Set<AnyCancellable>()
 
@@ -39,13 +40,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             PRReviewDev.preview(args)
             return
         }
+        // `--release-board-preview`: the release board alone, on sample data (no notch, no accounts).
+        if args.contains("--release-board-preview") {
+            ReleaseBoardDev.preview(args)
+            return
+        }
+        // `--app-tab-render fixture|real out.png`: the App tab drawn offscreen to a PNG (dev only).
+        if args.contains("--app-tab-render") {
+            ReleaseBoardDev.renderAppTab(args)
+            return
+        }
+        // `--board-bench`: board timings offscreen on sample data (dev only).
+        if args.contains("--board-bench") {
+            BoardBench.run()
+            return
+        }
         // `--setup-preview`: the setup window alone (no notch, no socket), for screenshots; with
         // CLAUDE_NOTCH_SETUP_HOME it reads and writes a copy of a home folder.
         if args.contains("--setup-preview") {
             setup.quitsOnClose = true
             // `--focus prod|vpn`: opened at a section, as the grey Prod chip's click does.
             let focus = args.firstIndex(of: "--focus").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
-            setup.show(focus: focus == "prod" ? .prod : focus == "vpn" ? .vpn : focus == "sounds" ? .sounds : focus == "dictation" ? .dictation : nil)
+            setup.show(focus: focus == "prod" ? .prod : focus == "vpn" ? .vpn : focus == "sounds" ? .sounds : focus == "dictation" ? .dictation : focus == "effects" ? .effects : nil)
             // Its number and frame once SwiftUI has laid it out, for `screencapture -l` and clicks.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let info = setup.windowInfo else { return }
@@ -88,10 +104,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SetupWindowController.shared.vpn = vpn
         SetupWindowController.shared.reviews = reviews
         PRReviewWindowController.shared.reviews = reviews
-        Notifier.shared.onReviewOpen = { id in PRReviewWindowController.shared.show(id) }
+        Notifier.shared.onReviewOpen = { id in PRReviewWindowController.shared.openPullRequest(id: id) }
+        releaseBoard.easBuilds = { [weak builds] in MainActor.assumeIsolated { builds?.eas.builds ?? [] } }
+        releaseBoard.start()
+        let boardModel = ReleaseBoardModel(board: releaseBoard, sessions: store, builds: builds, reviews: reviews, prod: prod)
+        boardModel.app.startSweep()
+        ReleaseBoardController.shared.configure(model: boardModel)
         controller = NotchController(store: store, builds: builds, prod: prod, machine: machine, vpn: vpn, reviews: reviews)
         if let controller, !args.contains("--preview") { Hotkeys.shared.start(controller: controller, store: store) }
         if !args.contains("--preview") { Dictation.shared.start() }
+        if !args.contains("--preview") {
+            Multitouch.shared.start { MainActor.assumeIsolated { ReleaseBoardController.shared.toggle() } }
+        }
         // Another copy opened while this one runs asks this one to show the window (see below).
         DistributedNotificationCenter.default().addObserver(forName: showSetupNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { SetupWindowController.shared.show() }
@@ -165,6 +189,31 @@ if let index = CommandLine.arguments.firstIndex(of: "--chat-title") {
 
 // Dev checks of the pull-request data layer, never the app: `--pr-selfcheck`, `--pr-watch <s>`.
 PullRequestDev.runIfAsked(CommandLine.arguments)
+
+// Read-only look at the real EAS update data, never the app: `--eas-updates-check` prints which channel
+// points at which branch and how many update groups each branch has (names and counts only).
+if CommandLine.arguments.contains("--eas-updates-check") {
+    let read = ReleaseBoardStore.readEAS(ReleaseBoardStore.config())
+    if let problem = read.problem { print("problem: \(problem)") }
+    print("channels: \(read.channels.sorted { $0.key < $1.key }.map { "\($0.key)->\($0.value)" }.joined(separator: ", "))")
+    var perBranch = [String: [Double]]()
+    for g in read.groups ?? [] { perBranch[g.branch, default: []].append(g.createdAt) }
+    print("groups: \(read.groups?.count.description ?? "none read")")
+    for (branch, list) in perBranch.sorted(by: { $0.key < $1.key }) { print("branch \(branch): \(list.count) groups, newest \(Int((Date().timeIntervalSince1970 - (list.max() ?? 0)) / 3600)) h ago") }
+    if let eas = EASConfig.settings, let auth: EASGraphQL.Auth = EASConfig.readToken().map({ .token($0) }) ?? EASConfig.cliSession().map({ .session($0.secret) }) {
+        let q = "query P($appId: String!) { app { byId(appId: $appId) { id updateBranchByName(name: \"production\") { id updates(offset: 0, limit: 5) { id group createdAt platform } } } } }"
+        switch EASGraphQL.post(auth: auth, query: q, variables: ["appId": eas.projectId]) {
+        case .success(let data):
+            let b = (((data["app"] as? [String: Any])?["byId"] as? [String: Any])?["updateBranchByName"] as? [String: Any])
+            print("production branch by name: \(b == nil ? "no such branch" : "found"), updates: \((b?["updates"] as? [Any])?.count ?? 0)")
+        case .failure(let f): print("by-name query failed: \(f.reason)")
+        }
+    }
+    exit(0)
+}
+
+// Dev check of the release board's keys, requests and dry runs, never the app: `--release-board-selfcheck`.
+ReleaseBoardSelfCheck.runIfAsked(CommandLine.arguments)
 
 // Dev check of the review window's comment, chat and post logic (a dry run, nothing sent), never the app: `--review-selfcheck`.
 PRReviewDev.runIfAsked(CommandLine.arguments)

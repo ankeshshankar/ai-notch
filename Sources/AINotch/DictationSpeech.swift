@@ -103,7 +103,6 @@ enum DictationError: Error, Equatable {
     case downloadFailed
     case noAudioFormat
     case engine(String)
-    case needsMacOS26
 
     var short: String {
         switch self {
@@ -113,7 +112,6 @@ enum DictationError: Error, Equatable {
         case .downloadFailed: return "Download failed"
         case .noAudioFormat: return "No audio format"
         case .engine: return "Mic error"
-        case .needsMacOS26: return "Needs macOS 26"
         }
     }
 }
@@ -121,10 +119,9 @@ enum DictationError: Error, Equatable {
 /// Which on-device recogniser runs. Dictation honours custom vocabulary; the speech one does not.
 enum SpeechEngine: String, Sendable { case dictation, speech }
 
-/// One dictation's speech-to-text on macOS 26's on-device SpeechAnalyzer. Uses `DictationTranscriber`
+/// One dictation's speech-to-text on the on-device SpeechAnalyzer. Uses `DictationTranscriber`
 /// (it takes contextual vocabulary) and falls back to `SpeechTranscriber` when the dictation
 /// engine lacks the language or its assets.
-@available(macOS 26.0, *)
 final class SpeechDictation: @unchecked Sendable {
     let pump: AudioPump
     let engine: SpeechEngine

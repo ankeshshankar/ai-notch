@@ -52,12 +52,15 @@ final class KeepAwake {
     var isHolding: Bool { holding }
 
     /// Called on every reload with whether any session works.
-    func update(working: Bool, now: Double, enabled: Bool? = nil, onBattery: Bool? = nil) {
+    func update(working: Bool, now: Double, enabled: Bool? = nil, onBattery: Bool? = nil, power injected: KeepAwakePlan.Power? = nil) {
         let enabled = enabled ?? EffectsPrefs.shared.keepAwake
         let onBattery = onBattery ?? EffectsPrefs.shared.keepAwakeOnBattery
         if working { lastWorking = now }
         let recent = working || lastWorking.map { now - $0 < KeepAwakePlan.grace } == true
-        if enabled, recent, now - powerReadAt >= 15 {
+        if let injected {
+            power = injected
+            powerReadAt = now
+        } else if enabled, recent, now - powerReadAt >= 15 {
             power = Self.readPower()
             powerReadAt = now
         }
@@ -106,7 +109,7 @@ final class KeepAwake {
     }
 }
 
-/// `AINotch --awake-selfcheck`: the plan on made-up inputs, then a real assertion made, seen in
+/// `AINotch --awake-selfcheck`: the plan on made-up inputs (power injected, so neither the battery nor the clock matters), then a real assertion made, seen in
 /// the system's list under its name and released; and the zombie test the session grace uses.
 /// Exits 1 on any failure.
 enum KeepAwakeSelfCheck {
@@ -143,23 +146,23 @@ enum KeepAwakeSelfCheck {
 
         let awake = KeepAwake()
         let start = Date().timeIntervalSince1970
-        awake.update(working: true, now: start, enabled: true, onBattery: true)
+        awake.update(working: true, now: start, enabled: true, onBattery: true, power: ac)
         check("working: assertion made", awake.isHolding && Self.listed())
-        awake.update(working: false, now: start + 60, enabled: true, onBattery: true)
+        awake.update(working: false, now: start + 60, enabled: true, onBattery: true, power: ac)
         check("60 s after: still held", awake.isHolding && Self.listed())
-        awake.update(working: false, now: start + 121, enabled: true, onBattery: true)
+        awake.update(working: false, now: start + 121, enabled: true, onBattery: true, power: ac)
         check("121 s after: released", !awake.isHolding && !Self.listed())
-        awake.update(working: true, now: start + 200, enabled: true, onBattery: true)
+        awake.update(working: true, now: start + 200, enabled: true, onBattery: true, power: ac)
         awake.stop()
         check("stop releases it", !awake.isHolding && !Self.listed())
 
         // The setting turned off in the middle of the grace lets go at once.
-        awake.update(working: true, now: start + 300, enabled: true, onBattery: true)
-        awake.update(working: false, now: start + 330, enabled: true, onBattery: true)
+        awake.update(working: true, now: start + 300, enabled: true, onBattery: true, power: ac)
+        awake.update(working: false, now: start + 330, enabled: true, onBattery: true, power: ac)
         check("30 s into the grace: held", awake.isHolding && Self.listed())
-        awake.update(working: false, now: start + 331, enabled: false, onBattery: true)
+        awake.update(working: false, now: start + 331, enabled: false, onBattery: true, power: ac)
         check("setting off mid-grace: released", !awake.isHolding && !Self.listed())
-        awake.update(working: false, now: start + 332, enabled: true, onBattery: true)
+        awake.update(working: false, now: start + 332, enabled: true, onBattery: true, power: ac)
         check("setting back on in the grace: held again", awake.isHolding && Self.listed())
         awake.stop()
 

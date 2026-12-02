@@ -41,7 +41,7 @@ struct ActivityLanes: View {
             Text(notice == .closing ? "Every step is done; waiting for the run to close" + (since.map { " · " + ReviewProgress.clock(now - $0) } ?? "")
                  : progress.nowLine(elapsed: since.map { now - $0 })).font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-            if let notice { NoticeLine(notice: notice) }
+            if let notice { LiveNoticeLine(notice: notice) }
         }
     }
 }
@@ -158,7 +158,7 @@ struct LaneBoardView: View {
             .frame(width: 12, height: 12).decorative()
             Text(grey ? "Stopped" : board.phase == .closing ? "Done" : "Live").font(Typo.label(.semibold)).foregroundStyle(grey ? Palette.ink3 : Palette.ink)
             Text(grey ? "As it stood at the end" : board.headline).font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(1)
-            if case .quiet? = notice { NoticeLine(notice: notice!) }
+            if case .quiet? = notice { LiveNoticeLine(notice: notice!) }
             Spacer(minLength: 6)
             Text("\(board.stepsInWindow) step\(board.stepsInWindow == 1 ? "" : "s") · 5 min").font(Typo.label(digits: true)).foregroundStyle(Palette.ink3).lineLimit(1)
             LanesInfoMark()
@@ -391,5 +391,49 @@ struct LanesInfoCard: View {
         .padding(12)
         .frame(width: 340)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Wraps its children onto new lines when they do not fit: the header never clips in a narrow window.
+struct PRReviewFlow: Layout {
+    var spacing: CGFloat = 8
+    var rowSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let height = rows.reduce(0) { $0 + $1.height } + rowSpacing * CGFloat(max(rows.count - 1, 0))
+        let width = proposal.width ?? rows.map(\.width).max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for (index, size) in zip(row.indices, row.sizes) {
+                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + rowSpacing
+        }
+    }
+
+    private struct Row { var indices: [Int] = []; var sizes: [CGSize] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = [Row()]
+        for index in subviews.indices {
+            var size = subviews[index].sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
+            if width.isFinite, size.width > width { size.width = width }
+            let needed = (rows[rows.count - 1].indices.isEmpty ? 0 : spacing) + size.width
+            if !rows[rows.count - 1].indices.isEmpty, rows[rows.count - 1].width + needed > width { rows.append(Row()) }
+            var row = rows[rows.count - 1]
+            row.width += (row.indices.isEmpty ? 0 : spacing) + size.width
+            row.height = max(row.height, size.height)
+            row.indices.append(index)
+            row.sizes.append(size)
+            rows[rows.count - 1] = row
+        }
+        return rows
     }
 }

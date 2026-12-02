@@ -6,6 +6,7 @@ import NotchCore
 /// Global keyboard shortcuts, through Carbon's hot keys (no Accessibility permission needed):
 ///
 /// - ⌃⌥Space opens the notch, or closes it;
+/// - ⌃⌥B opens the release board, or closes it;
 /// - ⌃⌥J jumps to the session that needs you (waiting first, else the one that finished last);
 /// - while a prompt waits: ⌃⌥Y answers the oldest with Allow once (Approve plan), ⌃⌥N with
 ///   Deny (Keep planning). These two are registered only then, so they are free otherwise.
@@ -18,7 +19,7 @@ final class Hotkeys {
     static let enabledKey = "hotkeys.enabled"
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
 
-    private enum Key: UInt32 { case toggle = 1, jump, allow, deny }
+    private enum Key: UInt32 { case toggle = 1, jump, allow, deny, board }
 
     private var refs: [Key: EventHotKeyRef] = [:]
     private var handler: EventHandlerRef?
@@ -41,6 +42,7 @@ final class Hotkeys {
         if Self.isEnabled {
             register(.toggle, keyCode: UInt32(kVK_Space))
             register(.jump, keyCode: UInt32(kVK_ANSI_J))
+            register(.board, keyCode: UInt32(kVK_ANSI_B))
             setAnswerKeys(!(store?.approvals.pending.isEmpty ?? true))
         } else {
             for key in Array(refs.keys) { unregister(key) }
@@ -97,6 +99,8 @@ final class Hotkeys {
                 controller.collapse()
                 Jump.to(target)
             }
+        case .board:
+            ReleaseBoardController.shared.toggle()
         case .allow, .deny:
             guard let first = store.approvals.pending.first(where: { $0.request.allQuestions.isEmpty }) else { return }
             store.approvals.answer(first.id, key == .allow ? .allow : .deny)

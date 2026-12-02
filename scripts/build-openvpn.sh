@@ -18,7 +18,7 @@ OUT="$ROOT/.build/openvpn"
 SRC="$ROOT/.build/openvpn-src"
 # VPNPaths.installDir in Sources/VPNCore/VPNPaths.swift.
 INSTALL_DIR="/Library/PrivilegedHelperTools/info.ankeshshiv.notch.vpn"
-MIN_MACOS="15.0"
+MIN_MACOS="26.0"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 OPENVPN=2.7.8

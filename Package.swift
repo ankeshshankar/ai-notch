@@ -1,9 +1,9 @@
-// swift-tools-version:6.0
+// swift-tools-version:6.2
 import PackageDescription
 
 let package = Package(
     name: "AINotch",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     targets: [
         // The session-state model both executables share.
         .target(name: "NotchCore"),
@@ -21,8 +21,13 @@ let package = Package(
         // the approve gate, the headless command. Unit-tested (`swift test`).
         .target(name: "ReviewCore"),
         .testTarget(name: "ReviewCoreTests", dependencies: ["ReviewCore"]),
+        // The Release board's logic without the UI: the four-finger tap detector, the dev cluster
+        // schedule, the release verdict, Linear matching, PostHog flags, EAS update parsing and the
+        // requests of its two actions. Unit-tested (`swift test`).
+        .target(name: "BoardCore"),
+        .testTarget(name: "BoardCoreTests", dependencies: ["BoardCore"]),
         // The notch app: reads the state files and draws them under the notch.
-        .executableTarget(name: "AINotch", dependencies: ["NotchCore", "VPNCore", "DictationCore", "ReviewCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
+        .executableTarget(name: "AINotch", dependencies: ["NotchCore", "VPNCore", "DictationCore", "ReviewCore", "BoardCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
     ],
     swiftLanguageModes: [.v5]
 )

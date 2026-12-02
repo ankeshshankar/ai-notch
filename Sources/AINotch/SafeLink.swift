@@ -8,6 +8,8 @@ enum LinkSource {
     case bitbucket
     case expo
     case datadog
+    case posthog
+    case linear
     /// A notification's link: any of the three above.
     case anyKnown
     /// `http://localhost:<port>`, built here from a number.
@@ -28,12 +30,14 @@ enum SafeLink {
             return scheme == "http" && (host == "localhost" || host == "127.0.0.1")
         case .vpnSignIn:
             return scheme == "https" || scheme == "http"
-        case .bitbucket, .expo, .datadog, .anyKnown:
+        case .bitbucket, .expo, .datadog, .posthog, .linear, .anyKnown:
             guard scheme == "https", url.port == nil else { return false }
             switch source {
             case .bitbucket: return bitbucket(host)
             case .expo: return expo(host)
             case .datadog: return datadog(host)
+            case .posthog: return posthog(host)
+            case .linear: return host == "linear.app" || host.hasSuffix(".linear.app")
             default: return bitbucket(host) || expo(host) || datadog(host)
             }
         }
@@ -41,6 +45,7 @@ enum SafeLink {
 
     private static func bitbucket(_ host: String) -> Bool { host == "bitbucket.org" || host == "www.bitbucket.org" }
     private static func expo(_ host: String) -> Bool { host == "expo.dev" || host.hasSuffix(".expo.dev") }
+    private static func posthog(_ host: String) -> Bool { host == "posthog.com" || host.hasSuffix(".posthog.com") }
     private static func datadog(_ host: String) -> Bool {
         datadogDomains.contains { host == $0 || host.hasSuffix("." + $0) }
     }

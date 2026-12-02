@@ -20,6 +20,17 @@ final class PRReviewStore: ObservableObject {
     @Published private(set) var acting: [String: String] = [:]
     /// What the last click came to ("Approved", "Not approved: …"), by key.
     @Published private(set) var notices: [String: String] = [:]
+    /// The notices that say something did not happen (shown in a warning colour), by key, with the text they were set with.
+    private var failedNotices: [String: String] = [:]
+
+    /// A notice that says a click did not go through.
+    private func fail(_ id: String, _ text: String) {
+        notices[id] = text
+        failedNotices[id] = text
+    }
+
+    /// Whether the notice now shown for this key says something failed.
+    func noticeFailed(_ id: String) -> Bool { notices[id] != nil && failedNotices[id] == notices[id] }
     @Published private(set) var autoOn: Bool
     @Published private(set) var hasWriteToken = false
     /// Unseen developer replies under my comments, by pull request key.
@@ -63,7 +74,7 @@ final class PRReviewStore: ObservableObject {
     /// A dev run (a preview, a self-check, a live check): it never uses the real ledger or review folders. Without
     /// CLAUDE_NOTCH_REVIEWS / CLAUDE_NOTCH_REVIEW_LEDGER it gets a temporary one, so a forgotten variable cannot reach them.
     nonisolated static var isDevRun: Bool {
-        CommandLine.arguments.contains { $0.hasPrefix("--review-") || $0.hasPrefix("--pr-") || $0.hasPrefix("--board-") || $0 == "--preview" || $0 == "--setup-preview" }
+        CommandLine.arguments.contains { $0.hasPrefix("--review-") || $0.hasPrefix("--pr-") || $0.hasPrefix("--board-") || $0 == "--preview" || $0 == "--setup-preview" || $0 == "--release-board-preview" }
     }
 
     nonisolated static var devScratch: URL { FileManager.default.temporaryDirectory.appendingPathComponent("ai-notch-dev-reviews", isDirectory: true) }
@@ -268,9 +279,9 @@ final class PRReviewStore: ObservableObject {
 
     /// "Review a branch…": a branch of a known repository against its target, for me only.
     @discardableResult
-    func reviewBranch(repoKey: String, branch: String, target: String, head: String) -> PullRequestRef? {
+    func reviewBranch(repoKey: String, branch: String, target: String, head: String, pick: ReviewPick? = nil) -> PullRequestRef? {
         guard ReviewBranch.isValid(branch), ReviewBranch.isValid(target), let ref = PullRequestRef(fullName: repoKey, id: ReviewBranch.pseudoID(repoKey: repoKey, branch: branch)) else { return nil }
-        enqueue(ref, head: head, auto: false, full: true, own: true, branch: BranchTarget(branch: branch, target: target, head: head))
+        enqueue(ref, head: head, auto: false, full: true, own: true, branch: BranchTarget(branch: branch, target: target, head: head), pick: pick)
         return ref
     }
 
@@ -633,7 +644,7 @@ final class PRReviewStore: ObservableObject {
         guard acting[id] == nil else { return }
         let initial = gate(action, for: pr)
         guard initial.isAllowed else {
-            notices[id] = "Not sent: " + Self.reason(initial)
+            fail(id, "Not sent: " + Self.reason(initial))
             return
         }
         guard let head = pr.head else { return }
@@ -644,17 +655,17 @@ final class PRReviewStore: ObservableObject {
         Task { @MainActor in
             defer { acting[id] = nil }
             guard await PRReviewAPI.hasWriteTokenAsync() else {
-                notices[id] = "Needs the write token: Setup → Pull requests"
+                fail(id, "Needs the write token: Setup → Pull requests")
                 return
             }
             guard let fresh = await PRReviewAPI.fresh(ref, me: me) else {
-                notices[id] = "Not sent: could not read the pull request"
+                fail(id, "Not sent: could not read the pull request")
                 return
             }
             let again = ReviewGate.check(action, record: ledger.record(id, head: head), currentHead: fresh.head, pipeline: fresh.pipeline,
                                          isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved)
             guard again.isAllowed else {
-                notices[id] = "Not sent: " + Self.reason(again)
+                fail(id, "Not sent: " + Self.reason(again))
                 return
             }
             switch await PRReviewAPI.send(action, to: ref) {
@@ -664,7 +675,7 @@ final class PRReviewStore: ObservableObject {
                 if let record { ledger.set(record); save() }
                 notices[id] = action == .approve ? "Approved" : "Changes requested"
             case .failed(let why):
-                notices[id] = "Not sent: " + why
+                fail(id, "Not sent: " + why)
             }
         }
     }
@@ -678,9 +689,10 @@ final class PRReviewStore: ObservableObject {
         let (ref, me) = (pr.ref, meUUID())
         Task { @MainActor in
             defer { acting[id] = nil }
-            guard await PRReviewAPI.hasWriteTokenAsync() else { notices[id] = "Needs the write token: Setup → Pull requests"; return }
-            guard let fresh = await PRReviewAPI.fresh(ref, me: me), fresh.isOpen else { notices[id] = "Not resolved: could not read the open pull request"; return }
-            notices[id] = await session.resolveAllFixed(items, currentHead: fresh.head)
+            guard await PRReviewAPI.hasWriteTokenAsync() else { fail(id, "Needs the write token: Setup → Pull requests"); return }
+            guard let fresh = await PRReviewAPI.fresh(ref, me: me), fresh.isOpen else { fail(id, "Not resolved: could not read the open pull request"); return }
+            let said = await session.resolveAllFixed(items, currentHead: fresh.head)
+            if session.lastBulkFailed { fail(id, said) } else { notices[id] = said }
         }
     }
 
@@ -690,21 +702,21 @@ final class PRReviewStore: ObservableObject {
         let id = pr.ref.key
         guard acting[id] == nil, !session.posting, let head = pr.head else { return }
         let initial = overrideGate(for: pr, session: session)
-        guard initial.isAvailable else { if case .unavailable(let why) = initial { notices[id] = "Not sent: " + why }; return }
+        guard initial.isAvailable else { if case .unavailable(let why) = initial { fail(id, "Not sent: " + why) }; return }
         acting[id] = "Approving…"
         notices[id] = nil
         let ref = pr.ref
         let me = meUUID()
         Task { @MainActor in
             defer { acting[id] = nil }
-            guard await PRReviewAPI.hasWriteTokenAsync() else { notices[id] = "Needs the write token: Setup → Pull requests"; return }
-            guard let fresh = await PRReviewAPI.fresh(ref, me: me) else { notices[id] = "Not sent: could not read the pull request"; return }
-            guard let raw = await PRReviewAPI.rawComments(ref) else { notices[id] = "Not sent: could not read the comments"; return }
+            guard await PRReviewAPI.hasWriteTokenAsync() else { fail(id, "Needs the write token: Setup → Pull requests"); return }
+            guard let fresh = await PRReviewAPI.fresh(ref, me: me) else { fail(id, "Not sent: could not read the pull request"); return }
+            guard let raw = await PRReviewAPI.rawComments(ref) else { fail(id, "Not sent: could not read the comments"); return }
             let cards = session.cards
             let replies = ReplyFiles.update(raw: raw, ref: ref, folder: session.folder, me: me, posted: Set(cards.compactMap(\.postedID)))
             let again = ReviewGate.checkOverride(cards: cards, replies: replies, record: ledger.record(id, head: head), currentHead: fresh.head,
                                                  pipeline: fresh.pipeline, isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved)
-            guard again.isAvailable else { if case .unavailable(let why) = again { notices[id] = "Not sent: " + why }; return }
+            guard again.isAvailable else { if case .unavailable(let why) = again { fail(id, "Not sent: " + why) }; return }
             switch await PRReviewAPI.send(.approve, to: ref) {
             case .done:
                 var record = ledger.record(id, head: head)
@@ -712,7 +724,7 @@ final class PRReviewStore: ObservableObject {
                 if let record { ledger.set(record); save() }
                 notices[id] = "Approved anyway"
             case .failed(let why):
-                notices[id] = "Not sent: " + why
+                fail(id, "Not sent: " + why)
             }
         }
     }
@@ -726,21 +738,20 @@ final class PRReviewStore: ObservableObject {
         let pending = PostPlan.pending(session.cards)
         let initial = ReviewGate.checkCombined(action, pending: pending, record: ledger.record(id, head: head), currentHead: pr.head,
                                                pipeline: pipelineState(pr), alreadyApproved: pr.myReview == .approved)
-        guard initial.isAllowed else { notices[id] = "Not sent: " + Self.reason(initial); return }
+        guard initial.isAllowed else { fail(id, "Not sent: " + Self.reason(initial)); return }
         acting[id] = "Posting…"
         notices[id] = nil
         let ref = pr.ref
         let me = meUUID()
         Task { @MainActor in
             defer { acting[id] = nil }
-            guard await PRReviewAPI.hasWriteTokenAsync() else { notices[id] = "Needs the write token: Setup → Pull requests"; return }
-            guard let fresh = await PRReviewAPI.fresh(ref, me: me) else { notices[id] = "Not sent: could not read the pull request"; return }
+            guard await PRReviewAPI.hasWriteTokenAsync() else { fail(id, "Needs the write token: Setup → Pull requests"); return }
+            guard let fresh = await PRReviewAPI.fresh(ref, me: me) else { fail(id, "Not sent: could not read the pull request"); return }
             let again = ReviewGate.checkCombined(action, pending: pending, record: ledger.record(id, head: head), currentHead: fresh.head,
                                                  pipeline: fresh.pipeline, isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved)
-            guard again.isAllowed else { notices[id] = "Not sent: " + Self.reason(again); return }
-            if action != .approveWithComments || !pending.isEmpty {
-                guard await session.postPending() else { notices[id] = "Not sent: " + (session.notice ?? "the comments were not posted"); return }
-            }
+            guard again.isAllowed else { fail(id, "Not sent: " + Self.reason(again)); return }
+            // checkCombined already refused an empty list, so there is always something to post first.
+            guard await session.postPending() else { fail(id, "Not sent: " + (session.notice ?? "the comments were not posted")); return }
             acting[id] = action.final == .approve ? "Approving…" : "Requesting changes…"
             switch await PRReviewAPI.send(action.final, to: ref) {
             case .done:
@@ -750,7 +761,7 @@ final class PRReviewStore: ObservableObject {
                 let n = pending.count
                 notices[id] = (action.final == .approve ? "Approved" : "Changes requested") + " · \(n) comment\(n == 1 ? "" : "s") posted"
             case .failed(let why):
-                notices[id] = "Comments posted, not \(action.final == .approve ? "approved" : "requested"): " + why
+                fail(id, "Comments posted, not \(action.final == .approve ? "approved" : "requested"): " + why)
             }
         }
     }

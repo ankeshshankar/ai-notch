@@ -21,21 +21,32 @@ func gray(_ w: CGFloat, _ a: CGFloat = 1) -> NSColor { NSColor(white: w, alpha: 
 enum Palette {
     // The accent hues as they read on black. Tints behind tags use them in both themes.
     static let claudeHue = Color(red: 0.85, green: 0.47, blue: 0.34)
-    static let waitingHue = Color(red: 0.96, green: 0.65, blue: 0.14)
-    static let doneHue = Color(red: 0.30, green: 0.76, blue: 0.54)
+    /// Status, one set app-wide: running, queued (a grey ring), success, failed, waiting.
+    static let runningHue = Color(red: 0x4C / 255, green: 0x9B / 255, blue: 1.0)
+    static let queuedHue = Color(white: 0.62)
+    static let waitingHue = Color(red: 1.0, green: 0xB3 / 255, blue: 0x40 / 255)
+    static let doneHue = Color(red: 0x3F / 255, green: 0xD0 / 255, blue: 0x7A / 255)
+    static let failedHue = Color(red: 1.0, green: 0x5A / 255, blue: 0x5F / 255)
     static let mcpHue = Color(red: 0.56, green: 0.52, blue: 0.91)
+    /// One accent per source: EAS violet, PRs teal, Bitbucket blue, Linear indigo, Datadog purple,
+    /// PostHog yellow, AI orange.
+    static let easHue = Color(red: 0x9B / 255, green: 0x8C / 255, blue: 0xFF / 255)
+    static let prHue = Color(red: 0x2F / 255, green: 0xD3 / 255, blue: 0xC6 / 255)
+    static let bitbucketHue = Color(red: 0x3D / 255, green: 0x8B / 255, blue: 0xFF / 255)
+    static let linearHue = Color(red: 0x7C / 255, green: 0x83 / 255, blue: 0xFF / 255)
+    static let datadogHue = Color(red: 0xB0 / 255, green: 0x7C / 255, blue: 0xFF / 255)
+    static let posthogHue = Color(red: 0xF6 / 255, green: 0xC3 / 255, blue: 0x43 / 255)
+    static let aiHue = Color(red: 0xE8 / 255, green: 0x86 / 255, blue: 0x5A / 255)
+    static let running = adaptive(light: rgb(0.10, 0.38, 0.85), dark: rgb(0x4C / 255, 0x9B / 255, 1.0))
 
     // Accents for text and marks, stepped darker on light for ≥ 4.5:1 on its cards.
     static let claudeNS = adaptiveNS(light: rgb(0.71, 0.33, 0.18), dark: rgb(0.85, 0.47, 0.34))
     static let claude = Color(nsColor: claudeNS)
-    static let waiting = adaptive(light: rgb(0.60, 0.34, 0.0), dark: rgb(0.96, 0.65, 0.14))
-    static let done = adaptive(light: rgb(0.11, 0.50, 0.31), dark: rgb(0.30, 0.76, 0.54))
+    static let waiting = adaptive(light: rgb(0.60, 0.34, 0.0), dark: rgb(1.0, 0xB3 / 255, 0x40 / 255))
+    static let done = adaptive(light: rgb(0.11, 0.50, 0.31), dark: rgb(0x3F / 255, 0xD0 / 255, 0x7A / 255))
     static let mcp = adaptive(light: rgb(0.36, 0.31, 0.79), dark: rgb(0.56, 0.52, 0.91))
-    static let failedNS = adaptiveNS(light: rgb(0.78, 0.16, 0.14), dark: rgb(1.0, 0.23, 0.19, 0.82))
+    static let failedNS = adaptiveNS(light: rgb(0.78, 0.16, 0.14), dark: rgb(1.0, 0x5A / 255, 0x5F / 255, 0.9))
     static let failed = Color(nsColor: failedNS)
-    static let failedHue = Color(red: 1.0, green: 0.27, blue: 0.23)
-    /// Bitbucket's blue, for its source tag.
-    static let bitbucketHue = Color(red: 0.15, green: 0.52, blue: 1.0)
     static let bitbucket = adaptive(light: rgb(0.0, 0.32, 0.80), dark: rgb(0.40, 0.66, 1.0))
 
     // Text.
@@ -65,15 +76,15 @@ enum Palette {
     static let onDone = adaptive(light: gray(1.0), dark: gray(0.0))
 
     // A waiting row, and the greens of bars and the contribution grid.
-    static let waitingTint = adaptive(light: rgb(1.0, 0.94, 0.82), dark: rgb(0.96, 0.65, 0.14, 0.16))
+    static let waitingTint = adaptive(light: rgb(1.0, 0.94, 0.82), dark: rgb(1.0, 0xB3 / 255, 0x40 / 255, 0.16))
     /// The approval card on a waiting row: a step off the row's own tint.
     static let approvalCard = adaptive(light: gray(1.0, 0.75), dark: gray(0.0, 0.35))
     static let waitingEdge = adaptive(light: rgb(0.96, 0.65, 0.14, 0.45), dark: rgb(0.96, 0.65, 0.14, 0.0))
     /// A failed run the notch has not shown you yet, and the edge of any failed run.
     static let failedTint = adaptive(light: rgb(1.0, 0.93, 0.92), dark: rgb(1.0, 0.23, 0.19, 0.13))
     static let failedEdge = adaptive(light: rgb(0.86, 0.20, 0.16, 0.35), dark: rgb(1.0, 0.23, 0.19, 0.30))
-    static let bar = adaptive(light: rgb(0.16, 0.62, 0.36), dark: rgb(0.30, 0.76, 0.54, 0.8))
-    static let grid = adaptive(light: rgb(0.16, 0.62, 0.36), dark: rgb(0.30, 0.76, 0.54))
+    static let bar = adaptive(light: rgb(0.16, 0.62, 0.36), dark: rgb(0x3F / 255, 0xD0 / 255, 0x7A / 255, 0.8))
+    static let grid = adaptive(light: rgb(0.16, 0.62, 0.36), dark: rgb(0x3F / 255, 0xD0 / 255, 0x7A / 255))
 
     // The review's activity lanes: one hue per kind of agent, stepped darker on light.
     static let laneLeadNS = adaptiveNS(light: gray(0.38), dark: rgb(0.90, 0.90, 0.91))
@@ -138,10 +149,10 @@ enum Strip {
     static let claude = Palette.claudeHue
     static let claudeNS = rgb(0.85, 0.47, 0.34)
     static let waiting = Palette.waitingHue
-    static let waitingNS = rgb(0.96, 0.65, 0.14)
+    static let waitingNS = rgb(1.0, 0xB3 / 255, 0x40 / 255)
+    static let failed = Palette.failedHue
     static let done = Palette.doneHue
-    static let failed = Color(red: 1.0, green: 0.36, blue: 0.32)
-}
+    }
 
 func elapsed(_ seconds: Double) -> String {
     let s = max(0, Int(seconds))
@@ -186,66 +197,46 @@ struct RootView: View {
 
     var body: some View {
         let g = controller.geometry
-        let state = strip.state
-        let wings = state.hasReasons || !g.hasNotch
-        let wingWidth = WingMetrics.wing(state, petOn: effects.petOn)
-        let collapsedWidth = g.collapsedWidth(wing: wings ? wingWidth : nil)
+        let state: StripState = NotchFixture.strip.map { fixture in var s = fixture; if NotchFixture.hasReview { s.review = strip.state.review }; return s } ?? strip.state
+        let petOn = effects.petOn
+        let wingWidth = ClosedStrip.wing(state, petOn: petOn)
+        let collapsedWidth = g.collapsedWidth(wing: wingWidth)
         let expanded = controller.isExpanded
-        // Two columns when the agents and the right side (pipeline runs, or pull requests that
-        // need something) both have rows to show and the screen has room; else one, so neither
-        // side stands empty.
-        let wide = WideRule.isWide(canGoWide: g.canGoWide, openPanel: controller.openPanel, hasRightRows: state.hasRightRows)
-        let width = wide ? g.wideWidth : g.expandedWidth
+        let width = g.queueWidth
+        let status = ClosedStrip.status(state)
         VStack(spacing: 0) {
+            // The strip: the pet and a few words on the left, the one status that needs you on the
+            // right. It stays the same when the notch opens.
             HStack(spacing: 0) {
-                if wings {
-                    LeftWing(input: LeftWingInput(dots: state.dots, builds: state.builds, pose: state.pose, petOn: effects.petOn, reduceMotion: motion.reduce,
-                                                        animated: StripMotion.animated(calm: effects.calmUntilNeeded, reduceMotion: motion.reduce),
-                                                        lidAwake: lid.isActive))
-                        .equatable().frame(width: wingWidth)
-                }
-                Color.clear.frame(width: g.notchWidth)
-                if wings {
-                    RightWing(input: RightWingInput(slot: state.slot, prod: state.prod, weekly: state.weekly, width: wingWidth, reduceMotion: motion.reduce))
-                        .equatable().frame(width: wingWidth)
-                }
+                LeftWing(input: LeftWingInput(text: ClosedStrip.leftText(state), pose: state.pose, petOn: petOn,
+                                              animated: StripMotion.animated(calm: effects.calmUntilNeeded, reduceMotion: motion.reduce),
+                                              spoken: ClosedStrip.spoken(state, lidAwake: lid.isActive)))
+                    .equatable().frame(width: expanded ? nil : wingWidth, alignment: .leading)
+                    .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
+                if !expanded { Color.clear.frame(width: g.notchWidth) }
+                RightWing(status: status, open: { controller.toggleFromKeyboard() })
+                    .equatable().frame(width: expanded ? nil : wingWidth, alignment: .trailing)
+                    .frame(maxWidth: expanded ? .infinity : nil, alignment: .trailing)
             }
             .frame(height: g.notchHeight)
-            // Something in prod is open (red), else memory is low (amber): a still dot in the
-            // strip's corner (on a wing, beside the hardware notch, where it shows).
-            .overlay(alignment: .topTrailing) {
-                CornerDot(color: !wings ? nil : state.corner == .prod ? Strip.failed : state.corner == .memory ? Strip.waiting : nil)
-            }
 
             if expanded {
-                // The body is a card set into the black shape: on light it hangs under the strip
-                // inside a thin black bezel, on dark it is the black itself. With Glass on it has
-                // no fill of its own and sits straight on the glass.
-                SessionList(store: store, approvals: store.approvals, builds: builds, prod: prod, machine: machine, vpn: vpn, reviews: reviews, prLinks: reviews.sessionLinks, controller: controller,
-                            isPinned: controller.isPinned, openPanel: controller.openPanel, isWide: wide, hasRightRows: state.hasRightRows, maxHeight: g.maxHeight - Self.bezel)
-                    .background(
-                        UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 22 - Self.bezel,
-                                               bottomTrailingRadius: 22 - Self.bezel, topTrailingRadius: 12, style: .continuous)
-                            .fill(glass.isOn ? Color.clear : Palette.surface)
-                    )
+                NotchBody(store: store, approvals: store.approvals, builds: builds, prod: prod, machine: machine, vpn: vpn, reviews: reviews, prLinks: reviews.sessionLinks,
+                          controller: controller, isPinned: controller.isPinned, openPanel: controller.openPanel, maxHeight: g.maxHeight - Self.bezel)
                     .padding(.horizontal, Self.bezel)
                     .padding(.bottom, Self.bezel)
                     .frame(width: width)
                     .fixedSize(horizontal: false, vertical: true)
-                    .transition(.asymmetric(
-                        insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.03)),
-                        removal: .opacity.animation(.easeIn(duration: 0.08))
-                    ))
+                    .transition(Motion.bodyIn)
             }
         }
         .frame(width: expanded ? width : collapsedWidth)
-        // Black in every theme: it is the hardware notch, grown. Open with Glass on, the body is glass.
-        .background(NotchFill(glass: expanded && glass.isOn, stripHeight: g.notchHeight, radius: 22))
+        // Black in every theme: it is the hardware notch, grown, open too (glass is for chrome and controls).
+        .background(NotchFill(glass: false, stripHeight: g.notchHeight, radius: 22))
         .overlay(AttentionGlow(kind: expanded ? nil : EffectGate.glow(attention: state.attention, calm: effects.calmUntilNeeded, style: effects.style),
                                animated: !motion.reduce, radius: 11))
         .clipShape(NotchShape(radius: expanded ? 22 : 11))
-        // The light effects around the closed notch, outside its clip (the notch itself is the
-        // camera's cut-out). A session waiting on you has the amber glow to itself.
+        // The light effects around the closed notch, outside its clip.
         .overlay(alignment: .top) {
             if !expanded {
                 NotchEffects(pointer: controller.pointer,
@@ -262,17 +253,14 @@ struct RootView: View {
         // The window is a fixed box; the shape hangs from its top centre.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(Motion.spring(0.24, 0.82), value: expanded)
-        .animation(Motion.spring(0.26, 0.86), value: wings)
-        // The wings widening for words, once (not under Reduce Motion).
         .animation(motion.reduce ? nil : .spring(response: 0.26, dampingFraction: 0.86), value: wingWidth)
-        .animation(Motion.spring(0.26, 0.86), value: wide)
     }
 
 }
 
 /// Sizes its one subview to its natural height up to `cap`, then gives it exactly `cap`: a
 /// ScrollView inside hugs short content and scrolls long content, with no measuring pass.
-private struct CappedHeight: Layout {
+struct CappedHeight: Layout {
     var cap: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -288,7 +276,7 @@ private struct CappedHeight: Layout {
 
 /// A pulsing outline while something needs you: amber for a session that waits, red for a
 /// failure or alert when the edge style is off. Still, at full strength, under Reduce Motion.
-private struct AttentionGlow: View {
+struct AttentionGlow: View {
     var kind: GlowKind?
     var animated: Bool
     var radius: CGFloat
@@ -313,367 +301,9 @@ struct Spinner: View {
     }
 }
 
-private struct SessionList: View {
-    @ObservedObject var store: SessionStore
-    @ObservedObject var approvals: ApprovalCenter
-    @ObservedObject private var controls = AgentControls.shared
-    @ObservedObject var builds: BuildStore
-    @ObservedObject var prod: ProdStore
-    @ObservedObject var machine: MachineStore
-    @ObservedObject var vpn: VPNStore
-    @ObservedObject var reviews: ReviewStore
-    /// Which session belongs to which of my pull requests (reviews.sessionLinks).
-    @ObservedObject var prLinks: SessionPRStore
-    var controller: NotchController
-    /// Pinned open; passed by value so the header redraws when it changes.
-    var isPinned: Bool
-    /// Which of the full-width panels is open (Usage, Code, Machine or VPN, from the controller);
-    /// by value for the same reason.
-    var openPanel: String?
-    /// Two columns, agents left and pipelines right, or one with the pipelines under the agents.
-    var isWide: Bool
-    /// Pipeline runs or pull requests that need you: the right column has rows.
-    var hasRightRows: Bool
-    /// Agents and the right column side by side: wide with a right side, and no column panel open
-    /// (PRs and Board are columns themselves, with the rows under them in one).
-    private var columns: Bool { isWide && hasRightRows && !WideRule.isColumnPanel(openPanel) }
-    /// The tallest the body may be; past it the rows scroll.
-    var maxHeight: CGFloat
-    /// Each approval card's height, which its row keeps free so the card sits inside it.
-    @State private var cardHeights: [String: CGFloat] = [:]
-    /// The height of the approval cards shown above an open panel, which the panel's cap leaves free.
-    @State private var pinnedApprovalsHeight: CGFloat = 0
-    @ObservedObject var looks = EffectsPrefs.shared
-    /// One column: six rows between agents and pipelines (eight compact). Two columns: as many each.
-    private var maxRows: Int { looks.compactRows ? 8 : 6 }
-    /// The session whose details are open; one at a time keeps the panel short.
-    @State private var detailId: String?
-    /// The header's and the footer's heights, for what is left to the rows.
-    @State private var headerHeight: CGFloat = 22
-    @State private var footerHeight: CGFloat = 13
-    private static let padTop: CGFloat = 8, padBottom: CGFloat = 9, spacing: CGFloat = 8
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Self.spacing) {
-            Group {
-                if columns {
-                    HStack(alignment: .center, spacing: NotchGeometry.gutter) {
-                        agentsHeader.frame(maxWidth: .infinity)
-                        rightHeader.frame(maxWidth: .infinity)
-                    }
-                } else {
-                    agentsHeader
-                }
-            }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if headerHeight != $0 { headerHeight = $0 } }
-            // Above the rows, so the PRs chip's hover card is drawn over them.
-            .zIndex(1)
-
-            // The rows, at their natural height up to what the cap leaves, then scrolling: in two
-            // columns each on its own, under an open Usage or Code panel all together.
-            let cap = max(120, maxHeight - Self.padTop - Self.padBottom - 2 * Self.spacing - headerHeight - footerHeight)
-            if columns && openPanel == nil {
-                HStack(alignment: .top, spacing: NotchGeometry.gutter) {
-                    scrolling(cap) { agentsColumn }
-                    scrolling(cap) { pipelinesColumn }
-                }
-            } else {
-                // Under an open panel the rows are far below, so a waiting prompt shows above the
-                // panel instead, outside its scrolling: the hook is blocked until it is answered.
-                let pinned = openPanel != nil && !approvals.pending.isEmpty
-                // Three or more prompts scroll inside half the room; the panel gets the rest.
-                if pinned {
-                    scrolling(cap / 2) { pinnedApprovals }
-                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if pinnedApprovalsHeight != $0 { pinnedApprovalsHeight = $0 } }
-                        .onDisappear { pinnedApprovalsHeight = 0 }
-                }
-                scrolling(pinned ? max(80, cap - pinnedApprovalsHeight - Self.spacing) : cap) {
-                    VStack(alignment: .leading, spacing: Self.spacing) {
-                        if openPanel == "Usage" { UsagePanel(usage: store.usage, now: store.now, claudeLimits: store.claudeLimits) }
-                        if openPanel == "Code" { CodePanel(lines: store.usage.lines, git: store.gitLines, now: store.now) }
-                        if openPanel == NotchController.machinePanel, machine.isOn { MachinePanel(machine: machine, feed: machine.feed) }
-                        if openPanel == NotchController.vpnPanel, vpn.isOn { VPNPanel(vpn: vpn, now: store.now) }
-                        if openPanel == NotchController.commandsPanel { CommandsPanel(commands: CommandsStore.shared, now: store.now) }
-                        if openPanel == NotchController.prodPanel, prod.isOn { ProdPanel(prod: prod) }
-                        if openPanel == NotchController.boardPanel {
-                            BoardPanel(board: board, links: prLinks, reviews: reviews, title: { store.title(of: $0) }, controller: controller, now: store.now, isWide: isWide)
-                        }
-                        if openPanel == NotchController.pullRequestsPanel, reviews.isOn {
-                            PullRequestsPanel(reviews: reviews, controller: controller, now: store.now, isWide: isWide)
-                        }
-                        if columns {
-                            HStack(alignment: .top, spacing: NotchGeometry.gutter) {
-                                agentsColumn
-                                pipelinesColumn
-                            }
-                        } else {
-                            // Six rows between agents and pipelines: agents first, pipelines at least two.
-                            let pipelineRows = !builds.showsSection ? 0 : max(1, min(builds.rows.count, max(2, maxRows - store.sessions.count)))
-                            sessionRows(limit: max(1, (detailId == nil ? maxRows : 3) - pipelineRows))
-                            if builds.showsSection {
-                                PipelinesSection(builds: builds, now: store.now, limit: pipelineRows, controller: controller, part: .all)
-                            }
-                        }
-                    }
-                }
-            }
-
-            HStack(spacing: 12) {
-                // The status chips on the left (every one, one click each), Setup and Quit on the right.
-                StatusStrip(prod: prod, machine: machine, vpn: vpn, reviews: reviews, limits: store.claudeLimits, now: store.now, controller: controller, wide: isWide)
-                Button("Setup") {
-                    controller.collapse()
-                    SetupWindowController.shared.show()
-                }
-                .buttonStyle(.plain).font(Typo.label()).foregroundStyle(Palette.ink3)
-                QuitButton(busy: quitBusy)
-            }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { if footerHeight != $0 { footerHeight = $0 } }
-            // Above the header only while the Prod card is open, so it covers the header whole.
-            .modifier(RaisedWhileProdCardOpen(hover: controller.hover))
-        }
-        // With the bezel outside, the same 14 from the shape's edge as before.
-        .padding(.horizontal, 14 - RootView.bezel)
-        .padding(.top, Self.padTop)
-        .padding(.bottom, Self.padBottom)
-    }
-
-    /// Content at its natural height up to `cap`, scrolling past it.
-    private func scrolling(_ cap: CGFloat, @ViewBuilder _ content: () -> some View) -> some View {
-        CappedHeight(cap: cap) {
-            ScrollView(.vertical) { content() }
-        }
-    }
-
-    /// Two columns: the agents on the left, six rows (three with one's details open).
-    private var agentsColumn: some View {
-        VStack(alignment: .leading, spacing: Self.spacing) { sessionRows(limit: detailId == nil ? maxRows : 3) }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    /// Two columns: the right side, six rows: the pipelines, then the pull requests that need you
-    /// (the PRs panel's own rows, a short slice of them).
-    private var pipelinesColumn: some View {
-        VStack(alignment: .leading, spacing: Self.spacing) {
-            if builds.showsSection {
-                PipelinesSection(builds: builds, now: store.now, limit: maxRows, controller: controller, part: .rows)
-            }
-            if reviews.isOn, !reviews.attention.isEmpty {
-                PullRequestsNeedYou(reviews: reviews, controller: controller, now: store.now,
-                                    limit: PullRequestsNeedYou.rowLimit(maxRows: maxRows, pipelineRows: min(builds.rows.count, maxRows), hasPipelines: builds.showsSection),
-                                    header: builds.showsSection)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    /// Two columns: the right one's header, Pipelines', or Pull requests' when only those are there.
-    @ViewBuilder private var rightHeader: some View {
-        if builds.showsSection {
-            PipelinesSection(builds: builds, now: store.now, limit: maxRows, controller: controller, part: .header)
-        } else if reviews.isOn, !reviews.attention.isEmpty {
-            HStack(spacing: 6) {
-                Text("Pull requests").font(Typo.title(.semibold)).foregroundStyle(Palette.ink)
-                Spacer(minLength: 4)
-                Text("\(reviews.attention.count) need\(reviews.attention.count == 1 ? "s" : "") you")
-                    .font(Typo.label(.medium)).foregroundStyle(Palette.waiting).lineLimit(1)
-                PRRefreshButton(state: reviews.refresh, updatedAt: reviews.updatedAt, now: store.now) { reviews.refreshNow(repoKey: nil) }
-            }
-        }
-    }
-
-    /// What the Board shows: the sessions and my pull requests, sorted from what is already read.
-    /// `--board-fixtures` (with `--preview`) swaps in sample pull requests.
-    private var board: Board {
-        BoardModel.build(sessions: store.sessions, links: BoardFixtures.isOn ? BoardFixtures.links : prLinks.linked,
-                         mine: BoardFixtures.isOn ? BoardFixtures.mine : reviews.mine)
-    }
-
-    private var agentsHeader: some View {
-        HStack(spacing: 8) {
-            Text("Agents").font(Typo.title(.semibold)).foregroundStyle(Palette.ink).fixedSize()
-            Spacer(minLength: 0)
-            Text(summary).font(Typo.body()).foregroundStyle(Palette.ink2).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
-            panelButton(NotchController.boardPanel, icon: "square.grid.2x2.fill")
-            panelButton("Usage", icon: "chart.bar.fill")
-            panelButton("Code", icon: "chevron.left.forwardslash.chevron.right")
-            pinButton
-        }
-    }
-
-    /// For 20 minutes after a session pushed or deployed: Prod's level, and its alerting monitor.
-    private func prodWatch(_ session: SessionState) -> ProdWatch? {
-        guard prod.isOn, let at = session.shippedAt, DeployWindow.isOpen(pushedAt: at, now: store.now) else { return nil }
-        return ProdWatch(level: prod.level, since: at, what: session.shipped ?? "push",
-                         alerting: prod.alertingMonitors.first?.name)
-    }
-
-    /// The latest CI run on the session's branch, from what Pipelines and EAS already fetched.
-    private func ciMark(for session: SessionState) -> CIMark? {
-        guard let git = prLinks.git(of: session) else { return nil }
-        return SessionCI.match(git, runs: builds.bitbucket.runs, builds: builds.eas.builds)
-    }
-
-    /// Each session's waiting prompt, one card per session, for when a panel is open.
-    private var pinnedApprovals: some View {
-        let ids = approvals.pending.reduce(into: [String]()) { if !$0.contains($1.request.session) { $0.append($1.request.session) } }
-        return VStack(alignment: .leading, spacing: Self.spacing) {
-            ForEach(ids, id: \.self) { id in
-                let asks = approvals.pending(for: id)
-                if let first = asks.first {
-                    let title = store.sessions.first(where: { $0.id == id }).map { store.title(of: $0) } ?? "A session"
-                    ApprovalCard(center: approvals, item: first, chat: title, more: asks.count - 1).id(first.id)
-                }
-            }
-        }
-    }
-
-    /// The sessions, at most `limit` of them, and how many more there are.
-    @ViewBuilder private func sessionRows(limit: Int) -> some View {
-        if store.sessions.isEmpty {
-            Text("No open sessions")
-                .font(Typo.subtitle()).foregroundStyle(Palette.ink2)
-                .padding(.vertical, 6)
-        }
-        let rows = Array(store.sessions.prefix(limit))
-        ForEach(rows, id: \.id) { session in
-            let isOpen = detailId == session.id
-            let title = store.title(of: session)
-            // Under an open panel the prompts show above it (pinnedApprovals), not here too.
-            let asks = openPanel == nil ? approvals.pending(for: session.id) : []
-            let space = asks.isEmpty ? 0 : (cardHeights[session.id] ?? 0) + 8
-            // Sibling buttons: the row jumps to the session, the card answers its prompt, the
-            // corner toggles its details.
-            ZStack(alignment: .bottomTrailing) {
-                Button {
-                    controller.collapse()
-                    Jump.to(session)
-                } label: {
-                    SessionRow(session: session, title: title, now: store.now, agentActivity: store.agentActivity, agentModels: store.agentModels,
-                               usage: store.usage.sessions[session.id], agentUsage: store.usage.agentShare[session.id], isDetailed: isOpen,
-                               reserved: space, live: store.usage.live[session.id], compact: looks.compactRows,
-                               prodWatch: prodWatch(session), hasPRLine: prLinks.linked[session.id] != nil,
-                               git: prLinks.git(of: session), ci: ciMark(for: session),
-                               work: prLinks.work(of: session), agentWork: prLinks.agentBranches(of: session),
-                               paused: controls.isPaused(session), stopping: controls.isStopping(session))
-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(RowButtonStyle())
-
-                VStack(alignment: .trailing, spacing: 8) {
-                    if let first = asks.first {
-                        ApprovalCard(center: approvals, item: first, chat: title, more: asks.count - 1)
-                            .id(first.id)
-                            .padding(.leading, 38)
-                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                                if cardHeights[session.id] != height { cardHeights[session.id] = height }
-                            }
-                    }
-                    HStack(spacing: 6) {
-                    if isOpen || controls.isPaused(session) || controls.isStopping(session) {
-                        RowControls(controls: controls, session: session, title: title)
-                    }
-                    Button {
-                        withAnimation(Motion.slide) { detailId = isOpen ? nil : session.id }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(isOpen ? "Less" : "Details").font(Typo.label(.medium))
-                            Image(systemName: isOpen ? "chevron.up" : "chevron.down").font(Typo.micro(.bold)).decorative()
-                        }
-                        .foregroundStyle(Palette.ink2)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Capsule().fill(Palette.chip))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .ax(isOpen ? "Hide details" : "Show details", value: title)
-                    }
-                }
-                .padding(8)
-
-                // The session's pull request, along the bottom left, beside the Details corner.
-                if let pr = prLinks.linked[session.id] {
-                    SessionPRLine(controller: controller, links: prLinks, session: session, pr: pr)
-                        .frame(maxWidth: .infinity, alignment: .bottomLeading)
-                        .padding(.leading, 10).padding(.trailing, 84).padding(.bottom, 10)
-                }
-            }
-            // A new session slides in from the top; one that ends fades out.
-            .transition(.asymmetric(insertion: Motion.rowIn, removal: .opacity))
-        }
-        .animation(Motion.spring(0.35, 0.85), value: rows.map(\.id))
-        if store.sessions.count > limit {
-            Text("+\(store.sessions.count - limit) more").font(Typo.body()).foregroundStyle(Palette.ink3)
-        }
-    }
-
-    private func panelButton(_ name: String, icon: String) -> some View {
-        let isOpen = openPanel == name
-        return Button {
-            withAnimation(Motion.slide) { controller.openPanel = isOpen ? nil : name }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(Typo.caption(.semibold)).decorative()
-                // Only the open panel's button keeps its name: the header has to leave room for the summary.
-                if isOpen { Text(name).font(Typo.label(.semibold)).lineLimit(1) }
-            }
-            .fixedSize()
-            .foregroundStyle(isOpen ? Palette.onDone : Palette.ink2)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(isOpen ? Palette.done : Palette.chip))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .help(name)
-        .ax(name, value: isOpen ? "open" : "closed", selected: isOpen)
-    }
-
-    /// Keeps the notch open: the header's pin, filled while pinned.
-    private var pinButton: some View {
-        Button {
-            controller.togglePin()
-        } label: {
-            Image(systemName: isPinned ? "pin.fill" : "pin")
-                .font(Typo.caption(.semibold))
-                .rotationEffect(.degrees(45))
-                .foregroundStyle(isPinned ? Palette.onDone : Palette.ink2)
-                .frame(width: 12, height: 12)
-                .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(Capsule().fill(isPinned ? Palette.done : Palette.chip))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .help(isPinned
-              ? "Pinned open: it stays open when the pointer leaves or you click a row. Click to unpin. Over a full-screen app it opens only on hover."
-              : "Pin open: keep the notch open when the pointer leaves or you click a row. Clicks outside it still reach the app below.")
-        .ax(isPinned ? "Unpin" : "Pin open", value: isPinned ? "pinned" : "not pinned")
-    }
-
-    /// What quitting would cut off, in words; nil when nothing is running.
-    private var quitBusy: String? {
-        var parts: [String] = []
-        if !store.working.isEmpty { parts.append("\(store.working.count) working") }
-        if !store.waiting.isEmpty { parts.append("\(store.waiting.count) waiting") }
-        if store.runningAgents > 0 { parts.append(store.runningAgents == 1 ? "1 agent" : "\(store.runningAgents) agents") }
-        if builds.activeCount > 0 { parts.append("\(builds.activeCount) running") }
-        if !approvals.pending.isEmpty && store.waiting.isEmpty { parts.append("\(approvals.pending.count) asking") }
-        return parts.isEmpty ? nil : parts.joined(separator: ", ")
-    }
-
-    private var summary: String {
-        var parts: [String] = []
-        if !store.working.isEmpty { parts.append("\(store.working.count) working") }
-        if !store.waiting.isEmpty { parts.append("\(store.waiting.count) waiting") }
-        if store.runningAgents > 0 { parts.append(store.runningAgents == 1 ? "1 agent" : "\(store.runningAgents) agents") }
-        // Beside the limits chip, two parts fit; the agents show in the rows anyway.
-        let hasChip = current(store.claudeLimits?.fiveHour, now: store.now) != nil || current(store.claudeLimits?.weekly, now: store.now) != nil
-        return parts.isEmpty ? "\(store.sessions.count) idle" : parts.prefix(hasChip ? 2 : 3).joined(separator: " · ")
-    }
-}
-
 /// The footer's Quit: straight away when nothing is running; with sessions or builds going, the
 /// first click asks (the label says what is running) and a second within five seconds quits.
-private struct QuitButton: View {
+struct QuitButton: View {
     var busy: String?
     @State private var confirming = false
 
@@ -695,7 +325,7 @@ private struct QuitButton: View {
 
 /// Claude Code's token use and its API-price cost, opened from the Usage button: a range, the
 /// totals, and where it went (where Claude Code ran, which model).
-private struct UsagePanel: View {
+struct UsagePanel: View {
     var usage: UsageSnapshot
     var now: Double
     var claudeLimits: ToolLimits?
@@ -805,7 +435,7 @@ private struct UsagePanel: View {
 
 /// Code Claude Code wrote: a contribution grid of lines added per day, the day under the pointer,
 /// and each repository's lines beside what was committed to git there.
-private struct CodePanel: View {
+struct CodePanel: View {
     var lines: [String: [String: LineTally]]
     var git: [String: [String: LineTally]]
     var now: Double
@@ -1085,7 +715,7 @@ struct LimitsChip: View {
 }
 
 /// The Usage panel's limits: each tool's windows with a bar, the use and the reset.
-private struct LimitsBlock: View {
+struct LimitsBlock: View {
     var claude: ToolLimits?
     var codex: ToolLimits?
     var now: Double
@@ -1144,7 +774,7 @@ private struct LimitsBlock: View {
 }
 
 /// Option buttons laid out in rows that wrap.
-private struct FlowOptions<Item: View>: View {
+struct FlowOptions<Item: View>: View {
     var options: [String]
     @ViewBuilder var item: (String) -> Item
 
@@ -1155,7 +785,7 @@ private struct FlowOptions<Item: View>: View {
     }
 }
 
-private struct FlowLayout: Layout {
+struct FlowLayout: Layout {
     var spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -1207,7 +837,7 @@ struct InfoMark: View {
 /// Who is doing the work: Claude's mark for a Claude Code session, Cursor's for Cursor's own
 /// agent, a mark in the agent's colour for the others; the app it runs in rides as a small badge
 /// on the corner when that is another app.
-private struct AgentIcon: View {
+struct AgentIcon: View {
     var session: SessionState
     var host: NSImage?
     @Environment(\.notchGlass) private var glass
@@ -1250,7 +880,7 @@ private struct AgentIcon: View {
 
 /// The agent's name in its colour: "Claude Code", "Cursor Agent", "Codex", "Gemini CLI", or the
 /// name of one the process watcher saw or that reported itself.
-private struct EngineTag: View {
+struct EngineTag: View {
     var kind: AgentKind
 
     var body: some View {
@@ -1285,7 +915,7 @@ private struct EngineTag: View {
 }
 
 /// The line along a working row's bottom edge: a hairline, filled in the text's own grey.
-private struct TurnProgress: View {
+struct TurnProgress: View {
     var fraction: Double
 
     var body: some View {
@@ -1360,7 +990,7 @@ struct RowBody<Label: View>: View {
 }
 
 /// Calls `onCell` when the pointer moves onto another cell of `grid`.
-private struct GridHoverReader: View {
+struct GridHoverReader: View {
     @ObservedObject var hub: HoverHub
     let grid: String
     var onCell: (HoverHub.Cell) -> Void
@@ -1373,218 +1003,6 @@ private struct GridHoverReader: View {
     }
 }
 
-/// A permission prompt answered from the notch: what the tool will do, and the three answers.
-/// The editor shows the same prompt meanwhile; whichever is answered first counts.
-private struct ApprovalCard: View {
-    @ObservedObject var center: ApprovalCenter
-    var item: ApprovalCenter.Pending
-    /// The chat that asks, by its title.
-    var chat: String
-    var more: Int
-    /// Off for a moment after the card appears: a click meant for the card before it is ignored.
-    @State private var isArmed = false
-    /// For a question form: the labels picked so far, by question.
-    @State private var picked: [Int: Set<String>] = [:]
-    @Environment(\.notchGlass) private var glass
-
-    var body: some View {
-        let request = item.request
-        VStack(alignment: .leading, spacing: 7) {
-            // Which chat asks: the row above may be scrolled past, or another chat's.
-            HStack(spacing: 4) {
-                Image(systemName: "bubble.left.fill").font(Typo.micro()).decorative()
-                Text(chat).font(Typo.label(.medium)).lineLimit(1).truncationMode(.tail)
-            }
-            .foregroundStyle(Palette.ink2)
-            .help(chat)
-            HStack(spacing: 6) {
-                Text(title).font(Typo.body(.semibold)).foregroundStyle(Palette.ink).lineLimit(1)
-                if let type = request.agentType {
-                    Text(type).font(Typo.label(.medium)).foregroundStyle(Palette.ink2)
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Palette.chip)).lineLimit(1).fixedSize()
-                }
-                Spacer(minLength: 4)
-                if more > 0 { Text("+\(more) more").font(Typo.label()).foregroundStyle(Palette.ink3) }
-                InfoMark(text: note)
-            }
-            if isOneClickQuestion, let question = questions.first {
-                Text(question.text).font(Typo.body()).foregroundStyle(Palette.ink.opacity(0.85))
-                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            } else if !questions.isEmpty {
-                EmptyView()
-            } else if !request.detail.isEmpty, request.detail != request.tool {
-                Text(request.detail)
-                    .font(Typo.label(mono: true)).foregroundStyle(Palette.ink.opacity(0.8))
-                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 7).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
-            }
-            if questions.isEmpty, let preview = request.preview, !preview.isEmpty {
-                PreviewLines(lines: preview)
-            }
-            if !questions.isEmpty, !isOneClickQuestion {
-                questionForm
-            } else if let question = questions.first {
-                // One single-select question: each option is its answer.
-                FlowOptions(options: question.options) { option in
-                    Button { center.answer(item.id, .answer, option: option) } label: {
-                        Text(option).font(Typo.label(.semibold)).foregroundStyle(Palette.ink)
-                            .lineLimit(1)
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(Capsule().fill(Palette.chip))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!isArmed)
-                    .opacity(isArmed ? 1 : 0.55)
-                }
-            } else {
-            HStack(spacing: 6) {
-                answer(isPlan ? "Approve plan" : "Allow once", .allow, fill: Palette.done, ink: Palette.onDone)
-                if !request.sessionRules.isEmpty, request.askRule == nil {
-                    answer(isPlan ? "Approve, accept edits" : "Allow for session", .allowSession, fill: Palette.chip, ink: Palette.ink)
-                        .help((isPlan ? "Approve, and for this session: " : "Until this session ends: ") + request.sessionRules.joined(separator: ", "))
-                }
-                Spacer(minLength: 4)
-                answer(isPlan ? "Keep planning" : "Deny", .deny, fill: Palette.chip, ink: isPlan ? Palette.ink : Palette.failed)
-            }
-            }
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(glass.color(Palette.approvalCard)))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.waitingEdge, lineWidth: 1))
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + ApprovalCenter.armDelay) { isArmed = true }
-        }
-    }
-
-    private var isPlan: Bool { item.request.tool == "ExitPlanMode" }
-    private var questions: [ApprovalRequest.Question] { item.request.allQuestions }
-    /// One question with one pick: its options are buttons that answer at once.
-    private var isOneClickQuestion: Bool { questions.count == 1 && !questions[0].multiSelect }
-
-    private var isComplete: Bool { questions.indices.allSatisfy { !(picked[$0] ?? []).isEmpty } }
-
-    /// Several questions, or one that takes several picks: choose for each, then Submit once
-    /// every question has an answer.
-    private var questionForm: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        if questions.count > 1 {
-                            Text("\(index + 1)").font(Typo.caption(.bold)).foregroundStyle(Palette.ink2)
-                                .frame(width: 14, height: 14).background(Circle().fill(Palette.chip))
-                        }
-                        if let header = question.header, !header.isEmpty {
-                            Text(header).font(Typo.label(.semibold)).foregroundStyle(Palette.ink2).lineLimit(1)
-                        }
-                        if question.multiSelect {
-                            Text("pick any").font(Typo.caption()).foregroundStyle(Palette.ink3)
-                        }
-                        Spacer(minLength: 0)
-                        if !(picked[index] ?? []).isEmpty {
-                            Image(systemName: "checkmark.circle.fill").font(Typo.caption()).foregroundStyle(Palette.done).decorative()
-                        }
-                    }
-                    Text(question.text).font(Typo.body()).foregroundStyle(Palette.ink.opacity(0.85))
-                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                    FlowOptions(options: question.options) { option in
-                        let isOn = picked[index]?.contains(option) == true
-                        Button { toggle(option, in: index, multi: question.multiSelect) } label: {
-                            HStack(spacing: 4) {
-                                if isOn { Image(systemName: "checkmark").font(Typo.micro(.bold)).decorative() }
-                                Text(option).lineLimit(1)
-                            }
-                            .font(Typo.label(.semibold))
-                            .foregroundStyle(isOn ? Palette.onDone : Palette.ink)
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(Capsule().fill(isOn ? Palette.done : Palette.chip))
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .ax(option, selected: isOn)
-                    }
-                }
-            }
-            HStack(spacing: 6) {
-                let done = questions.indices.filter { !(picked[$0] ?? []).isEmpty }.count
-                Text("\(done) of \(questions.count) answered").font(Typo.label()).foregroundStyle(Palette.ink3)
-                Spacer(minLength: 4)
-                let ready = isArmed && isComplete
-                Button {
-                    center.answerQuestions(item.id, picks: questions.enumerated().map { index, question in
-                        question.options.filter { picked[index]?.contains($0) == true }
-                    })
-                } label: {
-                    Text("Submit").font(Typo.label(.semibold)).foregroundStyle(Palette.onDone)
-                        .padding(.horizontal, 12).padding(.vertical, 4)
-                        .background(Capsule().fill(Palette.done))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(!ready)
-                .opacity(ready ? 1 : 0.4)
-            }
-        }
-    }
-
-    private func toggle(_ option: String, in index: Int, multi: Bool) {
-        var now = picked[index] ?? []
-        if multi {
-            if now.contains(option) { now.remove(option) } else { now.insert(option) }
-        } else {
-            now = [option]
-        }
-        picked[index] = now
-    }
-
-    private var title: String {
-        let request = item.request
-        if isPlan { return "Plan ready" }
-        if questions.count > 1 { return "\(questions.count) questions" }
-        if let question = questions.first { return question.header ?? "Question" }
-        if let server = request.server { return "\(server) · \(ToolNow(id: "", name: request.tool, server: server, since: 0).shortName)" }
-        return request.tool
-    }
-
-    private var note: String {
-        if isPlan {
-            return "Claude finished planning. The editor shows this too; whichever you answer first counts. Keep planning sends it back to plan mode to revise."
-        }
-        if isOneClickQuestion {
-            return "The editor shows this question too; whichever you answer first counts. Pick an option to answer; for anything else, answer in the editor."
-        }
-        if !questions.isEmpty {
-            return "The editor shows these questions too; whichever you answer first counts. Pick an answer for each question, then Submit. A typed answer (Other) can only be given in the editor."
-        }
-        let base = "The editor shows this prompt too; whichever you answer first counts. Allow once runs this call only."
-        if let rule = item.request.askRule {
-            return base + " Your ask rule \(rule) covers it, so it needs your approval every time: no Allow for session."
-        }
-        if item.request.sessionRules.isEmpty {
-            return base + " Claude Code suggested no rule for it, so there is no Allow for session."
-        }
-        return base + " Allow for session adds what Claude Code suggested, until the session ends; nothing is saved to settings. There is no always-allow here."
-    }
-
-    private func answer(_ label: String, _ decision: ApprovalDecision, fill: Color, ink: Color) -> some View {
-        Button {
-            center.answer(item.id, decision)
-        } label: {
-            Text(label).font(Typo.label(.semibold)).foregroundStyle(ink)
-                .padding(.horizontal, 9).padding(.vertical, 4)
-                .background(Capsule().fill(fill))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isArmed)
-        .opacity(isArmed ? 1 : 0.55)
-    }
-}
-
 /// Prod after a session's push or deploy.
 struct ProdWatch: Equatable {
     var level: ProdStore.Level
@@ -1593,7 +1011,7 @@ struct ProdWatch: Equatable {
     var alerting: String?
 }
 
-private struct ProdWatchLine: View {
+struct ProdWatchLine: View {
     var watch: ProdWatch
     var now: Double
 
@@ -1618,7 +1036,7 @@ private struct ProdWatchLine: View {
 
 /// Stop, Pause or Resume, and Note, beside a row's Details button: open details show them, and a
 /// paused or stopping row keeps them. A watched agent's Stop quits it, so it takes a second click.
-private struct RowControls: View {
+struct RowControls: View {
     @ObservedObject var controls: AgentControls
     var session: SessionState
     var title: String
@@ -1676,7 +1094,7 @@ private struct RowControls: View {
 }
 
 /// A few lines of what a call changes: removed lines tinted red, added ones green, a plan's plain.
-private struct PreviewLines: View {
+struct PreviewLines: View {
     var lines: [ApprovalRequest.PreviewLine]
 
     var body: some View {
@@ -1713,7 +1131,7 @@ private struct PreviewLines: View {
     }
 }
 
-private struct SessionRow: View {
+struct SessionRow: View {
     var session: SessionState
     /// The chat's name, as its editor lists it.
     var title: String
@@ -2027,7 +1445,7 @@ enum ContextText {
 
 /// A thin bar and percent for the context window, amber from 80% and red from 92% of the point
 /// Claude compacts at.
-private struct ContextMeter: View {
+struct ContextMeter: View {
     var session: SessionState
 
     var body: some View {
@@ -2053,7 +1471,7 @@ private struct ContextMeter: View {
 
 /// The line under a row's activity: the git branch with its marks, the latest CI run on it, and
 /// the context window. The branch gives way first (middle-truncated); the rest keeps its size.
-private struct SessionMetaLine: View {
+struct SessionMetaLine: View {
     var session: SessionState
     var git: SessionGit?
     var ci: CIMark?
@@ -2100,7 +1518,7 @@ private struct SessionMetaLine: View {
 }
 
 /// The CI mark: running, passed or failed for the latest run on the branch; a click opens it.
-private struct CIButton: View {
+struct CIButton: View {
     var ci: CIMark
     var now: Double
 
@@ -2127,7 +1545,7 @@ private struct CIButton: View {
 }
 
 /// One subagent: what it is doing or how it ended, with its own clock that stops when it does.
-private struct AgentLine: View {
+struct AgentLine: View {
     var agent: AgentNow
     var now: Double
     var lastActivity: Double?
@@ -2205,7 +1623,7 @@ private struct AgentLine: View {
     }
 }
 
-private struct ToolLine: View {
+struct ToolLine: View {
     var tool: ToolNow
     var now: Double
 

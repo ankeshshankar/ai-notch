@@ -503,20 +503,33 @@ final class UsageScanner: @unchecked Sendable {
     /// (`<project>/<session>/subagents/agent-*.jsonl`), each with its session.
     private func transcripts() -> [(String, String, Bool)] {
         var found: [(String, String, Bool)] = []
-        let fm = FileManager.default
-        for project in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-            for entry in (try? fm.contentsOfDirectory(at: project, includingPropertiesForKeys: nil)) ?? [] {
+        for project in listing(root) {
+            for entry in listing(project) {
                 if entry.pathExtension == "jsonl" {
                     found.append((entry.path, entry.deletingPathExtension().lastPathComponent, false))
                 } else {
-                    let agents = entry.appendingPathComponent("subagents")
-                    for file in (try? fm.contentsOfDirectory(at: agents, includingPropertiesForKeys: nil)) ?? [] where file.pathExtension == "jsonl" {
+                    for file in listing(entry.appendingPathComponent("subagents")) where file.pathExtension == "jsonl" {
                         found.append((file.path, entry.lastPathComponent, true))
                     }
                 }
             }
         }
         return found
+    }
+
+    /// A folder's entries, read again only when the folder itself changed (an entry added or
+    /// removed moves its modification time; a file growing inside does not). About 600 folders are
+    /// walked every 15 s, nearly all unchanged.
+    private var listings: [String: (mtime: Double, entries: [URL])] = [:]
+    private func listing(_ folder: URL) -> [URL] {
+        var info = stat()
+        guard stat(folder.path, &info) == 0 else { listings[folder.path] = nil; return [] }
+        let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
+        // A change within the last two seconds may not be complete: read it again next time.
+        if let hit = listings[folder.path], hit.mtime == mtime { return hit.entries }
+        let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        if Date().timeIntervalSince1970 - mtime > 2 { listings[folder.path] = (mtime, entries) } else { listings[folder.path] = nil }
+        return entries
     }
 
     /// Codex's session logs: `~/.codex/sessions/<year>/<month>/<day>/*.jsonl`.
@@ -596,6 +609,15 @@ final class UsageScanner: @unchecked Sendable {
     }
 
     private func read(_ path: String, sessionId: String, isAgent: Bool, kind: String?) {
+        // A file the ledger already holds, not grown and not yet settled, needs no open: one stat
+        // (about 5,000 files are checked every 15 s, most of them long finished).
+        if let known = ledger.files[path] {
+            var info = stat()
+            if stat(path, &info) == 0, UInt64(info.st_size) == known.offset {
+                let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
+                if !Self.hasDedupeLists(known) || Date().timeIntervalSince1970 - mtime <= settledAfter { return }
+            }
+        }
         var usage = ledger.files[path] ?? fresh(sessionId, isAgent, kind)
         guard let handle = FileHandle(forReadingAtPath: path) else { return }
         defer { try? handle.close() }

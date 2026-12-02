@@ -89,7 +89,7 @@ struct PRMenu: View {
         Button("Mark seen") { reviews.markRowSeen(pr) }
         if PRReviewStore.supports(pr) {
             Divider()
-            Button("Open review window") { PRReviewWindowController.shared.show(pr.id) }
+            Button("Open the review") { PRReviewWindowController.shared.openPullRequest(id: pr.id) }
             let auto = reviews.autoReview
             let phase = auto.record(for: pr)?.record.phase
             if phase == .queued || phase == .reviewing {
@@ -265,7 +265,9 @@ struct PullRequestsNeedYou: View {
             }
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, pr in
                 PRNeedRow(pr: pr, reviews: reviews, controller: controller, now: now, pinnedHover: index == 0 && PRRowActions.pinned)
+                    .transition(Motion.listRow)
             }
+            .animation(Motion.spring(0.35, 0.85), value: shown.map(\.id))
             if reviews.attention.count > shown.count {
                 Button {
                     withAnimation(Motion.slide) { controller.openPanel = NotchController.pullRequestsPanel }
@@ -299,7 +301,7 @@ private struct PRNeedRow: View {
                 Button {
                     if PRReviewStore.supports(pr) {
                         controller.collapse()
-                        PRReviewWindowController.shared.show(pr.id)
+                        PRReviewWindowController.shared.openPullRequest(id: pr.id)
                     } else {
                         open()
                     }
@@ -308,7 +310,7 @@ private struct PRNeedRow: View {
                         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(RowButtonStyle(hoverKey: key))
-                .help(PRReviewStore.supports(pr) ? "Open the review window" : "Open on bitbucket.org")
+                .help(PRReviewStore.supports(pr) ? "Open the review" : "Open on bitbucket.org")
                 .contextMenu { PRMenu(pr: pr, reviews: reviews, open: open) }
 
                 if hovered || pinnedHover {
@@ -320,7 +322,7 @@ private struct PRNeedRow: View {
 }
 
 /// Every open pull request, Mine | To review, across the full width like Usage. A row opens on
-/// the web (a pull request I review opens its review window); Details shows its branches, reviews, tasks and build, and reads its merge checks once.
+/// the web (a pull request I review opens its review); Details shows its branches, reviews, tasks and build, and reads its merge checks once.
 struct PullRequestsPanel: View {
     @ObservedObject var reviews: ReviewStore
     @ObservedObject var controller: NotchController
@@ -385,7 +387,7 @@ struct PullRequestsPanel: View {
     }
 
     private var about: String {
-        "Your open pull requests and the ones waiting for your review, in the repositories of bitbucket in \(BuildsConfig.displayPath). Mine every 2 minutes, review lists every 10 (20 while a pipeline of yours runs), details only for what changed, merge checks only when you open Details. \(reviews.requestSummary.isEmpty ? "" : reviews.requestSummary + ".") Right-click a row to mute it or mark it seen. Pull requests you review are reviewed automatically (Claude, read only); the verdict shows on the row; click it to open the review window, with the findings as comments to pick from, a chat about the review and Approve (only when it is safe, after a click and a confirm). Nothing is merged, and nothing is commented without your click and confirm."
+        "Your open pull requests and the ones waiting for your review, in the repositories of bitbucket in \(BuildsConfig.displayPath). Mine every 2 minutes, review lists every 10 (20 while a pipeline of yours runs), details only for what changed, merge checks only when you open Details. \(reviews.requestSummary.isEmpty ? "" : reviews.requestSummary + ".") Right-click a row to mute it or mark it seen. Pull requests you review are reviewed automatically (Claude, read only); the verdict shows on the row; click it to open the review, with the findings as comments to pick from, a chat about the review and Approve (only when it is safe, after a click and a confirm). Nothing is merged, and nothing is commented without your click and confirm."
     }
 
     private func group(_ title: String, _ prs: [PullRequest]) -> some View {
@@ -395,7 +397,8 @@ struct PullRequestsPanel: View {
                 Text(reviews.status == nil ? "None open" : "—").font(Typo.body()).foregroundStyle(Palette.ink3)
                     .padding(.vertical, 2)
             }
-            ForEach(prs) { pr in row(pr) }
+            ForEach(prs) { pr in row(pr).transition(Motion.listRow) }
+                .animation(Motion.spring(0.35, 0.85), value: prs.map(\.id))
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -407,11 +410,11 @@ struct PullRequestsPanel: View {
             controller.collapse()
             SafeLink.open(url, for: .bitbucket)
         }
-        // A pull request I review opens its review window; the others open on Bitbucket.
+        // A pull request I review opens its review; the others open on Bitbucket.
         let click = {
             if PRReviewStore.supports(pr) {
                 controller.collapse()
-                PRReviewWindowController.shared.show(pr.id)
+                PRReviewWindowController.shared.openPullRequest(id: pr.id)
             } else {
                 open()
             }
@@ -425,7 +428,7 @@ struct PullRequestsPanel: View {
                     .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(RowButtonStyle(hoverKey: key))
-            .help(PRReviewStore.supports(pr) ? "Open the review window" : "Open on bitbucket.org")
+            .help(PRReviewStore.supports(pr) ? "Open the review" : "Open on bitbucket.org")
             .contextMenu { PRMenu(pr: pr, reviews: reviews, open: open) }
 
             HStack(spacing: 6) {
@@ -732,8 +735,8 @@ struct PRRowHover<Content: View>: View {
     }
 }
 
-/// The buttons a row shows under the pointer: the review window, Approve (only when Claude's verdict
-/// is approve, the write token is there and the gate is open; it opens the review window on its
+/// The buttons a row shows under the pointer: the review, Approve (only when Claude's verdict
+/// is approve, the write token is there and the gate is open; it opens the review on its
 /// confirm, nothing is posted from here) and bitbucket.org.
 struct PRRowActions: View {
     var pr: PullRequest
@@ -763,15 +766,15 @@ struct PRRowActions: View {
         let approve = Self.offersApprove(stage: stage, hasWriteToken: auto.hasWriteToken, gateAllows: auto.gate(.approve, for: pr).isAllowed)
         HStack(spacing: 4) {
             if supports {
-                button("doc.text.magnifyingglass", "Open review", "Open the review window") {
+                button("doc.text.magnifyingglass", "Open review", "Open the review") {
                     controller.collapse()
-                    PRReviewWindowController.shared.show(pr.id)
+                    PRReviewWindowController.shared.openPullRequest(id: pr.id)
                 }
             }
             if approve {
                 button("checkmark", "Approve", "Opens the review window on the Approve confirm; nothing is sent until you confirm there", tint: Palette.done) {
                     controller.collapse()
-                    PRReviewWindowController.shared.show(pr.id, confirm: .approve)
+                    PRReviewWindowController.shared.openPullRequest(id: pr.id, confirm: .approve)
                 }
             }
             if let url = pr.url {

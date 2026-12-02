@@ -14,6 +14,8 @@ final class PRHandoff: ObservableObject {
     @Published private(set) var failed = false
     @Published private(set) var loading = false
     @Published private(set) var notice: String?
+    /// The notice says the copy did not (fully) happen: drawn in a warning colour.
+    @Published private(set) var noticeFailed = false
     var me: () -> String? = { nil }
 
     /// The line goes here; a check replaces it so it never touches the real pasteboard.
@@ -56,6 +58,7 @@ final class PRHandoff: ObservableObject {
         guard !loading else { return }
         loading = true
         notice = nil
+        noticeFailed = false
         Task { @MainActor in
             defer { loading = false }
             let result = await read(fallback: folder)
@@ -69,9 +72,11 @@ final class PRHandoff: ObservableObject {
                 try Data(ReviewHandoff.markdown(content).utf8).write(to: url, options: .atomic)
             } catch {
                 notice = "Not copied: the file could not be written"
+                noticeFailed = true
                 return
             }
             Self.writePasteboard(ReviewHandoff.prompt(path: url.path))
+            noticeFailed = result.failed && ref.id > 0
             notice = ReviewHandoff.notice(findings: ReviewHandoff.findings(content.cards).count, comments: content.others.open.count, refreshFailed: result.failed && ref.id > 0)
         }
     }
@@ -97,7 +102,7 @@ final class PRHandoff: ObservableObject {
     }
 }
 
-/// The "Copy for chat" pill and its notice.
+/// The "Copy for chat" button and its notice.
 struct PRCopyForChat: View {
     @ObservedObject var handoff: PRHandoff
     @ObservedObject var store: PRReviewStore
@@ -109,10 +114,11 @@ struct PRCopyForChat: View {
     var body: some View {
         let enabled = ReviewHandoff.canCopy(cards: cards, others: handoff.others) && !handoff.loading
         HStack(spacing: 8) {
-            PRReviewPill(title: handoff.loading ? "Copying…" : "Copy for chat", symbol: "doc.on.clipboard", enabled: enabled) { copy() }
-                .help("Writes the findings still to fix and the open comments of others to one file, and copies one line that points at it. Paste it in the chat where you build this. ⌘⇧C")
+            Button(handoff.loading ? "Copying\u{2026}" : "Copy for chat", systemImage: "doc.on.clipboard") { copy() }
+                .disabled(!enabled)
+                .help("Writes the findings still to fix and the open comments of others to one file, and copies one line that points at it. Paste it in the chat where you build this. \u{2318}\u{21E7}C")
             if let notice = handoff.notice {
-                Text(notice).font(Typo.label()).foregroundStyle(notice.hasPrefix("Not") || notice.contains("could not") ? Palette.waiting : Palette.done).lineLimit(2)
+                Text(notice).foregroundStyle(handoff.noticeFailed ? Color.yellow : Color.green).lineLimit(2)
             }
         }
     }
@@ -128,23 +134,25 @@ struct PROthersSection: View {
     var folder: URL?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("Comments from others").font(Typo.label(.semibold)).foregroundStyle(Palette.ink2)
-                if handoff.loaded && !handoff.others.open.isEmpty { Text("\(handoff.others.open.count)").font(Typo.label()).foregroundStyle(Palette.ink3) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Comments from others").font(.headline)
+                if handoff.loaded && !handoff.others.open.isEmpty { Text("\(handoff.others.open.count) open").foregroundStyle(.secondary) }
                 InfoMark(text: "Open comments on this pull request from other people and bots, with their replies. They go into the file Copy for chat writes. View only: nothing is posted or resolved from here.")
                 Spacer(minLength: 0)
-                PRReviewPill(title: handoff.loading ? "Reading…" : "Refresh", symbol: "arrow.clockwise", enabled: !handoff.loading) { handoff.load(folder: folder) }
+                Button(handoff.loading ? "Reading\u{2026}" : "Refresh", systemImage: "arrow.clockwise") { handoff.load(folder: folder) }
+                    .disabled(handoff.loading)
             }
             if handoff.failed {
-                Text("Comments could not be read from Bitbucket: showing what the review saved.").font(Typo.label()).foregroundStyle(Palette.waiting)
+                Label("Comments could not be read from Bitbucket: showing what the review saved.", systemImage: "exclamationmark.triangle").foregroundStyle(.yellow)
             }
+            Divider()
             if !handoff.loaded {
-                Text("Reading…").font(Typo.label()).foregroundStyle(Palette.ink3)
+                Text("Reading\u{2026}").foregroundStyle(.secondary)
             } else if handoff.others.open.isEmpty {
-                Text("No open comments from others").font(Typo.label()).foregroundStyle(Palette.ink3)
+                Text("No open comments from others").foregroundStyle(.secondary)
             } else {
-                ForEach(handoff.others.open) { PROtherRow(comment: $0) }
+                ForEach(handoff.others.open) { comment in PROtherRow(comment: comment); Divider() }
             }
         }
     }
@@ -154,23 +162,17 @@ private struct PROtherRow: View {
     var comment: HandoffComment
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(comment.author).font(Typo.label(.semibold)).foregroundStyle(Palette.ink)
-                if comment.isBot {
-                    Text("bot").font(Typo.micro(.semibold)).foregroundStyle(Palette.ink2)
-                        .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Palette.chip))
-                }
-                Text(comment.location).font(Typo.label(mono: true)).foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                if !comment.replies.isEmpty {
-                    Text("\(comment.replies.count) repl\(comment.replies.count == 1 ? "y" : "ies")").font(Typo.label()).foregroundStyle(Palette.ink3)
-                }
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Label(comment.author + (comment.isBot ? " (bot)" : ""), systemImage: comment.isBot ? "gearshape" : "person.crop.circle")
+                .frame(width: 190, alignment: .leading).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(comment.text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                Text(comment.location).font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
-            Text(comment.text).font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(comment.replies.isEmpty ? "no replies" : "\(comment.replies.count) repl\(comment.replies.count == 1 ? "y" : "ies")").foregroundStyle(.secondary)
         }
-        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.subcard))
+        .padding(.vertical, 2)
         .ax("\(comment.author)\(comment.isBot ? ", bot" : ""), \(comment.location)", value: comment.text)
     }
 }
@@ -192,13 +194,6 @@ struct PROwnOthersPanel: View {
                 .frame(maxHeight: 240)
         }
         .padding(.horizontal, 14).padding(.bottom, 12)
-        .background(copyShortcut)
         .onAppear { handoff.load(folder: store.record(for: pr).flatMap { store.folder(for: $0.record) }) }
-    }
-
-    private var copyShortcut: some View {
-        Button("Copy for chat") { if ReviewHandoff.canCopy(cards: [], others: handoff.others) { handoff.copy(pr: pr, store: store, session: nil) } }
-            .keyboardShortcut("c", modifiers: [.command, .shift])
-            .opacity(0).frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
     }
 }

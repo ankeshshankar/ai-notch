@@ -62,6 +62,8 @@ final class BuildStore: ObservableObject {
     @Published private(set) var bitbucket = BitbucketSnapshot()
     /// What the section shows, in order.
     @Published private(set) var rows: [BuildRow] = []
+    /// What shows in either scope (the release board's fallback when none of mine show).
+    private(set) var rowsAnyScope: [BuildRow] = []
     /// How many more rows "All" would show, and how many a mute or the branch filter hides.
     @Published private(set) var hiddenByScope = 0
     @Published private(set) var hiddenByFilter = 0
@@ -360,7 +362,7 @@ final class BuildStore: ObservableObject {
         let unmuted = shown.filter { $0.isPinned || !prefs.muted.contains($0.muteKey) }
         let branched = unmuted.filter { $0.isPinned || prefs.branch == nil || $0.branch == prefs.branch }
         let scoped = branched.filter { $0.isPinned || prefs.scope == .all || $0.isMine }
-        let ordered = scoped.sorted { a, b in
+        func order(_ a: BuildRow, _ b: BuildRow) -> Bool {
             func rank(_ r: BuildRow) -> Int {
                 switch r.state {
                 case .running: return 0
@@ -373,6 +375,8 @@ final class BuildStore: ObservableObject {
             if rank(a) != rank(b) { return rank(a) < rank(b) }
             return (a.finishedAt ?? a.startedAt) > (b.finishedAt ?? b.startedAt)
         }
+        let ordered = scoped.sorted(by: order)
+        rowsAnyScope = branched.sorted(by: order)
         if ordered != rows { rows = ordered }
         let hidden = branched.count - scoped.count
         if hidden != hiddenByScope { hiddenByScope = hidden }
