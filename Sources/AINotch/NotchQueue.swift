@@ -37,6 +37,23 @@ struct NotchQueue: Equatable {
         var line: String
         /// Takes a note (a Claude Code session the hooks cover).
         var takesReply: Bool
+        /// Its live subagents, newest-first as the session lists them (finished ones are not here).
+        var subs: [Sub] = []
+    }
+    struct Sub: Equatable, Identifiable {
+        var id: String
+        var type: String
+        var desc: String?
+        /// The tool it runs now, or "thinking\u{2026}" / "quiet".
+        var tool: String
+        var quiet = false
+        var since: Double
+    }
+    struct Idle: Equatable, Identifiable {
+        var id: String
+        var name: String
+        var kind: String
+        var since: Double
     }
 
     var prod: Prod?
@@ -45,6 +62,8 @@ struct NotchQueue: Equatable {
     var builds: [Failed] = []
     var warnings: [Warning] = []
     var running: [Run] = []
+    /// Open sessions with no turn running (their process is alive).
+    var idle: [Idle] = []
     /// Reviews at work: their own section, not a needs-you item.
     var reviewing = 0
     /// Prod's level in words for the quiet line; nil when Prod is off.
@@ -69,6 +88,13 @@ struct NotchQueue: Equatable {
 
     /// The reply field's target: the first running session that takes a note.
     var replyTarget: Run? { running.first { $0.takesReply } }
+}
+
+/// A running subagent as one inline line: what it runs now, or that it is thinking or quiet.
+func liveSub(_ agent: AgentNow, activity: Double?, now: Double) -> NotchQueue.Sub {
+    let quiet = agent.current == nil && activity.map { now - $0 > 90 } == true
+    return .init(id: agent.id, type: agent.type, desc: agent.description,
+                 tool: agent.current?.shortName ?? (quiet ? "quiet" : "thinking\u{2026}"), quiet: quiet, since: agent.startedAt)
 }
 
 @MainActor
@@ -107,12 +133,17 @@ extension NotchQueue {
         if vpn.showsSlot { q.warnings.append(.init(id: "vpn", symbol: "lock.shield.fill", title: "VPN dropped", detail: "Bitbucket and the dev cluster are unreachable")) }
         if machine.showsSlot { q.warnings.append(.init(id: "memory", symbol: "memorychip.fill", title: "Memory is high", detail: "Close something heavy before it slows everything down")) }
         let asking = Set(q.asks.map { $0.pending.request.session })
-        for s in store.sessions where (s.phase == .working || s.phase == .waiting) && !(s.phase == .waiting && asking.contains(s.id)) {
+        let listed = store.listed
+        for s in listed where (s.phase == .working || s.phase == .waiting) && !(s.phase == .waiting && asking.contains(s.id)) {
             let tool = s.current.map { $0.shortName }
             let since = s.turnStartedAt.map { elapsed(max(0, now - $0)) }
             q.running.append(.init(id: s.id, name: store.title(of: s), kind: s.kind.name,
                                    line: [s.phase == .waiting ? "Waiting" : tool, since].compactMap { $0 }.joined(separator: " \u{00B7} "),
-                                   takesReply: AgentControls.kind(of: s) == .hooked))
+                                   takesReply: AgentControls.kind(of: s) == .hooked,
+                                   subs: s.runningAgents.map { liveSub($0, activity: store.agentActivity[$0.id], now: now) }))
+        }
+        for s in listed where s.phase == .idle && store.isOpen(s) {
+            q.idle.append(.init(id: s.id, name: store.title(of: s), kind: s.kind.name, since: s.finishedAt ?? s.updatedAt))
         }
         if prod.isOn {
             switch prod.level {
@@ -151,7 +182,10 @@ enum NotchFixture {
         case "closed-working": s.dots = [.working, .working]; s.pose = .focused; s.busy = true
         case "closed-done": s.dots = [.idle]; s.slot = .done; s.pose = .celebrate
         case "open-needs-you": s.dots = [.working, .waiting]; s.slot = .prodAlert; s.attention = .alarm; s.pose = .alarmed; s.corner = .prod
-        case "open-quiet", "open-reviewing", "open-reviewing-collapsed", "closed-reviewing": s.dots = [.working, .working, .working]; s.pose = .focused; s.busy = true
+        case _ where name.contains("agents"):
+            s.dots = [.working, .working]; s.pose = .focused; s.busy = true
+            s.agents = name == "closed-agents" ? 5 : AgentsFixture.heavy(name) ? AgentsFixture.heavyCount : AgentsFixture.lightCount
+        case "open-quiet", "open-reviewing", "open-reviewing-collapsed", "closed-reviewing", "open-reviewing-quiet", "closed-reviewing-quiet": s.dots = [.working, .working, .working]; s.pose = .focused; s.busy = true
         case "open-machine": s.dots = [.working, .working]; s.slot = .vpnDropped; s.attention = .alarm; s.pose = .alarmed
         default: return nil
         }
@@ -165,6 +199,7 @@ enum NotchFixture {
             .init(id: "f1", name: "ai-notch", kind: "Claude Code", line: "Editing \u{00B7} 2m10s", takesReply: true),
             .init(id: "f2", name: "api-service", kind: "Cursor", line: "Running tests \u{00B7} 41s", takesReply: true),
         ]
+        if name.contains("agents") { return AgentsFixture.queue(name) }
         if hasReview {
             q.reviewing = 1
             q.running = [
@@ -216,6 +251,9 @@ struct NotchBody: View {
     @ObservedObject var looks = EffectsPrefs.shared
 
     @State private var detailId: String?
+    @State private var moreAgents: Set<String> = []
+    @State private var idleOpen = false
+    private static let inlineAgents = 4
     @State private var headerHeight: CGFloat = 40
     @State private var replyText = ""
     @State private var replySent = false
@@ -346,6 +384,7 @@ struct NotchBody: View {
                 PRReviewWindowController.shared.openPullRequest(id: id)
             }
             if !q.running.isEmpty { runningList(q) }
+            if !q.idle.isEmpty { idleList(q) }
         }
     }
 
@@ -397,6 +436,7 @@ struct NotchBody: View {
     private func runningList(_ q: NotchQueue) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Running \u{00B7} \(q.running.count)").font(Typo.label(.semibold)).foregroundStyle(Palette.ink3).padding(.top, 14).padding(.bottom, 2)
+                .onAppear { if NotchFixture.name?.hasSuffix("expanded") == true, let first = q.running.first { moreAgents.insert(first.id) } }
             ForEach(q.running) { run in
                 let session = store.sessions.first { $0.id == run.id }
                 VStack(alignment: .leading, spacing: 6) {
@@ -406,7 +446,7 @@ struct NotchBody: View {
                         Text(run.kind).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1)
                         Text(run.line).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1).monospacedDigit()
                         Spacer(minLength: 8)
-                        if session != nil {
+                        if session != nil || NotchFixture.isOn {
                             Button { withAnimation(.dashSnappy) { detailId = detailId == run.id ? nil : run.id } } label: {
                                 Image(systemName: detailId == run.id ? "chevron.up" : "chevron.down")
                             }
@@ -417,13 +457,89 @@ struct NotchBody: View {
                             if let session { controller.collapse(); Jump.to(session) }
                         } label: { Label("Jump to window", systemImage: "arrow.up.forward.square") }
                             .buttonStyle(.plain).foregroundStyle(Palette.ink3).font(Typo.body())
-                            .disabled(session == nil)
+                            .disabled(session == nil && !NotchFixture.isOn)
                     }
+                    agentLines(run)
                     if detailId == run.id, let session { details(session, title: run.name) }
                 }
                 .padding(.vertical, 4).padding(.horizontal, 2)
             }
         }
+    }
+
+    /// One line per live subagent under its session: the first few, the rest behind "+N more agents".
+    @ViewBuilder private func agentLines(_ run: NotchQueue.Run) -> some View {
+        if !run.subs.isEmpty {
+            let all = moreAgents.contains(run.id)
+            let shown = all ? run.subs : Array(run.subs.prefix(Self.inlineAgents))
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(shown) { sub in
+                    HStack(spacing: 8) {
+                        Spinner(size: 9)
+                        Text(sub.type).font(Typo.label(.semibold)).foregroundStyle(Palette.ink).lineLimit(1).fixedSize()
+                        if let desc = sub.desc { Text(desc).font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(1) }
+                        Spacer(minLength: 6)
+                        Text(sub.quiet ? "quiet" : sub.tool).font(Typo.label()).foregroundStyle(sub.quiet ? Palette.waiting : Palette.ink3).lineLimit(1)
+                        Text(elapsed(max(0, store.now - sub.since))).font(Typo.label(.medium).monospacedDigit()).foregroundStyle(Palette.claude)
+                            .frame(width: 46, alignment: .trailing)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.subcard))
+                }
+                if run.subs.count > Self.inlineAgents {
+                    Button {
+                        withAnimation(.dashSnappy) { if all { moreAgents.remove(run.id) } else { moreAgents.insert(run.id) } }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(all ? "Show fewer" : "+\(run.subs.count - Self.inlineAgents) more agents").font(Typo.label(.medium))
+                            Image(systemName: all ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundStyle(Palette.claude).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).padding(.leading, 8)
+                    .accessibilityLabel(all ? "Show fewer agents" : "Show all \(run.subs.count) agents")
+                }
+            }
+            .padding(.leading, 24)
+        }
+    }
+
+    /// Open sessions with no turn running: one collapsed line, the list behind it.
+    private func idleList(_ q: NotchQueue) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { withAnimation(.dashSnappy) { idleOpen.toggle() } } label: {
+                HStack(spacing: 8) {
+                    Text("Idle \u{00B7} \(q.idle.count)").font(Typo.label(.semibold)).foregroundStyle(Palette.ink3)
+                    if !idleOpen {
+                        Text(q.idle.map(\.name).joined(separator: " \u{00B7} ")).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: idleOpen ? "chevron.up" : "chevron.down").foregroundStyle(Palette.ink3)
+                }
+                .padding(.top, 14).padding(.bottom, 2).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(idleOpen ? "Hide idle sessions" : "Show idle sessions")
+            if idleOpen {
+                ForEach(q.idle) { row in
+                    let session = store.sessions.first { $0.id == row.id }
+                    HStack(spacing: 10) {
+                        Circle().strokeBorder(Palette.ink3, lineWidth: 1.2).frame(width: 12, height: 12).padding(.horizontal, 1)
+                        Text(row.name).font(.body.weight(.semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                        Text(row.kind).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1)
+                        Text("idle " + elapsed(max(0, store.now - row.since))).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1).monospacedDigit()
+                        Spacer(minLength: 8)
+                        Button {
+                            if let session { controller.collapse(); Jump.to(session) }
+                        } label: { Label("Jump to window", systemImage: "arrow.up.forward.square") }
+                            .buttonStyle(.plain).foregroundStyle(Palette.ink3).font(Typo.body())
+                            .disabled(session == nil && !NotchFixture.isOn)
+                    }
+                    .padding(.vertical, 4).padding(.horizontal, 2)
+                }
+            }
+        }
+        .onAppear { if NotchFixture.name?.hasSuffix("idle-open") == true { idleOpen = true } }
     }
 
     /// The old row's full card: usage, subagents, pull request, CI, with its pause, stop and note controls.

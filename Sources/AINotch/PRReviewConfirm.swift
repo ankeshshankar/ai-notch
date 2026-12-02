@@ -19,6 +19,7 @@ struct PRReviewConfirm: View {
         case .resolve(let id): return session?.card(id) != nil
         case .thread(_, let id): return session?.replies.thread(id) != nil
         case .action, .branch, .lessons: return true
+        case .hard: return store.canHardReview(pr)
         case .override: return session != nil && store.overrideGate(for: pr, session: session).info != nil
         }
     }
@@ -115,7 +116,27 @@ struct PRReviewConfirm: View {
         case .thread(let action, let id): threadBody(action, id)
         case .override: overrideBody
         case .branch, .lessons: EmptyView()
+        case .hard: hardBody
         }
+    }
+
+    /// Hard review: what is cleared, what stays. Nothing is deleted until the button.
+    @ViewBuilder private var hardBody: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "arrow.counterclockwise.circle.fill").font(.system(size: 30)).foregroundStyle(.red).symbolRenderingMode(.hierarchical)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Hard review?").font(.headline)
+                Text("\(repoLine) is reviewed again from scratch. Nothing is sent to Bitbucket.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        Divider()
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Cleared \u{00B7} for every reviewed commit of this PR", systemImage: "trash").font(.subheadline.weight(.semibold))
+            Text("Earlier results: cards, gate, report and the review chat.").foregroundStyle(.secondary)
+            Label("Kept", systemImage: "checkmark.circle").font(.subheadline.weight(.semibold)).padding(.top, 4)
+            Text("Comments already posted on Bitbucket, and your lessons.").foregroundStyle(.secondary)
+        }
+        buttons("Clear and review", enabled: true) { model.overlay = nil; model.hardReview(pr) }
     }
 
     // MARK: The eight

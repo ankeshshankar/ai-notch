@@ -135,6 +135,9 @@ public struct ReviewLive: Sendable, Equatable {
     public init() {}
 
     public var lastStepAt: Double? { stepTimes.last }
+    /// Newest tool call of the main session or of any helper session, never trimmed like `stepTimes`: a run silent for
+    /// longer than the kept window still knows when it last did something.
+    public var lastActivityAt: Double?
 }
 
 /// What a tool call is called in the view: "reading cron.service.ts", "searching", "running git".
@@ -234,6 +237,7 @@ public final class ReviewLiveTracker: @unchecked Sendable {
             all += stamps
         }
         live.stepTimes = all.sorted()
+        live.lastActivityAt = ([main.agent.lastAt] + files.values.map(\.agent.lastAt)).filter { $0 > 0 }.max()
         live.mainEnded = main.agent.ended
         live.mainLastAt = main.agent.lastAt > 0 ? main.agent.lastAt : nil
         live.mainSteps = main.agent.steps

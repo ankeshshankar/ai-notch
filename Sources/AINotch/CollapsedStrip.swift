@@ -202,6 +202,8 @@ struct StripState: Equatable {
     var hasSessions = false
     var waiting = 0
     var busy = false
+    /// Subagents running in the listed sessions.
+    var agents = 0
     var accent: AgentKind?
     var lastDoneAt: Double = 0
     var corner: Corner?
@@ -252,11 +254,12 @@ extension StripState {
         // a build failed); just finished (a turn, or a build that passed); working; asleep.
         let alarm = sessionFailed || i.vpnSlot || i.memorySlot || i.prodOpenAlert || i.prodUnseenAlert || i.buildsHasUnseenFailure || attention == .alarm
         let celebrating = slot == .done || i.buildPassedRecently
-        state.pose = PetPose.resolve(waiting: waiting > 0, alarm: alarm, celebrating: celebrating, working: !working.isEmpty || i.runningAgents > 0 || i.buildsActive > 0)
+        state.pose = PetPose.resolve(waiting: waiting > 0, alarm: alarm, celebrating: celebrating, working: !working.isEmpty || i.runningAgents > 0 || i.buildsActive > 0 || i.review != nil)
         state.attention = attention
         state.hasSessions = !i.sessions.isEmpty
         state.waiting = waiting
-        state.busy = !working.isEmpty || i.runningAgents > 0 || i.buildsActive > 0
+        state.busy = !working.isEmpty || i.runningAgents > 0 || i.buildsActive > 0 || i.review != nil
+        state.agents = i.runningAgents
         state.accent = working.first?.kind
         state.lastDoneAt = i.lastDoneAt
         state.corner = i.prodOpenAlert && !i.prodSnoozed ? .prod : i.memoryDot ? .memory : nil
@@ -303,10 +306,11 @@ final class StripModel: ObservableObject {
 
     private func inputs() -> StripInputs {
         var i = StripInputs()
-        i.sessions = store.sessions
+        // A review's own session is the Reviewing chip, not a dot or an agent count.
+        i.sessions = store.listed
         i.now = store.now
         i.lastDoneAt = store.lastDoneAt
-        i.runningAgents = store.runningAgents
+        i.runningAgents = i.sessions.reduce(0) { $0 + $1.runningAgents.count }
         i.buildsActive = builds.activeCount
         i.buildsHasUnseenFailure = builds.hasUnseenFailure
         i.buildPassedRecently = builds.rows.contains { $0.state == .succeeded && store.now - ($0.finishedAt ?? 0) < StripState.justDoneFor }
@@ -336,13 +340,17 @@ struct ClosedStatus: Equatable {
     var opensQueue = true
     /// A ring that turns beside the text (a review at work).
     var spinning = false
+    /// The review is silent: an amber chip with a still pause mark (it does not turn).
+    var quiet = false
 }
 
 enum ClosedStrip {
     /// "2 running", else "Done" right after a finish, else the builds, else "Idle".
     static func leftText(_ s: StripState) -> String {
         let running = s.dots.filter { $0 == .working || $0 == .waiting }.count
-        if running > 0 { return "\(running) running" }
+        let agents = s.agents > 0 ? (s.agents == 1 ? "1 agent" : "\(s.agents) agents") : nil
+        if running > 0 { return ["\(running) running", agents].compactMap { $0 }.joined(separator: " \u{00B7} ") }
+        if let agents, s.slot != .done, s.builds == 0 { return agents }
         if s.slot == .done { return "Done" }
         if s.builds > 0 { return s.builds == 1 ? "1 build" : "\(s.builds) builds" }
         return "Idle"
@@ -365,7 +373,7 @@ enum ClosedStrip {
             // A prod alert that has been seen is still open: say so until it clears.
             if s.corner == .prod { return ClosedStatus(text: "Prod alert", symbol: "xmark.octagon.fill", tone: .red) }
             // A review at work: the quietest chip, only when nothing else is on the strip.
-            return s.review.map { ClosedStatus(text: $0, symbol: "circle.dotted", tone: .accent, spinning: true) }
+            return s.review.map { ClosedStatus(text: $0, symbol: "circle.dotted", tone: .accent, spinning: true, quiet: $0.hasPrefix(NotchReviewRuns.quietChipPrefix)) }
         }
     }
 
@@ -380,9 +388,12 @@ enum ClosedStrip {
     // hardware notch is), as wide as the longer side needs.
     static let floor: CGFloat = 104
     static let cap: CGFloat = 156
+    /// "2 running \u{00B7} 5 agents" needs more than the usual cap.
+    static let capWithAgents: CGFloat = 200
     static let leadingPad: CGFloat = 14, trailingPad: CGFloat = 10, petGap: CGFloat = 6
     static let petWidth: CGFloat = 22
     static let textFont = NSFont.preferredFont(forTextStyle: .callout)
+    static let bodyBold = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .regular), weight: .semibold)
     static let buttonFont = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .small), weight: .medium)
 
     static func textWidth(_ text: String, _ font: NSFont) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: font]).width) }
@@ -394,11 +405,13 @@ enum ClosedStrip {
     /// A small prominent button: its icon, a gap, the words, and the button's own padding.
     static func statusWidth(_ status: ClosedStatus?) -> CGFloat {
         guard let status else { return 0 }
+        // A review chip is set in the body font, with its own padding: mark, gap, words, 20 of padding.
+        if status.spinning { return trailingPad + 11 + 6 + textWidth(status.text, bodyBold) + 20 + 4 }
         return trailingPad + 14 + 6 + textWidth(status.text, buttonFont) + 22
     }
 
     static func wing(_ s: StripState, petOn: Bool) -> CGFloat {
-        min(cap, max(floor, leftWidth(s, petOn: petOn), statusWidth(status(s)))).rounded(.up)
+        min(s.agents > 0 || status(s)?.quiet == true ? capWithAgents : cap, max(floor, leftWidth(s, petOn: petOn), statusWidth(status(s)))).rounded(.up)
     }
 }
 
@@ -438,15 +451,20 @@ struct RightWing: View, Equatable {
     var body: some View {
         if let status, status.spinning {
             // A review at work: a quiet chip (dark fill, warm outline, a turning ring), not a call to act.
+            let tone = status.quiet ? Palette.waiting : Palette.claudeHue
             Button(action: open) {
                 HStack(spacing: 6) {
-                    LoopLayer(kind: .spinner(lineWidth: 1.8), color: Palette.claudeNS, animated: !Motion.reduce).frame(width: 11, height: 11)
+                    if status.quiet {
+                        Image(systemName: "pause.circle.fill").font(.system(size: 11)).frame(width: 11, height: 11).decorative()
+                    } else {
+                        LoopLayer(kind: .spinner(lineWidth: 1.8), color: Palette.claudeNS, animated: !Motion.reduce).frame(width: 11, height: 11)
+                    }
                     Text(status.text).font(Typo.body(.semibold, digits: true))
                 }
-                .foregroundStyle(Palette.claudeHue)
+                .foregroundStyle(tone)
                 .padding(.horizontal, 10).padding(.vertical, 3)
-                .background(Capsule().fill(Palette.claudeHue.opacity(0.14)))
-                .overlay(Capsule().strokeBorder(Palette.claudeHue.opacity(0.5), lineWidth: 1))
+                .background(Capsule().fill(tone.opacity(0.14)))
+                .overlay(Capsule().strokeBorder(tone.opacity(0.5), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .lineLimit(1)

@@ -50,10 +50,17 @@ struct PRListColumn: View {
     @ObservedObject var store: PRReviewStore
     @ObservedObject var list: PRListSource
     var query: String
+    @ObservedObject private var progress = ReviewProgressCenter.shared
+    /// Moves every 30 s so a silent review's "quiet 12m" keeps counting while nothing else changes.
+    @State private var now = Date().timeIntervalSince1970
 
     private func line(_ pr: PullRequest) -> ReviewStateLine {
         let found = store.record(for: pr)
-        return ReviewStateVocabulary.line(record: found?.record, outdated: found?.outdated ?? false, own: pr.role == .mine)
+        let base = ReviewStateVocabulary.line(record: found?.record, outdated: found?.outdated ?? false, own: pr.role == .mine)
+        if base.kind == .reviewing, let seconds = progress.quietSeconds(of: found?.record, now: now) {
+            return ReviewStateLine(kind: .reviewing, word: "Reviewing", detail: "quiet \(ReviewProgress.short(Double(seconds)))", symbol: "pause.circle.fill", status: .warn)
+        }
+        return base
     }
 
     private func matches(_ pr: PullRequest) -> Bool {
@@ -109,6 +116,7 @@ struct PRListColumn: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) { footer(count: count) }
             }
         }
+        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { now = $0.timeIntervalSince1970 }
     }
 
     private func footer(count: Int) -> some View {

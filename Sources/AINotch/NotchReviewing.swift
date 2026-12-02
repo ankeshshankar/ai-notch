@@ -66,9 +66,35 @@ final class NotchReviewRuns: ObservableObject {
         for key in held.subtracting(keys) { center.release(key: key); held.remove(key) }
     }
 
+    nonisolated static let quietChipPrefix = "Review quiet"
+
+    /// The pull request a run belongs to, when it is listed.
+    private func pullRequest(_ run: Run) -> PullRequest? {
+        guard let reviews else { return nil }
+        return (reviews.toReview + reviews.mine + PRReviewStore.branchPRs(in: reviews.autoReview.ledger)).first { $0.ref.key == run.key }
+    }
+
+    /// "Stop review" on a silent run: the run is stopped, whatever commit it is on.
+    func stop(_ run: Run) {
+        guard let pr = pullRequest(run) else { return }
+        reviews?.autoReview.stopRunning(pr)
+    }
+
+    /// "Restart review": offered only while the listed head is the run's own commit.
+    func canRestart(_ run: Run) -> Bool { NotchFixture.hasReview || pullRequest(run)?.head == run.record.head }
+
+    func restart(_ run: Run) {
+        guard let pr = pullRequest(run), pr.head == run.record.head else { return }
+        reviews?.autoReview.restart(pr)
+    }
+
     /// The closed strip's chip: one review shows its reviewers done of all, several show their count.
     var chip: String? {
         guard let first = runs.first else { return nil }
+        let center = ReviewProgressCenter.shared
+        // Any run silent for ten minutes or more shows as one amber chip.
+        let quiet = runs.compactMap { center.quietSeconds(of: $0.record) }.max()
+        if let quiet { return "\(Self.quietChipPrefix) \(max(1, quiet / 60))m" }
         if runs.count > 1 { return "\(runs.count) reviews" }
         return "Review " + (ReviewProgressCenter.shared.progress[first.key]?.shortCount ?? "\u{2026}")
     }
@@ -79,15 +105,16 @@ final class NotchReviewRuns: ObservableObject {
     private static func fixtureRuns() -> [Run] {
         let ref = PullRequestRef(workspace: "acme", repo: "web-app", id: 118)
         let now = Date().timeIntervalSince1970
-        var record = ReviewRecord(key: ref.key, head: "a1b2c3d4e5f6", phase: .reviewing, auto: true, queuedAt: now - 500)
-        record.startedAt = now - 480
+        let quiet = NotchFixture.name?.hasSuffix("-quiet") == true
+        var record = ReviewRecord(key: ref.key, head: "a1b2c3d4e5f6", phase: .reviewing, auto: true, queuedAt: quiet ? now - 1700 : now - 500)
+        record.startedAt = quiet ? now - 1680 : now - 480
         let temp = FileManager.default.temporaryDirectory
         let folder = temp.appendingPathComponent("ai-notch-notch-review", isDirectory: true)
-        if let scenario = ReviewLiveFixture.named("many") {
+        if let scenario = ReviewLiveFixture.named(quiet ? "quiet12" : "many") {
             let transcript = ReviewLiveFixture.write(scenario, folder: folder, transcriptDir: temp.appendingPathComponent("ai-notch-notch-review-live", isDirectory: true), now: now).path
             if let sessions = ProcessInfo.processInfo.environment["CLAUDE_NOTCH_SESSIONS"], !sessions.isEmpty {
                 try? FileManager.default.createDirectory(atPath: sessions, withIntermediateDirectories: true)
-                let data = ReviewProgressFixture.sessionJSON(title: ReviewProgressCenter.title(record) ?? "", startedAt: now - 480, updatedAt: now, tool: "Read", agentsRunning: 3, transcript: transcript)
+                let data = ReviewProgressFixture.sessionJSON(title: ReviewProgressCenter.title(record) ?? "", startedAt: now - 480, updatedAt: quiet ? now - 720 : now, tool: "Read", agentsRunning: 3, transcript: transcript)
                 try? data.write(to: URL(fileURLWithPath: sessions).appendingPathComponent("preview-review.json"))
             }
         }
@@ -104,28 +131,35 @@ struct NotchReviewingSection: View {
 
     var body: some View {
         if !runs.runs.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Reviewing \u{00B7} \(runs.runs.count)").font(Typo.label(.semibold)).foregroundStyle(Palette.ink3).padding(.top, 14).padding(.bottom, 2)
-                ForEach(runs.runs) { run in
-                    row(run, progress: center.progress[run.key])
+            // A plain 30 s schedule (no animation): a silent run's minutes keep counting while nothing else changes.
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Reviewing \u{00B7} \(runs.runs.count)").font(Typo.label(.semibold)).foregroundStyle(Palette.ink3).padding(.top, 14).padding(.bottom, 2)
+                    ForEach(runs.runs) { run in
+                        row(run, progress: center.progress[run.key], quiet: center.quietSeconds(of: run.record, now: context.date.timeIntervalSince1970))
+                    }
                 }
             }
-            .onAppear { if NotchFixture.name == "open-reviewing-collapsed" { collapsed = Set(runs.runs.map(\.key)) } }
+            .onAppear { if NotchFixture.name == "open-reviewing-collapsed" || NotchFixture.name?.hasSuffix("reviewing-folded") == true { collapsed = Set(runs.runs.map(\.key)) } }
         }
     }
 
     private func isOpen(_ run: NotchReviewRuns.Run) -> Bool { !collapsed.contains(run.key) }
 
-    private func row(_ run: NotchReviewRuns.Run, progress: ReviewProgress?) -> some View {
+    private func row(_ run: NotchReviewRuns.Run, progress: ReviewProgress?, quiet: Int?) -> some View {
         let expanded = isOpen(run)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Button { open(run) } label: {
                     HStack(spacing: 10) {
-                        Spinner(color: Palette.claudeNS, size: 14)
+                        if quiet != nil {
+                            Image(systemName: "pause.circle.fill").font(.system(size: 14)).foregroundStyle(Palette.waiting).frame(width: 14, height: 14).decorative()
+                        } else {
+                            Spinner(color: Palette.claudeNS, size: 14)
+                        }
                         Text(run.title).font(.body.weight(.semibold)).foregroundStyle(Palette.ink).lineLimit(1)
                         Spacer(minLength: 8)
-                        badge(run, progress: progress)
+                        badge(run, progress: progress, quiet: quiet)
                     }
                     .contentShape(Rectangle())
                 }
@@ -139,21 +173,43 @@ struct NotchReviewingSection: View {
                 .help("The reviewer agents")
                 .accessibilityLabel(expanded ? "Hide reviewers" : "Show reviewers")
             }
+            if let quiet { quietLine(run, seconds: quiet, step: progress?.current?.title ?? "Review") }
             if expanded { agents(run, progress: progress) }
         }
         .padding(.vertical, 4).padding(.horizontal, 2)
     }
 
     /// "Reviewing · 8m · 2/33", the dashboard row's own badge.
-    private func badge(_ run: NotchReviewRuns.Run, progress: ReviewProgress?) -> some View {
+    private func badge(_ run: NotchReviewRuns.Run, progress: ReviewProgress?, quiet: Int?) -> some View {
+        if let quiet {
+            return AnyView(Text("Quiet \u{00B7} \(max(1, quiet / 60))m")
+                .font(Typo.label(.semibold, digits: true)).foregroundStyle(Palette.waiting)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Capsule().fill(Palette.waiting.opacity(0.14))))
+        }
         let started = run.record.startedAt ?? run.record.queuedAt
-        return TimelineView(.periodic(from: .now, by: 30)) { context in
+        return AnyView(TimelineView(.periodic(from: .now, by: 30)) { context in
             let minutes = max(0, Int((context.date.timeIntervalSince1970 - started) / 60))
             Text("Reviewing \u{00B7} \(minutes)m" + (progress?.shortCount.map { " \u{00B7} \($0)" } ?? ""))
                 .font(Typo.label(.semibold, digits: true)).foregroundStyle(Palette.claude)
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(Capsule().fill(Palette.claude.opacity(0.14)))
+        })
+    }
+
+    /// The silent run's amber line with its two buttons (plain clicks, no key).
+    private func quietLine(_ run: NotchReviewRuns.Run, seconds: Int, step: String) -> some View {
+        let long = Double(seconds) >= ReviewNotice.longAfter
+        let span = seconds >= 3600 ? "\(seconds / 3600)h \(seconds % 3600 / 60)m" : "\(max(1, seconds / 60)) min"
+        return HStack(spacing: 8) {
+            Text((long ? "Looks stuck \u{00B7} no activity for " : "No activity for ") + span + " \u{00B7} last step: \(step)")
+                .font(Typo.body()).foregroundStyle(Palette.waiting).lineLimit(1)
+            InfoMark(text: "Nothing was written for this long. A very large pull request can be slow, so this is a heads-up, not an error. Stop ends the run. Restart stops it and reviews the same commit again; the stopped run's reviewer reports are not reused. Nothing restarts by itself.")
+            Spacer(minLength: 6)
+            Button("Stop") { runs.stop(run) }.buttonStyle(.bordered).controlSize(.small).focusable(false)
+            if runs.canRestart(run) { Button("Restart") { runs.restart(run) }.buttonStyle(.borderedProminent).controlSize(.small).tint(Palette.waiting).focusable(false) }
         }
+        .padding(.leading, 24)
     }
 
     @ViewBuilder private func agents(_ run: NotchReviewRuns.Run, progress: ReviewProgress?) -> some View {

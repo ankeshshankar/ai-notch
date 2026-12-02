@@ -7,6 +7,7 @@
   (`screencapture -x -R x,y,w,h out.png`); kill it afterwards. With the panel 470 wide, its window
   top is at `screen.midY + 300` (AppKit), i.e. y ≈ 284 on a 1169-tall screen.
 - `AINotch --preview --collapsed` — the collapsed strip in the same place, for wing screenshots.
+- `AINotch --preview --notch-state <name>` with `open-agents`, `open-agents-heavy-reviewing`, `open-agents-heavy-reviewing-folded`, `open-agents-heavy-expanded`, `open-agents-idle`, `open-agents-idle-open` (running sessions with live subagent lines, the "Idle · N" line) or, with `--collapsed`, `closed-agents` ("N running · M agents").
 - `AINotch --preview --glass` — the body as glass (Setup → Effects → Glass) whatever is saved.
 - `AINotch --preview --hover` — the strip in the same place that opens on hover, closes when the
   pointer leaves and stays open when pinned, like the real notch: for testing the pin and
@@ -83,10 +84,11 @@
   show sample pull requests linked to sessions named `alpha` to `epsilon` (make them with the hook
   as `scripts/dev/ci-screenshots.sh` does) instead of the real ones. Set
   `CLAUDE_NOTCH_BUILDS_CONFIG` to a file holding `{}` to keep the preview off Datadog's Keychain item.
+- `AINotch --dashboard-window-check` — the dashboard window keeps `.fullScreenPrimary` (a real full-screen window), never shown.
 - `AINotch --review-selfcheck` — the review window's posting and cards on a dry run (nothing is
   sent): inline and general comment requests, the card defaults, a duplicate on the same line,
   blocked wording, one post per card, the approve request; exits 1 on any failure.
-  `AINotch --review-window-preview --long-list [--search text] [--fold all|none] [--hover number] [--select number] [--dark|--light]` (28 + 2 pull requests in every state, 2 pinned, 3 recent; settings are the preview's own) ; `AINotch --review-window-preview [--select N] [--overlay post|approve|changes|thread|resolveall|lessons] [--replies] [--gates] [--progress gather|reviewers|final|followup|failed|small|large|stalled|closing|second|tilefail] [--lessons] [--resolve-all (with --followup) [--nothing-to-resolve]] [--rereview-failed] [--refused] [--snapshot out.png] [--size WxH]`
+  `AINotch --review-window-preview --long-list [--search text] [--fold all|none] [--hover number] [--select number] [--dark|--light]` (28 + 2 pull requests in every state, 2 pinned, 3 recent; settings are the preview's own) ; `AINotch --review-window-preview [--select N] [--overlay post|approve|changes|thread|resolveall|lessons|hard] [--hard] [--width N] [--replies] [--gates] [--progress gather|reviewers|final|followup|failed|small|large|stalled|closing|second|tilefail] [--lessons] [--resolve-all (with --followup) [--nothing-to-resolve]] [--rereview-failed] [--refused] [--snapshot out.png] [--size WxH]`
   opens the review window on made-up pull requests; it refuses to run unless
   `CLAUDE_NOTCH_REVIEWS` and `CLAUDE_NOTCH_REVIEW_LEDGER` point at a scratch folder and
   `AI_NOTCH_REVIEW_DRYRUN=1`. `--gates` also gives PR 214 a pre-existing card and a Follow-ups list; `--rereview-failed` gives it a re-review of the same commit that failed (the first result stays, with the reason and Re-review); `--refused` gives PRs 207 (every file read) and 199 (files unread) one refused Bash call; `--nothing-to-resolve` (with `--resolve-all`) leaves a fix not confirmed and no reply read fixed, so the Resolve pill is greyed with its reason. The last six `--progress` names write a made-up run (a folder, a main transcript and one session file per reviewer, in a temp folder): 6 files, 168 files with 16 reviewers, no activity for 2m, finished and closing, second passes, a failed reviewer. `AINotch --progress-replay <review folder> <session transcript>` opens only the progress view of an existing run as it stood when its files were last written (read only, nothing started or sent; the preview guard applies). `AINotch --review-full-live <workspace> <repo> <pr> <head> <folder> [--replay-blind]` runs one real full review

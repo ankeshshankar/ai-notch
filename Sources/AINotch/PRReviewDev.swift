@@ -156,6 +156,7 @@ enum PRReviewDev {
             await selfCheckLessons(scratch: scratch, expect: expect)
             await selfCheckHandoff(scratch: scratch, expect: expect)
             await selfCheckQueue(expect: expect)
+            selfCheckHard(expect: expect)
             selfCheckOrphans(scratch: scratch, expect: expect)
             await selfCheckSharedWorktree(scratch: scratch, expect: expect)
             done = true
@@ -760,6 +761,8 @@ enum PRReviewDev {
                     previewTranscript = ReviewLiveFixture.write(scenario, folder: folder, transcriptDir: dir, now: now()).path
                     previewQuiet = scenario.quietFor
                     if scenario.closing { record.startedAt = now() - 1260 }
+                    if scenario.quietFor >= 600 { record.startedAt = now() - scenario.quietFor - 900 }
+                    if stage == "normal" { record.startedAt = now() - 1260 }
                 } else {
                     let map: [String: ReviewProgressFixture.Stage] = ["gather": .gather, "reviewers": .halfDone, "final": .finalCheck, "failed": .halfDone]
                     ReviewProgressFixture.writeFull(map[stage] ?? .halfDone, to: folder)
@@ -817,7 +820,7 @@ enum PRReviewDev {
         if args.contains("--own") || args.contains("--own-moved") || args.contains("--own-comments") { store.meUUID = { "u-me" } }
         // A run under way is not "interrupted" at launch: put it in the store as it stands.
         if let stage = value("--progress"), stage != "failed" { store.injectLedgerForCheck(ledger) }
-        if value("--queue") != nil || value("--branch") == "running" { store.injectLedgerForCheck(ledger) }
+        if value("--queue") != nil || args.contains("--hard") || value("--overlay") == "hard" || value("--branch") == "running" { store.injectLedgerForCheck(ledger) }
         if args.contains("--replies") { replyFixtures(store: store, ref: web(214), head: heads[0]) }
         if args.contains("--resolve-all") { resolveAllFixtures(store: store, ref: web(214), head: heads[0], held: args.contains("--nothing-to-resolve")) }
         if args.contains("--override") { overrideFixtures(store: store, ref: web(214), head: heads[0], resolved: !args.contains("--unresolved")) }
@@ -877,6 +880,7 @@ enum PRReviewDev {
             }
             model.overlay = .override
         case "lessons": model.overlay = .lessons
+        case "hard": model.overlay = .hard
         case "resolveall": model.overlay = .resolveAll
         case "keys": model.showKeys = true
         case "picker": model.showPicker = true
@@ -894,6 +898,9 @@ enum PRReviewDev {
         PRReviewWindowController.shared.adopt(model)
         ReleaseBoardDev.preview(Array(args) + ["--pane", DashPane.workPullRequests.rawValue])
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            if let w = value("--width").flatMap(Double.init), let win = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) {
+                var f = win.frame; f.size.width = CGFloat(w); win.setFrame(f, display: true)   // a narrow window for the cramped row
+            }
             guard let info = DashboardController.shared.windowInfo else { return }
             if let path = value("--snapshot"), let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
                let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {

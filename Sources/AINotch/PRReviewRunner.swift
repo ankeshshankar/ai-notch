@@ -104,6 +104,9 @@ final class PRReviewRunner: @unchecked Sendable {
     private static let liveLock = NSLock()
     nonisolated(unsafe) private static var live: [Int32: Process] = [:]
 
+    /// The processes of the passes running now (the notch lists their sessions under Reviewing only).
+    static var livePIDs: Set<Int32> { liveLock.lock(); defer { liveLock.unlock() }; return Set(live.keys) }
+
     /// A started pass: listed for `stopAll`, and its mark written in the folder for the next launch's sweep.
     static func track(_ process: Process, marker: URL) {
         let pid = process.processIdentifier

@@ -52,6 +52,27 @@ public enum ReviewRuns {
         for name in resultFiles { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
     }
 
+    /// The reviewer reports of a run, `lens-<area>-<k>[b].md`: direct children of the review's own folder, regular files only
+    /// (no folder, no link), named exactly as a reviewer names its report. `runs/<n>/` and everything else is left alone.
+    public static func lensReports(in folder: URL) -> [URL] {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.sorted().filter { LensReportName.parse($0) != nil }.map { folder.appendingPathComponent($0) }.filter {
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]))
+                .map { $0.isRegularFile == true && $0.isSymbolicLink != true } ?? false
+        }
+    }
+
+    /// Before a restart: the stopped run's result files are saved as `runs/<n>/`, then its reviewer reports are removed, so
+    /// the new run counts its own reviewers only. Returns the number of reports removed.
+    @discardableResult
+    public static func clearForRestart(_ folder: URL) -> Int {
+        if hasResults(folder), !isSaved(folder) { snapshot(folder) }
+        let reports = lensReports(in: folder)
+        for url in reports { try? FileManager.default.removeItem(at: url) }
+        return reports.count
+    }
+
     /// A saved run that reached a result: its report has a VERDICT line and its `out.json` (if any) is not an error.
     public static func isGood(_ run: URL) -> Bool {
         guard let report = try? String(contentsOf: run.appendingPathComponent("report.md"), encoding: .utf8), ReviewParse.parse(report) != nil else { return false }

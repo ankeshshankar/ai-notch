@@ -183,4 +183,37 @@ final class RunMarkerTests: XCTestCase {
         XCTAssertEqual(RunMarker.read(url), mark)
         XCTAssertEqual(RunMarker.fileName(reply: true), "reply-run.pid")
     }
+
+    // MARK: restart cleanup scope
+
+    func testRestartRemovesOnlyThisRunsReviewerReports() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("restart-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let folder = root.appendingPathComponent("web-app-118-a1b2c3d4e5f6", isDirectory: true)
+        let other = root.appendingPathComponent("web-app-119-ffffffffffff", isDirectory: true)
+        for dir in [folder, other, folder.appendingPathComponent("runs/1"), folder.appendingPathComponent("lens-fake-1.md.d")] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        for name in ["lens-security-1.md", "lens-tests-2b.md", "report.md", "brief.md", "chat.json", "notes-lens-data-1.md", "lens-data-x.md"] {
+            try "x".write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        try "x".write(to: folder.appendingPathComponent("runs/1/lens-security-1.md"), atomically: true, encoding: .utf8)
+        try "keep".write(to: other.appendingPathComponent("lens-security-1.md"), atomically: true, encoding: .utf8)
+        // A link named like a report, pointing outside, is not followed or removed through.
+        let target = root.appendingPathComponent("outside.md")
+        try "outside".write(to: target, atomically: true, encoding: .utf8)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("lens-link-1.md"), withDestinationURL: target)
+
+        XCTAssertEqual(ReviewRuns.lensReports(in: folder).map(\.lastPathComponent), ["lens-security-1.md", "lens-tests-2b.md"])
+        XCTAssertEqual(ReviewRuns.clearForRestart(folder), 2)
+
+        func has(_ dir: URL, _ name: String) -> Bool { fm.fileExists(atPath: dir.appendingPathComponent(name).path) }
+        XCTAssertFalse(has(folder, "lens-security-1.md"))
+        XCTAssertFalse(has(folder, "lens-tests-2b.md"))
+        for kept in ["report.md", "brief.md", "chat.json", "notes-lens-data-1.md", "lens-data-x.md", "runs/1/lens-security-1.md"] { XCTAssertTrue(has(folder, kept), kept) }
+        XCTAssertTrue(has(other, "lens-security-1.md"), "another review's folder is never touched")
+        XCTAssertTrue(fm.fileExists(atPath: target.path), "a link is never followed")
+        XCTAssertNotNil((try? fm.destinationOfSymbolicLink(atPath: folder.appendingPathComponent("lens-link-1.md").path)))
+        XCTAssertTrue(has(folder, "runs/2/report.md"), "the stopped run's result files are saved before its reviewer reports go")
+        XCTAssertEqual(ReviewRuns.clearForRestart(folder), 0, "a second restart finds no reviewer report")
+    }
 }

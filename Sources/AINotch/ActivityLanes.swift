@@ -151,6 +151,8 @@ struct LaneBoardView: View {
                     Circle().fill(Palette.ink3).frame(width: 7, height: 7)
                 } else if board.phase == .closing {
                     Circle().fill(Palette.done).frame(width: 7, height: 7)
+                } else if case .quiet(let seconds)? = notice, Double(seconds) >= ReviewNotice.stuckAfter {
+                    Circle().fill(Palette.waiting).frame(width: 7, height: 7)
                 } else {
                     LoopLayer(kind: .dot, color: Palette.liveNS, animated: !still).frame(width: 7, height: 7)
                 }

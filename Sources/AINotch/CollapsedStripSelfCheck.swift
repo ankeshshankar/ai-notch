@@ -65,6 +65,27 @@ enum CollapsedStripSelfCheck {
         expect(ClosedStrip.leftText(strip([.idle], slot: .done)) == "Done", "left: Done")
         expect(ClosedStrip.leftText(strip([.idle], builds: 3)) == "3 builds" && ClosedStrip.leftText(strip([], builds: 1)) == "1 build", "left: builds")
         expect(ClosedStrip.leftText(strip([])) == "Idle", "left: Idle")
+        func agents(_ st: StripState, _ n: Int) -> StripState { var c = st; c.agents = n; return c }
+        expect(ClosedStrip.leftText(agents(strip([.working, .working]), 5)) == "2 running \u{00B7} 5 agents", "left: running and agents")
+        expect(ClosedStrip.leftText(agents(strip([.working]), 1)) == "1 running \u{00B7} 1 agent", "left: one agent is singular")
+        expect(ClosedStrip.leftText(agents(strip([.working]), 0)) == "1 running", "left: no agents, unchanged")
+        expect(ClosedStrip.leftText(agents(strip([.idle]), 2)) == "2 agents", "left: agents alone")
+        let wide = agents(strip([.working, .working]), 12)
+        expect(ClosedStrip.leftText(wide) == "2 running \u{00B7} 12 agents", "left: two-digit agents")
+        let sub = liveSub(AgentNow(id: "a", type: "code-finder", startedAt: 0), activity: 100, now: 400)
+        expect(sub.quiet && sub.tool == "quiet", "inline agent: quiet after 90 s without a tool")
+        // A silent review's chip: amber, still, and wide enough for its words (also beside "2 running \u{00B7} 12 agents").
+        var quietReview = strip([.working])
+        quietReview.review = "Review quiet 125m"
+        let quietChip = ClosedStrip.status(quietReview)
+        expect(quietChip?.quiet == true && quietChip?.spinning == true, "right: a silent review is the quiet chip")
+        var normalReview = strip([.working])
+        normalReview.review = "Review 6/18"
+        expect(ClosedStrip.status(normalReview)?.quiet == false, "right: a review at work is not quiet")
+        expect(ClosedStrip.wing(quietReview, petOn: true) >= ClosedStrip.statusWidth(quietChip) && ClosedStrip.wing(quietReview, petOn: true) <= ClosedStrip.capWithAgents, "wing: the quiet chip fits, within the 200 cap")
+        var quietWithAgents = agents(wide, 12)
+        quietWithAgents.review = "Review quiet 12m"
+        expect(ClosedStrip.wing(quietWithAgents, petOn: true) <= ClosedStrip.capWithAgents && ClosedStrip.statusWidth(ClosedStrip.status(quietWithAgents)) <= ClosedStrip.capWithAgents, "wing: quiet chip beside the agents text stays within 200")
         expect(ClosedStrip.status(strip([.working])) == nil, "right: nothing when nothing needs you")
         expect(ClosedStrip.status(strip([.waiting], slot: .waiting(1)))?.tone == .amber, "right: waiting is amber")
         expect(ClosedStrip.status(strip([], slot: .prodAlert))?.text == "Prod alert", "right: prod alert")

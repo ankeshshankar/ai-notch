@@ -265,6 +265,18 @@ public enum ReviewLiveFixture {
             var s = small([.done(findings: ([])), .done(findings: (["SHOULD-FIX"])), .working(reads: 4), .working(reads: 2), .waiting, .waiting])
             s.quietFor = 20
             return s
+        case "quiet12", "quiet44":
+            // MOCKUP (R9): the final check at work, then nothing for 12 or 44 minutes.
+            var s = small([.done(findings: (["BLOCKING"])), .done(findings: (["SHOULD-FIX", "NIT"])), .done(findings: ([])), .done(findings: ([])), .done(findings: (["NIT"])), .done(findings: ([]))])
+            s.stage = .finalCheck
+            s.finalAgent = true
+            s.quietFor = name == "quiet12" ? 720 : 2640
+            return s
+        case "normal":
+            var s = small([.done(findings: (["BLOCKING"])), .done(findings: (["SHOULD-FIX", "NIT"])), .done(findings: ([])), .done(findings: ([])), .done(findings: (["NIT"])), .done(findings: ([]))])
+            s.stage = .finalCheck
+            s.finalAgent = true
+            return s
         case "stalled":
             var s = small([working, working, .done(findings: ([])), working, .waiting, .waiting])
             s.quietFor = 130

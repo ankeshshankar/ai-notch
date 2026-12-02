@@ -26,7 +26,8 @@ extension PRReviewDetail {
                 }
             } else if record?.phase == .reviewing, let live = progress.progress[pr.ref.key] {
                 ScrollView {
-                    LiveReviewPanel(progress: live, since: record?.startedAt ?? record?.queuedAt, branch: record?.branch != nil)
+                    LiveReviewPanel(progress: live, since: record?.startedAt ?? record?.queuedAt, branch: record?.branch != nil,
+                                    onStop: { store.cancel(pr) }, onRestart: { store.restart(pr) })
                         .padding(.horizontal, 28).padding(.vertical, 20).frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
@@ -71,7 +72,7 @@ extension PRReviewDetail {
             } actions: {
                 HStack(spacing: 10) {
                     PRReviewMenuButton(title: own ? "Review my PR" : "Start review", symbol: "play.fill", pick: store.nextPick(for: pr),
-                                       help: "Starts a read-only review of the latest commit. \u{2318}R",
+                                       help: "Starts a read-only review of the latest commit.",
                                        action: { model.reReview(pr) }, onPick: { model.reReview(pr, pick: $0) })
                 }
             }

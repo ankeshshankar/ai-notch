@@ -272,6 +272,58 @@ final class PRReviewStore: ObservableObject {
         enqueue(pr.ref, head: head, auto: false, full: full, own: pr.role == .mine, isDraft: pr.isDraft, pick: pick)
     }
 
+    /// Whether "Hard review" is on offer: some commit of this pull request has a finished review and none is waiting or running.
+    func canHardReview(_ pr: PullRequest) -> Bool { hardReviewState(pr) && Self.canStartAgain(pr, ledger: ledger) }
+
+    /// The ledger's side of it: a finished review exists and nothing of this pull request is queued or running.
+    private func hardReviewState(_ pr: PullRequest) -> Bool {
+        let mine = ledger.records.values.filter { $0.key == pr.ref.key }
+        guard mine.contains(where: { $0.phase == .done && $0.verdict != nil }), !mine.contains(where: \.isActive) else { return false }
+        return running?.ref != pr.ref && !queue.contains(where: { $0.ref == pr.ref })
+    }
+
+    /// A review that can be started again after the clear: a pull request I review or own with a head and a local clone, or a
+    /// branch review (its branch, target and commit are in the ledger's records).
+    private static func canStartAgain(_ pr: PullRequest, ledger: ReviewLedger) -> Bool {
+        if pr.ref.id < 0 { return branchTarget(pr, ledger: ledger) != nil }
+        return pr.head != nil && (supports(pr) || supportsOwn(pr))
+    }
+
+    /// The branch, target and commit of a branch review, from its newest record (the clear removes the records).
+    private static func branchTarget(_ pr: PullRequest, ledger: ReviewLedger) -> BranchTarget? {
+        guard let record = ledger.latest(pr.ref.key), let branch = record.branch, let target = record.target else { return nil }
+        return BranchTarget(branch: branch, target: target, head: record.head)
+    }
+
+    /// "Hard review", after its confirm: everything kept locally for this pull request (every commit's ledger record and
+    /// folder) is cleared, then a full review starts. Lessons and Bitbucket are never touched, nothing is posted. Returns
+    /// false, with nothing cleared, when it is not on offer.
+    @discardableResult
+    func hardReview(_ pr: PullRequest) -> Bool {
+        guard Self.canStartAgain(pr, ledger: ledger) else { return false }
+        return clearAndStart(pr) { [self] pick in
+            if pr.ref.id < 0, let b = Self.branchTarget(pr, ledger: ledger) { _ = reviewBranch(repoKey: pr.ref.repoKey, branch: b.branch, target: b.target, head: b.head, pick: pick) }
+            else { reviewNow(pr, full: true, pick: pick) }
+        }
+    }
+
+    /// The clear and what starts after it (a self-check passes its own start). The model it started on is kept.
+    @discardableResult
+    func clearAndStart(_ pr: PullRequest, start: (ReviewPick) -> Void) -> Bool {
+        guard hardReviewState(pr) else { return false }
+        let pick = nextPick(for: pr)
+        let found = (try? FileManager.default.contentsOfDirectory(atPath: Self.baseURL.path)) ?? []
+        let plan = ReviewClear.plan(key: pr.ref.key, ledger: ledger, existingFolders: found)
+        ReviewClear.apply(plan, to: &ledger)
+        ReviewClear.delete(plan.folders, in: Self.baseURL)
+        unseenReplies[pr.ref.key] = nil
+        notices[pr.ref.key] = nil
+        failedNotices[pr.ref.key] = nil
+        save()
+        start(pick)
+        return true
+    }
+
     /// The engine and model a review of this pull request starts on now: its last one, else the defaults from Setup.
     func nextPick(for pr: PullRequest) -> ReviewPick {
         ReviewPick.resolve(picked: nil, last: ledger.lastPick(pr.ref.key), fallback: ReviewPick.loadDefault())
@@ -313,6 +365,25 @@ final class PRReviewStore: ObservableObject {
             }
         }
     }
+
+    /// "Restart review" on a silent run: the run is stopped; when it has ended, its reviewer reports are removed (this review's
+    /// own folder only) and the same commit is reviewed again. One click, no confirm; nothing starts by itself.
+    func restart(_ pr: PullRequest) {
+        guard let head = pr.head, running?.ref == pr.ref, running?.head == head else { return }
+        let key = ReviewLedger.recordKey(pr.ref.key, head: head)
+        guard restarting[key] == nil else { return }
+        let ref = pr.ref
+        let pick = ledger.record(pr.ref.key, head: head)?.pick
+        restarting[key] = { [self] in
+            ReviewRuns.clearForRestart(Self.folder(ref, head: head))
+            if pr.ref.id < 0, let b = Self.branchTarget(pr, ledger: ledger) { _ = reviewBranch(repoKey: pr.ref.repoKey, branch: b.branch, target: b.target, head: b.head, pick: pick) }
+            else { reviewNow(pr, pick: pick) }
+        }
+        runner?.cancel()
+    }
+
+    /// Restarts waiting for the stopped run to end (record key).
+    private var restarting: [String: () -> Void] = [:]
 
     /// "Stop review of the previous commit": stops the running review of this pull request, whatever commit it is on; the
     /// waiting newest commit then runs (a full review, as nothing finished).
@@ -479,7 +550,11 @@ final class PRReviewStore: ObservableObject {
     private func finish(_ ref: PullRequestRef, head: String, outcome: PRReviewRunner.Outcome) {
         running = nil
         runner = nil
-        defer { pump() }
+        let again = restarting.removeValue(forKey: ReviewLedger.recordKey(ref.key, head: head))
+        defer {
+            if let again { if case .finished = outcome {} else { again() } }
+            pump()
+        }
         guard let existing = ledger.record(ref.key, head: head) else { return }
         var record = Self.settle(existing, ref: ref, outcome: outcome)
         // Replaced by a newer commit while early: cancelled, with that reason (no alert, never an interruption). A run that ended

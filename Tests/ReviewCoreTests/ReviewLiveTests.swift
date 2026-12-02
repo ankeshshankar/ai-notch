@@ -191,6 +191,45 @@ final class ReviewLiveTests: XCTestCase {
         XCTAssertNotNil(p.heartbeat(now: 1_800_000_000))
     }
 
+    // MARK: silent run (10 and 30 minutes)
+
+    func testQuietThresholds() {
+        XCTAssertEqual(ReviewNotice.stuckAfter, 600)
+        XCTAssertEqual(ReviewNotice.longAfter, 1800)
+        let now = 1_800_000_000.0
+        func progress(silent: Double) -> ReviewProgress {
+            var s = ReviewLiveFixture.named("small")!
+            s.quietFor = silent
+            return run(s, now: now).0
+        }
+        XCTAssertNil(progress(silent: 599).quietSeconds(now: now, since: nil), "just under ten minutes: the 60 s lane note only")
+        let at10 = progress(silent: 600).quietSeconds(now: now, since: nil)
+        XCTAssertNotNil(at10)
+        XCTAssertTrue((600...605).contains(at10 ?? 0))
+        XCTAssertNil(progress(silent: 120).quietSeconds(now: now, since: nil), "two quiet minutes are not a notice")
+    }
+
+    func testSilenceBeyondTheKeptWindowStillCountsFromTheLastStep() {
+        // stepTimes keeps 15 minutes; after 44 silent minutes it is empty, yet the notice must not start over at the run's start.
+        let now = 1_800_000_000.0
+        let (p, live) = run(ReviewLiveFixture.named("quiet44")!, now: now)
+        XCTAssertTrue(live.stepTimes.isEmpty, "everything is older than the kept window")
+        XCTAssertNotNil(live.lastActivityAt)
+        let seconds = p.quietSeconds(now: now, since: now - 5400)
+        XCTAssertNotNil(seconds, "the run began 90 minutes ago; the silence is counted from its last step, not from its start")
+        XCTAssertTrue((2640...2650).contains(seconds ?? 0))
+        XCTAssertTrue(ReviewNotice.quiet(seconds ?? 0).looksStuck)
+        XCTAssertFalse(ReviewNotice.quiet(1799).looksStuck)
+    }
+
+    func testTheNewestOfMainAndEveryReviewerIsTheLastActivity() {
+        let now = 1_800_000_000.0
+        let (_, live) = run(ReviewLiveFixture.named("quiet12")!, now: now)
+        let newest = ([live.mainLastAt ?? 0] + live.agents.values.map(\.lastAt) + [live.finalCheck?.lastAt ?? 0]).max()
+        XCTAssertEqual(live.lastActivityAt, newest)
+        XCTAssertNil(run(ReviewLiveFixture.named("quiet12")!, now: now).0.quietSeconds(now: now - 700, since: nil), "read before it went quiet: no notice")
+    }
+
     func testWithoutSessionFilesThereIsNoNoticeAndNoGraph() {
         let url = tmp()
         ReviewProgressFixture.writeFull(.halfDone, to: url)

@@ -53,7 +53,7 @@ final class DashboardController: NSObject, NSWindowDelegate {
         state.reset()
         if let pane { state.pane = pane }
         let window = self.window ?? makeWindow(model)
-        center(window)
+        if !window.styleMask.contains(.fullScreen) { center(window) }
         model.open()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
@@ -61,6 +61,11 @@ final class DashboardController: NSObject, NSWindowDelegate {
 
     func hide() {
         guard isOpen, let window else { return }
+        if window.styleMask.contains(.fullScreen) {
+            hideAfterExit = true
+            window.toggleFullScreen(nil)
+            return
+        }
         window.orderOut(nil)
         model?.closed()
         // Focus goes back to the app that was in front, if it is still running.
@@ -84,18 +89,31 @@ final class DashboardController: NSObject, NSWindowDelegate {
     private func makeWindow(_ model: ReleaseBoardModel) -> NSWindow {
         let host = NSHostingController(rootView: DashboardRoot(model: model, board: model.board, state: state))
         let window = NSWindow(contentViewController: host)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbarStyle = .unified
         window.appearance = NSAppearance(named: .darkAqua)
         window.title = "AI Notch"
         window.minSize = NSSize(width: 980, height: 620)
-        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        Self.configure(window)
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("")
         window.delegate = self
         self.window = window
         return window
     }
+
+    /// The window's behaviour: a real full-screen window (the green button opens its own Space, as Setup's does), which
+    /// `show()` still brings forward from another Space. Checked by `--dashboard-window-check`.
+    static func configure(_ window: NSWindow) {
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        // Closed while full screen: the window left full screen first, now it goes.
+        if hideAfterExit { hideAfterExit = false; hide() }
+    }
+
+    private var hideAfterExit = false
 
     /// Dev previews: the window at an exact size (points), centred on the screen.
     func setPreviewSize(_ size: NSSize) {

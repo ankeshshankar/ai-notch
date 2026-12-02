@@ -536,10 +536,16 @@ public struct ReviewProgress: Sendable, Equatable {
     /// "No activity for 2m" or "Finished, closing"; nil while work is moving or when no source says either way.
     public func notice(now: Double, since: Double?) -> ReviewNotice? {
         let sources = live?.found == true || activity != nil
-        let last = [live?.lastStepAt, activity.map(\.updatedAt).flatMap { $0 > 0 ? $0 : nil }].compactMap { $0 }.max()
+        let last = [live?.lastStepAt, live?.lastActivityAt, activity.map(\.updatedAt).flatMap { $0 > 0 ? $0 : nil }].compactMap { $0 }.max()
         let closing = gateWritten && live?.mainEnded == true
         if !sources && !closing { return nil }
         return ReviewNotice.decide(now: now, lastStep: last, since: since, gateWritten: gateWritten, mainEnded: live?.mainEnded == true)
+    }
+
+    /// Seconds of silence once it has reached `ReviewNotice.stuckAfter` (ten minutes); nil before, and while closing.
+    public func quietSeconds(now: Double, since: Double?) -> Int? {
+        if case .quiet(let seconds)? = notice(now: now, since: since), Double(seconds) >= ReviewNotice.stuckAfter { return seconds }
+        return nil
     }
 
     public static func clock(_ seconds: Double) -> String {

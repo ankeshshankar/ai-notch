@@ -674,6 +674,10 @@ struct PRBadge: Equatable {
                 }
                 return PRBadge(text: "Queued", symbol: "clock", color: Palette.ink3, help: queue.behindText ?? "Waits for the review in progress; one runs at a time.")
             }
+            if let progress, let quiet = progress.quietSeconds(now: now, since: since) {
+                return PRBadge(text: "Reviewing \u{00B7} quiet \(short(Double(quiet)))", symbol: "pause.circle", color: Palette.waiting,
+                               help: "Nothing written for \(short(Double(quiet))). A very large pull request can be slow. Open it to stop or restart the review.")
+            }
             var age = since.map { " · " + short(max(0, now - $0)) } ?? ""
             // "Reviewing · 4m · 3/9": the run's own steps, once the folder says anything.
             if let progress, progress.current?.id != "reading" || progress.shortCount != nil {

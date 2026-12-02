@@ -73,7 +73,7 @@ struct PRReviewAttemptNote: View {
                 if failed { Text(attempt.error ?? "It did not finish.").foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled) }
             }
             Spacer()
-            Button("Re-review", action: onReReview).help("Starts the review of this commit again. The earlier result below stays until a new one is in. \u{2318}R")
+            Button("Re-review", action: onReReview).help("Starts the review of this commit again. The earlier result below stays until a new one is in.")
             InfoMark(text: "The earlier review of this commit is still shown, with its cards, gate and report. Nothing from the run that ended is used.")
         }
         .padding(10).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
@@ -183,15 +183,22 @@ extension PRReviewDetail {
                 Button("Stop review of \(running.head.prefix(7))") { store.stopRunning(pr) }.help("Stops the review that is running now. The newest commit is then reviewed in full.")
                 Button("Skip \(pr.head.map { String($0.prefix(7)) } ?? "new commit")") { store.cancel(pr) }.help("The running review goes on; the newest commit is not reviewed.")
             } else if active {
-                Button(found?.record.phase == .queued ? "Skip new commit" : "Stop review") { store.cancel(pr) }
+                if found?.record.phase == .queued {
+                    Button("Skip new commit") { store.cancel(pr) }
+                } else {
+                    // Once the page shows the silent-run notice (its own Stop and Restart), the header's Stop steps aside: one Stop only.
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        if progress.quietSeconds(of: found?.record, now: context.date.timeIntervalSince1970) == nil { Button("Stop review") { store.cancel(pr) } }
+                    }
+                }
             }
-            if followUp && !active { Button(compact ? "Full" : "Full re-review") { store.reviewNow(pr, full: true) }.help("Reviews the whole pull request again, as the first review did.") }
+            if store.canHardReview(pr) { Button("Hard review") { model.overlay = .hard }.help("Clears the earlier review of this pull request and reviews it again from scratch.") }
             if let report { Button("View report", systemImage: "doc.text") { NSWorkspace.shared.open(report) }.buttonStyle(.link).labelStyle(compact ? AnyLabelStyle.iconOnlyStyle : AnyLabelStyle.automaticStyle).help("View report") }
             if pr.ref.id < 0, PRBranchGit.fixtureClone != nil || PRReviewStore.repoPath(pr.ref) != nil { Button("Reveal clone", systemImage: "folder") { PRBranchReveal.reveal(pr) }.buttonStyle(.link).labelStyle(compact ? AnyLabelStyle.iconOnlyStyle : AnyLabelStyle.automaticStyle).help("Show the clone in Finder") }
             if pr.ref.id > 0 { Button("Open on Bitbucket", systemImage: "arrow.up.forward.app") { SafeLink.open(pr.url, for: .bitbucket) }.buttonStyle(.link).labelStyle(compact ? AnyLabelStyle.iconOnlyStyle : AnyLabelStyle.automaticStyle).help("Open on Bitbucket") }
             if store.failedAttempt(for: pr) == nil {
                 PRReviewMenuButton(title: title, symbol: found == nil ? "play.fill" : "arrow.clockwise", pick: store.nextPick(for: pr),
-                                   help: followUp ? "Reviews only the new commits against the earlier findings. \u{2318}R" : "Starts a read-only review of the latest commit. \u{2318}R",
+                                   help: followUp ? "Reviews only the new commits against the earlier findings." : "Starts a read-only review of the latest commit.",
                                    action: { model.reReview(pr) }, onPick: { model.reReview(pr, pick: $0) })
                     .disabled(active)
             }

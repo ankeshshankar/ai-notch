@@ -15,7 +15,7 @@ public struct WaitingReview: Equatable, Sendable {
     public var head: String
     /// Queued by the poll (false: asked for by hand).
     public var auto: Bool
-    /// Asked to be a whole review ("Re-review in full"): stays full.
+    /// Asked to be a whole review ("Hard review"): stays full.
     public var full: Bool
     /// A review of my own pull request, for me only.
     public var own: Bool

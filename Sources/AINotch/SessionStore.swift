@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import NotchCore
+import ReviewCore
 import WidgetKit
 
 /// The live sessions, read from the state files the hook writes, plus the alerts their changes raise.
@@ -465,6 +466,22 @@ final class SessionStore: ObservableObject {
     /// preview started with `--notify-unlocked` may notify anyway).
     private func shouldNotify(_ session: SessionState) -> Bool {
         Notifier.mayPostAlerts
+    }
+
+    /// A pull-request review's own session: shown under Reviewing, not under Running (matched by process, not entrypoint).
+    func isReviewSession(_ state: SessionState) -> Bool {
+        let live = PRReviewRunner.livePIDs
+        guard !live.isEmpty else { return false }
+        return ReviewSessionMatch.isReview(pid: state.pid, livePIDs: live) { ProcessList.entry($0)?.ppid }
+    }
+
+    /// The sessions the notch lists as agents: every one but a review's own.
+    var listed: [SessionState] { sessions.filter { !isReviewSession($0) } }
+
+    /// Its process is still there (not a state file left from days ago).
+    func isOpen(_ state: SessionState) -> Bool {
+        guard let pid = state.pid else { return false }
+        return !processIsGone(pid, lastReport: state.updatedAt)
     }
 
     private func isGone(_ state: SessionState, at time: Double) -> Bool {

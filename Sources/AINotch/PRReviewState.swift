@@ -63,7 +63,9 @@ struct ReviewStateLabel: View {
         Label {
             HStack(spacing: 4) {
                 Text(line.word)
-                if let detail = line.detail { Text("\u{00B7} " + detail).foregroundStyle(.secondary) }
+                if let detail = line.detail {
+                    Text("\u{00B7} " + detail).foregroundStyle(line.status == .warn && line.kind == .reviewing ? DashStatus.warn.color : .secondary)
+                }
             }
         } icon: {
             if line.status == .run { DashSpinner(size: 12) } else { Image(systemName: line.symbol).symbolRenderingMode(.hierarchical).foregroundStyle(tint) }

@@ -144,7 +144,6 @@ struct PRReviewShortcuts: View {
             Row(what: "Add the focused card", keys: "A"),
             Row(what: "Skip the focused card", keys: "S"),
             Row(what: "Post the added comments (asks first)", keys: "\u{2318}\u{21A9}"),
-            Row(what: "Re-review (a follow-up when there are new commits)", keys: "\u{2318}R"),
             Row(what: "Focus the chat box", keys: "\u{2318}L"),
             Row(what: "Own pull request or branch: copy the line that points at the fix list", keys: "\u{2318}\u{21E7}C"),
         ]),

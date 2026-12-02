@@ -38,10 +38,22 @@ struct LiveReviewPanel: View {
     var branch = false
     /// Dev replay of a finished run: the moment it is read at.
     var fixedNow: Double? = nil
+    /// The two things to do about a silent run; nil hides the buttons (an older commit's run is stopped from the header).
+    var onStop: (() -> Void)? = nil
+    var onRestart: (() -> Void)? = nil
 
     var body: some View {
+        // Read every 15 s (a plain schedule, no animation): the silence only grows while nothing else changes.
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            let quiet = stopped ? nil : progress.quietSeconds(now: fixedNow ?? context.date.timeIntervalSince1970, since: since)
+            content(quiet: quiet)
+        }
+    }
+
+    private func content(quiet: Int?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            PipelineStrip(steps: branch ? progress.steps.map(\.branchWorded) : progress.steps, stopped: stopped)
+            if let quiet { QuietNotice(seconds: quiet, step: progress.current?.title ?? "Review", onStop: onStop, onRestart: onRestart) }
+            PipelineStrip(steps: branch ? progress.steps.map(\.branchWorded) : progress.steps, stopped: stopped, quiet: quiet != nil)
             if !progress.reviewers.isEmpty, progress.steps.first(where: { $0.id == "reviewers" })?.state != .pending {
                 ReviewerTiles(rows: progress.tiles, stopped: stopped)
             }
@@ -64,6 +76,8 @@ struct LiveReviewPanel: View {
 struct PipelineStrip: View {
     var steps: [ReviewStepRow]
     var stopped: Bool
+    /// The run is silent: the step it is on turns amber and holds still.
+    var quiet = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -85,7 +99,7 @@ struct PipelineStrip: View {
 
     private func column(_ step: ReviewStepRow, index: Int) -> some View {
         let reached = step.state != .pending
-        let tone: Color = step.state == .done ? Palette.done : stopped ? Palette.failed : Palette.claude
+        let tone: Color = step.state == .done ? Palette.done : stopped ? Palette.failed : quiet ? Palette.waiting : Palette.claude
         return VStack(spacing: 4) {
             ZStack {
                 HStack(spacing: 0) {
@@ -96,7 +110,7 @@ struct PipelineStrip: View {
             }
             .frame(height: 20)
             Text(step.title).font(Typo.label(step.state == .current ? .semibold : .medium))
-                .foregroundStyle(step.state == .pending ? Palette.ink3 : Palette.ink).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(step.state == .pending ? Palette.ink3 : quiet && step.state == .current ? Palette.waiting : Palette.ink).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
         .help(step.title + ": " + (step.fact ?? (step.state == .pending ? "not started" : step.state == .current ? "in progress" : "done")))
@@ -113,6 +127,8 @@ struct PipelineStrip: View {
             ZStack {
                 if stopped {
                     Image(systemName: "exclamationmark.circle.fill").font(.system(size: 15)).foregroundStyle(tone)
+                } else if quiet {
+                    Image(systemName: "pause.circle.fill").font(.system(size: 15)).foregroundStyle(tone).background(Circle().fill(Palette.panel))
                 } else {
                     Circle().fill(Palette.panel).frame(width: 18, height: 18)
                     LoopLayer(kind: .ring(lineWidth: 2), color: Palette.claudeNS, animated: !Motion.reduce).frame(width: 18, height: 18)
@@ -322,7 +338,7 @@ struct LiveNoticeLine: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: notice == .closing ? "checkmark.seal" : "pause.circle").font(Typo.label(.semibold)).decorative()
-            Text(notice.text).font(Typo.label(.semibold))
+            Text(notice.looksStuck ? "Looks stuck \u{00B7} " + notice.text.lowercasedFirst : notice.text).font(Typo.label(.semibold))
         }
         .foregroundStyle(notice == .closing ? Palette.done : Palette.waiting)
     }
@@ -377,5 +393,44 @@ private extension ReviewStepRow {
         default: break
         }
         return row
+    }
+}
+
+
+private extension String {
+    var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
+}
+
+// MARK: Quiet notice
+
+/// The run has written nothing for ten minutes: a calm amber card with the two things to do. From thirty minutes the wording
+/// is stronger. Nothing here moves. Stop and Restart are plain clicks (no default or key shortcut), and nothing restarts by itself.
+struct QuietNotice: View {
+    var seconds: Int
+    var step: String
+    var onStop: (() -> Void)?
+    var onRestart: (() -> Void)?
+
+    private var long: Bool { Double(seconds) >= ReviewNotice.longAfter }
+    private var span: String { seconds >= 3600 ? "\(seconds / 3600)h \(seconds % 3600 / 60)m" : "\(max(1, seconds / 60)) min" }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: long ? "exclamationmark.triangle.fill" : "pause.circle.fill").font(.system(size: 16)).foregroundStyle(Palette.waiting).decorative()
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(long ? "Looks stuck \u{00B7} no activity for \(span)" : "No activity for \(span)").font(Typo.body(.semibold)).foregroundStyle(Palette.ink)
+                    InfoMark(text: "Nothing was written to the run's files or session for this long. A very large pull request can keep one reviewer thinking for ten minutes or more, so this is a heads-up, not an error. Stop ends the run. Restart stops it and reviews the same commit again; the reports the stopped run had written are not reused. Nothing restarts by itself.")
+                }
+                Text("Last step: \(step)").font(Typo.label()).foregroundStyle(Palette.ink3)
+            }
+            Spacer(minLength: 8)
+            if let onStop { Button("Stop review", action: onStop).buttonStyle(.bordered).controlSize(.small).keyboardShortcut(.none) }
+            if let onRestart { Button("Restart review", action: onRestart).buttonStyle(.borderedProminent).controlSize(.small).tint(Palette.waiting).keyboardShortcut(.none).focusable(false) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.waiting.opacity(long ? 0.2 : 0.13)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.waiting.opacity(long ? 0.6 : 0.4), lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 }

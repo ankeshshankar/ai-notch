@@ -160,6 +160,13 @@ final class ReviewProgressCenter: ObservableObject {
 
     func forget(key: String) { progress[key] = nil }
 
+    /// Seconds of silence of a running review, from ten minutes on; nil otherwise. One answer for the page, the list, the
+    /// dashboard badge and the notch.
+    func quietSeconds(of record: ReviewRecord?, now: Double = Date().timeIntervalSince1970) -> Int? {
+        guard let record, record.phase == .reviewing, let live = progress[record.key] else { return nil }
+        return live.quietSeconds(now: now, since: record.startedAt ?? record.queuedAt)
+    }
+
     /// The run a record stands for, and where its files are.
     static func kind(_ record: ReviewRecord) -> ReviewRunKind { record.baseHead != nil ? .followUp : .full }
     static func title(_ record: ReviewRecord) -> String? {

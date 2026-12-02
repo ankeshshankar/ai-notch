@@ -94,8 +94,18 @@ public enum ReviewNotice: Sendable, Equatable {
         }
     }
 
+    /// Silent for half an hour or more: the wording turns to "Looks stuck".
+    public var looksStuck: Bool {
+        if case .quiet(let seconds) = self { return Double(seconds) >= Self.longAfter }
+        return false
+    }
+
     /// Quiet from this many seconds; below it the graph alone says what is going on.
     public static let quietAfter: Double = 60
+    /// From this long the run gets a notice with Stop and Restart: it may be slow (a very large change), or hung.
+    public static let stuckAfter: Double = 600
+    /// From this long it reads "Looks stuck".
+    public static let longAfter: Double = 1800
 
     /// `closing` wins: the gate is written and the main session's last message ended its turn, yet the run is still open.
     /// Otherwise the run is quiet once nothing has happened for a minute, counted from the newest step (or from the start).

@@ -32,6 +32,7 @@ final class PRReviewWindowModel: ObservableObject {
         case override
         case branch
         case lessons
+        case hard
     }
 
     let store: PRReviewStore
@@ -232,6 +233,15 @@ final class PRReviewWindowModel: ObservableObject {
             let (ref, head) = (pr.ref, found.record.head)
             Task { @MainActor in await store.refreshReplies(ref, head: head) }
         }
+    }
+
+    /// "Hard review", after its confirm: the chats held for this pull request are dropped (a stale one must never write its
+    /// files back), everything kept locally for it is cleared and a full review starts.
+    func hardReview(_ pr: PullRequest) {
+        guard !sessions.contains(where: { $0.key.hasPrefix(pr.id + "@") && $0.value.busy }) else { return }
+        guard store.hardReview(pr) else { return }
+        for key in sessions.keys where key.hasPrefix(pr.id + "@") { sessions[key] = nil }
+        behind[pr.id] = nil
     }
 
     /// The Re-review button (no keyboard shortcut): a follow-up when the pull request has new commits since a finished review.
