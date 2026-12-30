@@ -12,14 +12,6 @@ public enum ReviewerState: String, Sendable, Equatable, CaseIterable {
     case changesRequested = "changes_requested"
     case notYet
 
-    public var label: String {
-        switch self {
-        case .approved: return "Approved"
-        case .changesRequested: return "Changes requested"
-        case .notYet: return "Not yet"
-        }
-    }
-
     /// A participant's `state` ("approved", "changes_requested", null) and `approved` flag.
     public static func from(state: String?, approved: Bool) -> ReviewerState {
         switch (state ?? "").lowercased() {
@@ -426,13 +418,11 @@ public enum ResolvePayload {
 public enum CombinedAction: String, Sendable, Equatable, CaseIterable {
     case postAndRequestChanges
     case postAndApprove
-    case approveWithComments
 
     public func title(count: Int) -> String {
         switch self {
         case .postAndRequestChanges: return "Post \(count) + Request changes"
         case .postAndApprove: return "Post \(count) + Approve"
-        case .approveWithComments: return "Approve with comments"
         }
     }
 
@@ -441,48 +431,22 @@ public enum CombinedAction: String, Sendable, Equatable, CaseIterable {
 }
 
 extension ReviewGate {
-    /// The gate in front of a combined action: every rule of the plain one for its last step, the
-    /// comments switched on and worded properly, and for "Approve with comments" (the verdict is
-    /// APPROVE, or only nits remain): no blocking finding and no blocking card going out, a green pipeline.
-    public static func checkCombined(_ action: CombinedAction, pending: [SuggestedComment], record: ReviewRecord?, currentHead: String?,
-                                     pipeline: PipelineState, isOpen: Bool = true, alreadyApproved: Bool = false) -> ReviewGate {
+    /// The gate in front of a combined action: every rule of the plain one for its last step, and the comments switched
+    /// on and worded properly. A must-change comment that goes out with an approval is named in the confirm.
+    public static func checkCombined(_ action: CombinedAction, pending: [SuggestedComment], record: ReviewRecord?, currentHead: String?, pipeline: PipelineState,
+                                     isOpen: Bool = true, alreadyApproved: Bool = false, confirmed: Confirmed? = nil) -> ReviewGate {
         guard !pending.isEmpty else { return .blocked("no comments switched on") }
         guard PostPlan.blocked(pending).isEmpty else { return .blocked("reword the flagged comments first") }
-        switch action {
-        case .postAndRequestChanges:
-            return check(.requestChanges, record: record, currentHead: currentHead, pipeline: pipeline, isOpen: isOpen, alreadyApproved: alreadyApproved)
-        case .postAndApprove:
-            guard !pending.contains(where: { $0.severity == .blocking }) else { return .blocked("a blocking comment goes with an approval") }
-            return check(.approve, record: record, currentHead: currentHead, pipeline: pipeline, isOpen: isOpen, alreadyApproved: alreadyApproved)
-        case .approveWithComments:
-            guard let record, record.phase == .done, let verdict = record.verdict else { return .blocked("no finished review") }
-            guard record.own != true else { return .blocked("your own work") }
-            guard !record.refusalBlocksApprove else { return .blocked("a refused tool call left files unchecked") }
-            guard isOpen else { return .blocked("pull request is not open") }
-            guard sameCommit(record.head, currentHead) else { return .blocked("new commits since the review") }
-            let findings = record.findings ?? ReviewFindings()
-            guard findings.blocking == 0, !pending.contains(where: { $0.severity == .blocking }) else { return .blocked("blocking findings") }
-            guard verdict == .approve || findings.shouldFix == 0 else { return .blocked("should-fix findings remain") }
-            guard pipeline == .green else { return .blocked(pipeline == .unknown ? "pipeline state unknown" : "pipeline is not green") }
-            guard !alreadyApproved else { return .blocked("already approved") }
-            return .allowed
-        }
+        return check(action.final, record: record, currentHead: currentHead, pipeline: pipeline, isOpen: isOpen, alreadyApproved: alreadyApproved, confirmed: confirmed)
     }
 
-    /// The combined actions to offer now, each with its gate: "Approve with comments" only when the
-    /// plain approve would not do (a request-changes verdict that has only nits left).
+    /// Both combined actions, each with its gate; none on my own work or without a review.
     public static func combinedOptions(pending: [SuggestedComment], record: ReviewRecord?, currentHead: String?, pipeline: PipelineState,
                                        isOpen: Bool = true, alreadyApproved: Bool = false) -> [(action: CombinedAction, gate: ReviewGate)] {
-        guard let verdict = record?.verdict, record?.own != true else { return [] }
-        func gate(_ a: CombinedAction) -> ReviewGate {
-            checkCombined(a, pending: pending, record: record, currentHead: currentHead, pipeline: pipeline, isOpen: isOpen, alreadyApproved: alreadyApproved)
+        guard record?.verdict != nil, record?.own != true else { return [] }
+        return CombinedAction.allCases.map {
+            ($0, checkCombined($0, pending: pending, record: record, currentHead: currentHead, pipeline: pipeline, isOpen: isOpen, alreadyApproved: alreadyApproved))
         }
-        if verdict == .requestChanges {
-            var options = [(CombinedAction.postAndRequestChanges, gate(.postAndRequestChanges))]
-            if gate(.approveWithComments).isAllowed { options.append((.approveWithComments, .allowed)) }
-            return options
-        }
-        return [(.postAndApprove, gate(.postAndApprove))]
     }
 }
 

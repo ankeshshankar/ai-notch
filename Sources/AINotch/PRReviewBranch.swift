@@ -7,7 +7,7 @@ import SwiftUI
 
 // MARK: Entry point
 
-/// Opens the branch review screen on Work > Pull requests (⌘⇧B, the list's "Review a branch").
+/// Opens the branch review screen on the Pull requests tab (⌘⇧B, the list's "Review a branch").
 @MainActor func startBranchReview() {
     guard let model = PRReviewWindowController.shared.model else { return }
     PRReviewWindowController.shared.show()
@@ -25,18 +25,7 @@ enum PRBranchGit {
     struct Clone: Equatable, Sendable { var head: String; var clean: Bool; var unpushed: Int }
 
     nonisolated private static func git(_ path: String, _ args: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", path, "-c", "core.quotepath=off"] + args
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)
+        Git.text(path, ["-c", "core.quotepath=off"] + args, timeout: 30)
     }
 
     /// Commits ahead of the target and the files the branch changes against it.
@@ -119,7 +108,7 @@ struct PRReviewBranchDraft: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("For you only \u{00B7} nothing is posted").foregroundStyle(.secondary)
                 HStack {
-                    TextField("No session to continue. Start a review first.", text: .constant("")).textFieldStyle(.roundedBorder).disabled(true)
+                    TextField("No chat to continue. Start a review first.", text: .constant("")).textFieldStyle(.roundedBorder).disabled(true)
                     Button("Send", systemImage: "arrow.up") {}.disabled(true)
                 }
                 Text("Chat is read only: it can reword comments but never posts.").font(.caption).foregroundStyle(.secondary)

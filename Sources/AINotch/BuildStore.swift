@@ -1,15 +1,15 @@
 import AppKit
+import DashCore
 import Foundation
 
 /// A link from one run to the other source's: by the ` bb:ws/repo#n` the EAS build's message
-/// carries, or inferred from the commit and the time.
+/// carries, or by the same commit at the right time.
 struct BuildLink: Equatable, Hashable {
     var label: String
     var url: URL
-    var inferred: Bool
 }
 
-/// One row of the Pipelines section, whichever source it came from.
+/// One build or pipeline run, whichever source it came from.
 struct BuildRow: Identifiable, Equatable {
     enum Source: String { case eas, bitbucket }
 
@@ -32,51 +32,35 @@ struct BuildRow: Identifiable, Equatable {
     /// Started by me: a Bitbucket run whose creator is the token's owner; an EAS build linked to
     /// one of those, or started from the CLI's login (weak: that account may be shared).
     var isMine = false
-    /// What Mute mutes: "ws/repo" for a Bitbucket run, "eas" for an EAS build; and its name.
+    /// What a saved mute names: "ws/repo" for a Bitbucket run, "eas" for an EAS build; and its name for the user.
     var muteKey = ""
     var muteName = ""
     var branch: String?
-    var isPinned = false
     /// Paused or halted with nothing moving for two hours.
     var isStale = false
     /// A newer run on the same branch or pull request exists.
     var isSuperseded = false
-    var wait: PipelineWait?
-    /// Where it is now: "▸ Static checks · ~4m left", "#3 in queue · ~5m wait", "Run gradlew".
-    var progress: String?
-    var logLine: String?
-    /// A finished internal EAS build's page, to install from, until its artifacts expire.
-    var installURL: URL?
-    var expiresAt: Double?
-    var docsURL: URL?
 }
 
-/// Both sources, merged for the panel: which runs show, the links between them, what was seen,
+/// Both sources, merged for the notch and the dashboard: which runs show, the links between them, what was seen,
 /// the notifications, and Copy failure. Fetching happens in the sources, off the main thread;
 /// this only takes their snapshots, and publishes when what shows changed.
 @MainActor
 final class BuildStore: ObservableObject {
-    enum CopyState: Equatable { case working, copied, failed }
-
-    @Published private(set) var eas = EASSnapshot()
-    @Published private(set) var bitbucket = BitbucketSnapshot()
-    /// What the section shows, in order.
+    @Published private(set) var eas = EASSnapshot() { didSet { keptRuns = nil } }
+    @Published private(set) var bitbucket = BitbucketSnapshot() { didSet { keptRuns = nil } }
+    /// My runs that show, in order.
     @Published private(set) var rows: [BuildRow] = []
-    /// What shows in either scope (the release board's fallback when none of mine show).
+    /// Everyone's runs that show.
     private(set) var rowsAnyScope: [BuildRow] = []
-    /// How many more rows "All" would show, and how many a mute or the branch filter hides.
-    @Published private(set) var hiddenByScope = 0
-    @Published private(set) var hiddenByFilter = 0
-    @Published private(set) var copying: [String: CopyState] = [:]
-    @Published private(set) var prefs = PipelinePrefs.load()
+    /// The runs whose failure is being read for the clipboard.
+    private var copying: Set<String> = []
+    @Published private(set) var prefs = PipelinePrefs.load() { didSet { keptRuns = nil } }
     @Published private(set) var health = ServiceHealth()
-    /// Branches and repositories the menu offers.
-    @Published private(set) var branches: [String] = []
-    @Published private(set) var repos: [(key: String, name: String)] = []
     /// Which sources builds.json sets up (or a preview's fixtures stand in for): only those run
-    /// and show. With neither, the section stays hidden.
-    @Published private(set) var easOn = false
-    @Published private(set) var bitbucketOn = false
+    /// and show.
+    @Published private(set) var easOn = false { didSet { keptRuns = nil } }
+    @Published private(set) var bitbucketOn = false { didSet { keptRuns = nil } }
 
     /// A finished run shows this long; a failure stays until the notch has been opened.
     static let recentFor: Double = 180
@@ -113,16 +97,8 @@ final class BuildStore: ObservableObject {
 
     /// Runs that are really running or queued: what the live line and the spinner count.
     var activeCount: Int { rows.filter { $0.state.isRunning }.count }
-    var waitingCount: Int { rows.filter { $0.state == .paused }.count }
-    var failedCount: Int { rows.filter { $0.state == .failed }.count }
     var hasUnseenFailure: Bool { rows.contains { $0.isUnseen } }
     var hasActive: Bool { rows.contains { $0.state.isRunning } }
-    /// Whether the section has anything to say: rows, rows behind the switch, or a status badge.
-    var showsSection: Bool {
-        guard easOn || bitbucketOn else { return false }
-        return !rows.isEmpty || hiddenByScope > 0 || hiddenByFilter > 0 || prefs.branch != nil
-            || (easOn && health.eas != nil) || (bitbucketOn && health.bitbucket != nil)
-    }
 
     func start() {
         Notifier.shared.onBuild = { [weak self] id, action in self?.notificationAction(id, action) }
@@ -145,6 +121,7 @@ final class BuildStore: ObservableObject {
                 self?.measure(started)
             }
         }
+        timer?.tolerance = 0.5
     }
 
     /// Starts each source once builds.json sets it up (checked every few seconds, so a file
@@ -162,7 +139,6 @@ final class BuildStore: ObservableObject {
             }
             easSource = source
             source.start()
-            if isOpen { source.setPanelOpen(true) }
         }
         if bitbucket, bitbucketSource == nil, fixtures?.hasBitbucket != true {
             let source = BitbucketSource { [weak self] snapshot in
@@ -189,6 +165,9 @@ final class BuildStore: ObservableObject {
         }
     }
 
+    /// The dashboard's Refresh: the EAS builds are read at the next poll, whatever their pace.
+    func refreshEASNow() { easSource?.refreshSoon() }
+
     /// The notch opened: failures on show count as seen, and stale data is refreshed. Pinned open
     /// with the pointer away (`looking: false`), the sources read as for an open notch but
     /// nothing counts as seen.
@@ -199,7 +178,6 @@ final class BuildStore: ObservableObject {
             seen.formUnion(held)
         }
         easSource?.refreshSoon()
-        easSource?.setPanelOpen(true)
         if let bitbucketSource { Task { await bitbucketSource.setPanelOpen(true) } }
         recompute()
     }
@@ -216,7 +194,6 @@ final class BuildStore: ObservableObject {
     func panelClosed() {
         isOpen = false
         held = []
-        easSource?.setPanelOpen(false)
         if let bitbucketSource { Task { await bitbucketSource.setPanelOpen(false) } }
         recompute()
     }
@@ -232,9 +209,6 @@ final class BuildStore: ObservableObject {
         SafeLink.open(url, for: .anyKnown)
     }
 
-    /// The newest running run, for the header's live summary.
-    var newestActive: BuildRow? { rows.filter { $0.state.isRunning }.max { $0.startedAt < $1.startedAt } }
-
     // MARK: Preferences
 
     func setScope(_ scope: PipelinePrefs.Scope) {
@@ -243,26 +217,16 @@ final class BuildStore: ObservableObject {
         recompute()
     }
 
-    func toggleMute(_ key: String) {
-        if prefs.muted.contains(key) { prefs.muted.remove(key) } else { prefs.muted.insert(key) }
-        prefs.save()
-        if let bitbucketSource { let muted = prefs.muted; Task { await bitbucketSource.setMuted(muted) } }
-        recompute()
-    }
-
-    func togglePin(_ id: String) {
-        if let index = prefs.pinned.firstIndex(of: id) { prefs.pinned.remove(at: index) } else { prefs.pinned.append(id) }
-        prefs.save()
-        recompute()
-    }
-
-    func setBranch(_ branch: String?) {
-        prefs.branch = branch
-        prefs.save()
-        recompute()
-    }
-
     // MARK: Snapshots
+
+    /// For the checks: a store that holds these runs under these saved choices, and reads nothing.
+    static func sample(_ snapshot: BitbucketSnapshot, prefs: PipelinePrefs) -> BuildStore {
+        let store = BuildStore()
+        store.prefs = prefs
+        store.bitbucketOn = true
+        store.take(bitbucket: snapshot)
+        return store
+    }
 
     private func take(eas snapshot: EASSnapshot) {
         let started = Date()
@@ -359,9 +323,7 @@ final class BuildStore: ObservableObject {
             }
         }
         let shown = all.filter { show($0, now: now) }
-        let unmuted = shown.filter { $0.isPinned || !prefs.muted.contains($0.muteKey) }
-        let branched = unmuted.filter { $0.isPinned || prefs.branch == nil || $0.branch == prefs.branch }
-        let scoped = branched.filter { $0.isPinned || prefs.scope == .all || $0.isMine }
+        let unmuted = shown.filter { !prefs.muted.contains($0.muteKey) }
         func order(_ a: BuildRow, _ b: BuildRow) -> Bool {
             func rank(_ r: BuildRow) -> Int {
                 switch r.state {
@@ -375,24 +337,9 @@ final class BuildStore: ObservableObject {
             if rank(a) != rank(b) { return rank(a) < rank(b) }
             return (a.finishedAt ?? a.startedAt) > (b.finishedAt ?? b.startedAt)
         }
-        let ordered = scoped.sorted(by: order)
-        rowsAnyScope = branched.sorted(by: order)
+        rowsAnyScope = unmuted.sorted(by: order)
+        let ordered = prefs.scope == .all ? rowsAnyScope : rowsAnyScope.filter(\.isMine)
         if ordered != rows { rows = ordered }
-        let hidden = branched.count - scoped.count
-        if hidden != hiddenByScope { hiddenByScope = hidden }
-        let filtered = shown.count - branched.count
-        if filtered != hiddenByFilter { hiddenByFilter = filtered }
-        // The menu: branches of what shows in either scope (newest first), and every repository.
-        var seenBranches: [String] = []
-        for row in shown.sorted(by: { $0.startedAt > $1.startedAt }) {
-            if let branch = row.branch, !seenBranches.contains(branch) { seenBranches.append(branch) }
-        }
-        if let branch = prefs.branch, !seenBranches.contains(branch) { seenBranches.insert(branch, at: 0) }
-        let nextBranches = Array(seenBranches.prefix(12))
-        if nextBranches != branches { branches = nextBranches }
-        var nextRepos: [(key: String, name: String)] = easOn ? [("eas", "EAS builds")] : []
-        if bitbucketOn { for repo in BitbucketConfig.loadReposCached() { nextRepos.append((repo.key, repo.repo)) } }
-        if nextRepos.map(\.key) != repos.map(\.key) { repos = nextRepos }
         sendBoost(now: now)
     }
 
@@ -438,16 +385,49 @@ final class BuildStore: ObservableObject {
     }
 
     /// Running and queued runs, waiting ones (a stale one only while it is the newest on its
-    /// branch, for a week), anything that finished in the last three minutes, a failure not yet
-    /// seen, and pinned runs.
+    /// branch, for a week), anything that finished in the last three minutes, and a failure not yet
+    /// seen.
     private func show(_ row: BuildRow, now: Double) -> Bool {
-        if row.isPinned { return true }
         switch row.state {
         case .running, .queued: return true
         case .paused: return !row.isSuperseded && (!row.isStale || now - row.startedAt < Self.waitingFor)
         case .failed: return now - (row.finishedAt ?? now) < Self.recentFor || row.isUnseen || held.contains(row.id)
         default: return now - (row.finishedAt ?? now) < Self.recentFor
         }
+    }
+
+    /// Every run both sources know, for the shared counts (`WorkCounts`). A muted repository is left out, as in the rows. Kept
+    /// until something they are made from changes: the closed notch asks on every refresh.
+    func workRuns(now: Double) -> [WorkRun] {
+        if let keptRuns { return keptRuns }
+        let made = makeWorkRuns(now: now)
+        keptRuns = made
+        return made
+    }
+
+    private var keptRuns: [WorkRun]?
+
+    private func makeWorkRuns(now: Double) -> [WorkRun] {
+        let rows = Dictionary(allRows(now: now).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        func tests(_ s: BuildState) -> WorkTests {
+            switch s { case .succeeded: .passed; case .failed: .failed; case .canceled: .stopped; case .queued, .running, .paused: .running }
+        }
+        var out: [WorkRun] = []
+        for run in bitbucketOn ? bitbucket.runs : [] {
+            guard let row = rows["bb:\(run.id)"], !prefs.muted.contains(row.muteKey) else { continue }
+            let repo = "\(run.ref.workspace)/\(run.ref.repo)"
+            out.append(WorkRun(id: run.id, repo: repo, title: row.title, mine: row.isMine, lane: "\(repo)|\(run.refKey)", branch: run.branch, pullRequest: run.pullRequest, state: tests(run.state),
+                               kind: run.selectorKey.lowercased().contains("deploy") ? .deploy : .tests, startedAt: run.createdAt, finishedAt: run.completedAt))
+        }
+        let runs = out
+        for build in easOn && !prefs.muted.contains("eas") ? eas.builds : [] {
+            guard let row = rows["eas:\(build.id)"] else { continue }
+            // The pipeline that started it: named in its message, else the run whose page the row links to.
+            let from = build.pipeline.map { [$0.key] } ?? runs.filter { run in row.links.contains { $0.label == "#\(run.id.split(separator: "#").last ?? "")" } }.map(\.id)
+            out.append(WorkRun(id: row.id, repo: "eas", title: row.title, mine: row.isMine, lane: "eas|\(build.historyKey)", state: tests(build.state), kind: .build,
+                               startedAt: build.createdAt, finishedAt: build.completedAt, startedBy: from))
+        }
+        return out
     }
 
     /// Every run both sources know, as rows, with the links between them.
@@ -462,37 +442,25 @@ final class BuildStore: ObservableObject {
         for build in builds {
             let label = "EAS \(build.platformName)"
             if let ref = build.pipeline {
-                easLinks[build.id] = [BuildLink(label: "#\(ref.number)", url: BitbucketConfig.runURL(ref), inferred: false)]
+                easLinks[build.id] = [BuildLink(label: "#\(ref.number)", url: BitbucketConfig.runURL(ref))]
                 linkedRuns[build.id] = [ref.key]
                 if runs.contains(where: { $0.id == ref.key }) {
-                    runLinks[ref.key, default: []].append(BuildLink(label: label, url: build.url, inferred: false))
+                    runLinks[ref.key, default: []].append(BuildLink(label: label, url: build.url))
                 }
             } else if let commit = build.commit,
                       let run = runs.filter({ $0.commit == commit && build.createdAt >= $0.createdAt - 60 && build.createdAt <= ($0.completedAt ?? now) + 120 })
                           .min(by: { abs(build.createdAt - $0.createdAt) < abs(build.createdAt - $1.createdAt) }) {
-                easLinks[build.id] = [BuildLink(label: "#\(run.ref.number)", url: run.url, inferred: true)]
+                easLinks[build.id] = [BuildLink(label: "#\(run.ref.number)", url: run.url)]
                 linkedRuns[build.id] = [run.id]
-                runLinks[run.id, default: []].append(BuildLink(label: label, url: build.url, inferred: true))
+                runLinks[run.id, default: []].append(BuildLink(label: label, url: build.url))
             }
         }
-        let pinned = Set(prefs.pinned)
         var rows: [BuildRow] = []
         for build in builds {
             let id = "eas:\(build.id)"
             let message = build.message.map(PipelineRef.strip)?.nonEmpty ?? build.commitMessage.map { String($0.split(separator: "\n").first ?? "") }
             let localMine = build.actorKind == "User" && build.actor != nil && build.actor == eas.cliUser
             let mine = (linkedRuns[build.id] ?? []).contains(where: mineRuns.contains) || localMine
-            var progress: String?
-            switch build.state {
-            case .queued:
-                let place = build.queuePosition.map { "#\($0) in queue" }
-                let wait = build.waitLeft.map { "~\(shortDuration($0)) wait" }
-                progress = [place, wait].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Waiting for a builder"
-            case .running:
-                let phase = build.phase ?? (build.workerStartedAt == nil ? "Starting builder" : "Building")
-                progress = ([phase, etaText(median: build.usualDuration, elapsed: now - build.createdAt)].compactMap { $0 }).joined(separator: " · ")
-            default: break
-            }
             rows.append(BuildRow(
                 id: id, source: .eas, state: build.state,
                 title: [build.platformName, build.profile].compactMap { $0 }.joined(separator: " "),
@@ -502,9 +470,7 @@ final class BuildStore: ObservableObject {
                 startedAt: build.createdAt, finishedAt: build.state.isActive ? nil : build.completedAt ?? build.createdAt,
                 url: build.url, links: (easLinks[build.id] ?? []).sorted { $0.label < $1.label }, steps: [],
                 isUnseen: build.state == .failed && mine && !seen.contains(id),
-                isMine: mine, muteKey: "eas", muteName: "EAS builds", branch: nil, isPinned: pinned.contains(id),
-                progress: progress,
-                installURL: build.isInstallable(now: now) ? build.url : nil, expiresAt: build.expiresAt, docsURL: build.docsURL))
+                isMine: mine, muteKey: "eas", muteName: "EAS builds", branch: nil))
         }
         // Waiting runs a newer run on the same branch or pull request has overtaken.
         var newest: [String: Double] = [:]
@@ -516,12 +482,6 @@ final class BuildStore: ObservableObject {
             let id = "bb:\(run.id)"
             let mine = mineRuns.contains(run.id)
             let detail = [run.selector, run.creator].compactMap { $0 }.joined(separator: " · ")
-            var progress: String?
-            if run.state == .running {
-                progress = (["▸ \(run.runningStep?.name ?? "Running")", etaText(median: run.usualDuration, elapsed: now - run.createdAt)].compactMap { $0 }).joined(separator: " · ")
-            } else if run.state == .queued {
-                progress = "Waiting for a runner"
-            }
             let stale = run.isStale(now: now)
             rows.append(BuildRow(
                 id: id, source: .bitbucket, state: run.state,
@@ -534,9 +494,8 @@ final class BuildStore: ObservableObject {
                 url: run.url, links: (runLinks[run.id] ?? []).sorted { $0.label < $1.label }, steps: run.steps,
                 isUnseen: run.state == .failed && mine && !seen.contains(id),
                 isMine: mine, muteKey: "\(run.ref.workspace)/\(run.ref.repo)", muteName: run.ref.repo, branch: run.branch,
-                isPinned: pinned.contains(id), isStale: stale,
-                isSuperseded: (newest["\(run.ref.workspace)/\(run.ref.repo)|\(run.refKey)"] ?? 0) > run.createdAt,
-                wait: run.wait, progress: progress, logLine: run.logLine))
+                isStale: stale,
+                isSuperseded: (newest["\(run.ref.workspace)/\(run.ref.repo)|\(run.refKey)"] ?? 0) > run.createdAt))
         }
         return rows
     }
@@ -553,8 +512,7 @@ final class BuildStore: ObservableObject {
     // MARK: Copy failure
 
     func copyFailure(_ row: BuildRow) {
-        guard copying[row.id] != .working else { return }
-        copying[row.id] = .working
+        guard copying.insert(row.id).inserted else { return }
         let id = row.id
         let pipelineURL = row.links.first?.url
         let easURLs = row.links.map(\.url)
@@ -571,16 +529,11 @@ final class BuildStore: ObservableObject {
                 text = await source.failureReport(for: String(id.dropFirst(3)), easURLs: easURLs)
             }
             guard let self else { return }
-            if let text, !text.isEmpty {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                self.copying[id] = .copied
-                noteBuildLog("copied failure details for \(id.hasPrefix("eas:") ? "an EAS build" : "a Bitbucket run")")
-            } else {
-                self.copying[id] = .failed
-            }
-            try? await Task.sleep(for: .seconds(2.5))
-            self.copying[id] = nil
+            self.copying.remove(id)
+            guard let text, !text.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            noteBuildLog("copied failure details for \(id.hasPrefix("eas:") ? "an EAS build" : "a Bitbucket run")")
         }
     }
 

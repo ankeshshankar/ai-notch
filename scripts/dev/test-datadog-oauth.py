@@ -29,12 +29,13 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-APP = os.path.join(ROOT, ".build/release/AINotch")
+APP = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, ".build/release/AINotch")
 STUB = os.path.join(ROOT, "scripts/dev/datadog-oauth-stub.py")
-NOTCH_LOG = os.path.expanduser("~/.claude/notch/notch.log")
 PUP_PORTS = [8000, 8080, 8888, 9000]
 
 work = tempfile.mkdtemp(prefix="notch-oauth-")
+NOTCH_LOG = os.path.join(work, "notch", "notch.log")  # its own, never the app's
+os.makedirs(os.path.join(work, "notch", "sessions"))
 state_file = os.path.join(work, "state.json")
 log_file = os.path.join(work, "requests.log")
 auth_dir = os.path.join(work, "auth")
@@ -91,7 +92,8 @@ ENV = dict(os.environ,
            CLAUDE_NOTCH_DATADOG_OAUTH_DIR=auth_dir,
            CLAUDE_NOTCH_DATADOG_TEST_BROWSER=browser_file,
            CLAUDE_NOTCH_BUILDS_CONFIG=builds_file,
-           CLAUDE_NOTCH_DATADOG_AUTH_TIMEOUT="20")
+           CLAUDE_NOTCH_DATADOG_AUTH_TIMEOUT="20", CLAUDE_NOTCH_NO_KEYCHAIN="1",
+           CLAUDE_NOTCH_SESSIONS=os.path.join(work, "notch", "sessions"))
 
 
 # The fake browser: follows each new authorize URL; `hooks` can act on the listener first.

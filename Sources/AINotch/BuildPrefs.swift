@@ -1,34 +1,31 @@
-import AppKit
-import CoreImage
 import Foundation
 
-/// What the Pipelines section shows, remembered across restarts: Mine or All, muted
-/// repositories, pinned runs and a branch filter.
+/// Which builds and pipeline runs count, as saved: Mine or All, and the muted repositories. Older versions also
+/// saved pinned runs and a branch filter; nothing can show or change those any more, so they are left as they are.
 struct PipelinePrefs: Equatable {
     enum Scope: String { case mine, all }
 
     var scope: Scope = .mine
     /// "ws/repo" for a Bitbucket repository, "eas" for EAS builds.
     var muted: Set<String> = []
-    /// Row ids that always show until unpinned.
-    var pinned: [String] = []
-    var branch: String?
 
     private static let key = "pipelines.prefs"
 
-    static func load() -> PipelinePrefs {
-        let defaults = UserDefaults.standard
-        var prefs = PipelinePrefs()
-        guard let object = defaults.dictionary(forKey: key) else { return prefs }
-        prefs.scope = Scope(rawValue: object["scope"] as? String ?? "") ?? .mine
-        prefs.muted = Set(object["muted"] as? [String] ?? [])
-        prefs.pinned = object["pinned"] as? [String] ?? []
-        prefs.branch = (object["branch"] as? String)?.nonEmpty
-        return prefs
+    init(saved: [String: Any]? = nil) {
+        guard let saved else { return }
+        scope = Scope(rawValue: saved["scope"] as? String ?? "") ?? .mine
+        muted = Set(saved["muted"] as? [String] ?? [])
     }
 
+    /// As saved, with whatever else an older version kept there.
+    func saved(over old: [String: Any]?) -> [String: Any] {
+        (old ?? [:]).merging(["scope": scope.rawValue, "muted": muted.sorted()]) { _, new in new }
+    }
+
+    static func load() -> PipelinePrefs { PipelinePrefs(saved: UserDefaults.standard.dictionary(forKey: key)) }
+
     func save() {
-        UserDefaults.standard.set(["scope": scope.rawValue, "muted": muted.sorted(), "pinned": pinned, "branch": branch ?? ""], forKey: Self.key)
+        UserDefaults.standard.set(saved(over: UserDefaults.standard.dictionary(forKey: Self.key)), forKey: Self.key)
     }
 }
 
@@ -104,21 +101,5 @@ final class ServiceStatusPoller: @unchecked Sendable {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         guard let (data, response) = EASGraphQL.syncData(request), response.statusCode == 200 else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    }
-}
-
-/// A QR code for a URL, sharp at any size.
-enum QRCode {
-    static func image(for url: URL, size: CGFloat) -> NSImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(Data(url.absoluteString.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage else { return nil }
-        let scale = max(1, (size * 2 / output.extent.width).rounded(.down))
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let rep = NSCIImageRep(ciImage: scaled)
-        let image = NSImage(size: NSSize(width: size, height: size))
-        image.addRepresentation(rep)
-        return image
     }
 }

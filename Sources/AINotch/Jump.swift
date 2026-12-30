@@ -104,7 +104,7 @@ enum Jump {
     /// What the session's window title may say: its folder, or the name of a VS Code / Cursor
     /// workspace file that lists that folder ("Shop (Workspace)" for a `shop.code-workspace`).
     private static func windowNames(for session: SessionState) -> [String] {
-        var names = [session.project]
+        var names = session.windowNames
         let code = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Code")
         let roots = [code] + ((try? FileManager.default.contentsOfDirectory(at: code, includingPropertiesForKeys: nil)) ?? [])
         let cwd = URL(fileURLWithPath: session.cwd).standardizedFileURL.path

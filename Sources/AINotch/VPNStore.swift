@@ -3,8 +3,8 @@ import Foundation
 import UniformTypeIdentifiers
 import VPNCore
 
-/// The VPN for the notch: the footer's VPN chip, the VPN panel, the sign-in window, the wing's
-/// "dropped" mark and its notification. OpenVPN runs in AI Notch's helper (`ai-notch-vpnd`, a
+/// The VPN for the notch: the footer's VPN chip, the VPN page, the sign-in window, the closed
+/// notch's word when it drops and its notification. OpenVPN runs in AI Notch's helper (`ai-notch-vpnd`, a
 /// launch daemon installed once with an admin password); this asks it over its socket, off the
 /// main thread, and publishes only what changes.
 @MainActor
@@ -23,7 +23,7 @@ final class VPNStore: ObservableObject {
     /// Setup's switch: off, the chip and the panel do not show (a connection keeps running).
     @Published private(set) var isOn: Bool
     @Published private(set) var notifyDrop: Bool
-    /// A connection that was up ended without Disconnect, not seen yet: the wing's slot.
+    /// A connection that was up ended without Disconnect, not seen yet: the closed notch says so.
     @Published private(set) var unseenDrop = false
     /// Install, Remove, Import running: what it is doing.
     @Published private(set) var working: String?
@@ -63,6 +63,7 @@ final class VPNStore: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        timer?.tolerance = 0.1
         tick()
     }
 
@@ -113,8 +114,6 @@ final class VPNStore: ObservableObject {
 
     // MARK: What shows
 
-    /// The chip shows once the helper is installed (or a build carries it and Setup is on).
-    var showsChip: Bool { isOn && (helper == .running || helper == .notRunning) }
     var showsSlot: Bool { isOn && unseenDrop }
     var profiles: [VPNProfileInfo] { status?.profiles ?? [] }
     var session: VPNSession? { status?.session }
@@ -152,16 +151,6 @@ final class VPNStore: ObservableObject {
         }
         if let end = status?.lastEnd, !end.byUser, end.reason != nil { return .problem }
         return .off
-    }
-
-    /// The chip's words: "Work" connected, "Connecting", "Off".
-    var chipText: String {
-        if helper == .notRunning { return "VPN —" }
-        if let session {
-            let name = profile(session.profileId)?.name ?? "VPN"
-            return session.phase == .connected ? name : session.prompt != nil ? "Sign in" : session.phase == .exiting ? "Disconnecting" : "Connecting"
-        }
-        return "VPN off"
     }
 
     static func bytes(_ count: Int64) -> String {
@@ -206,7 +195,7 @@ final class VPNStore: ObservableObject {
                 noteBuildLog("vpn: connection dropped")
                 if notifyDrop {
                     SoundPlayer.shared.play(.trouble)
-                    Notifier.shared.postVPN(title: "VPN disconnected", subtitle: profile(end.profileId)?.name ?? "VPN",
+                    Notifier.shared.postVPN(title: "VPN is off", subtitle: profile(end.profileId)?.name ?? "VPN",
                                             body: end.reason ?? "The connection ended. Open shows the VPN panel.")
                 }
             }
@@ -253,7 +242,21 @@ final class VPNStore: ObservableObject {
 
     func connect(_ id: String) {
         autoAnswered.remove(id)
-        run(VPNRequest(.connect, id: id))
+        let route = Self.splitRouting()
+        run(VPNRequest(.connect, id: id, splitHosts: route.hosts, fullTunnel: route.full))
+    }
+
+    /// What Connect sends: the hosts from the user's list (seeded the first time), and whether
+    /// all traffic goes through the VPN (`defaults write info.ankeshshiv.notch vpnFullTunnel -bool true`).
+    static func splitRouting() -> (hosts: [String], full: Bool) {
+        let path = SplitTunnel.hostsFile
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: path) {
+            try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try? SplitTunnel.seedText.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        return (SplitTunnel.parse(text), UserDefaults.standard.bool(forKey: "vpnFullTunnel"))
     }
 
     func disconnect() {

@@ -502,8 +502,6 @@ enum LidAwakeSelfCheck {
         check("lid: lid display: not twice for one close", !Plan.shouldSleepDisplay(lidClosed: true, externalDisplay: false, alreadyDone: true))
         check("lid: lid display: not with an external display", !Plan.shouldSleepDisplay(lidClosed: true, externalDisplay: true, alreadyDone: false))
         check("lid: lid display: not with the lid open", !Plan.shouldSleepDisplay(lidClosed: false, externalDisplay: false, alreadyDone: false))
-        check("lid: wing label says so, only when active", WingLabels.left(dots: [.idle], builds: 0, lidAwake: true) == "1 session: 1 idle. Staying awake with the lid closed."
-              && WingLabels.left(dots: [.idle], builds: 0) == "1 session: 1 idle.")
         check("lid: status lines", LidAwakeStatus.active.line.hasPrefix("Active") && LidAwakeStatus.armed.line.hasPrefix("Armed")
               && LidAwakeStatus.off(.batteryLow).line.contains("20%") && LidAwakeStatus.off(.helperOld).line.contains("update"))
 

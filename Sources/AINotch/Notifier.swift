@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import DashCore
 import NotchCore
 import UserNotifications
 
@@ -19,10 +20,18 @@ final class Notifier: NSObject {
     var onMachine: (() -> Void)?
     /// A VPN notification's Open: the notch on its VPN panel.
     var onVPN: (() -> Void)?
+    /// A health check's notification was clicked: the dashboard on All checks.
+    var onChecks: (() -> Void)?
+    /// A usage limit's notification was clicked: the dashboard on Usage.
+    var onLimit: (() -> Void)?
     /// A review-done notification was clicked: open the review window on that pull request.
     var onReviewOpen: ((String) -> Void)?
     /// A Datadog notification's Snooze 1 h.
     var onProdSnooze: (() -> Void)?
+    /// A button of the "stands still" notification: See why, Answer (or a click), or Not now.
+    var onStop: ((_ notNow: Bool) -> Void)?
+    /// A button of a reminder's notification, with the reminder's id.
+    var onReminder: ((ReminderAct, String) -> Void)?
 
     /// Notifications need an app bundle; a bare binary (a build run from `.build`) has none.
     private var isAvailable: Bool { Bundle.main.bundleIdentifier != nil }
@@ -36,8 +45,9 @@ final class Notifier: NSObject {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         let open = UNNotificationAction(identifier: "open", title: "Open", options: [.foreground])
+        let notNow = UNNotificationAction(identifier: "notNow", title: "Not now", options: [])
         // A failed build or run also offers its failure details, copied without opening anything.
-        let copy = UNNotificationAction(identifier: "copy", title: "Copy failure details", options: [])
+        let copy = UNNotificationAction(identifier: "copy", title: "Copy", options: [])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: "session", actions: [open], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: "build", actions: [open], intentIdentifiers: [], options: []),
@@ -47,6 +57,11 @@ final class Notifier: NSObject {
             // Datadog: Open, or silence its notifications and banners for an hour.
             UNNotificationCategory(identifier: "prod", actions: [open, UNNotificationAction(identifier: "snooze", title: "Snooze 1 h", options: [])],
                                    intentIdentifiers: [], options: []),
+            // A reminder whose time is up (Reminders).
+            UNNotificationCategory(identifier: "reminder", actions: [open, UNNotificationAction(identifier: "later", title: "In 30 min", options: []), UNNotificationAction(identifier: "done", title: "Done", options: [])], intentIdentifiers: [], options: []),
+            // An agent stands still (StopWatcher).
+            UNNotificationCategory(identifier: "stuck", actions: [UNNotificationAction(identifier: "why", title: "See why", options: [.foreground]), notNow], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: "question", actions: [UNNotificationAction(identifier: "answer", title: "Answer", options: [.foreground]), notNow], intentIdentifiers: [], options: []),
         ])
         if asksAtLaunch { requestPermission { _ in } }
     }
@@ -261,12 +276,16 @@ extension Notifier: UNUserNotificationCenterDelegate {
         let vpn = info["vpn"] != nil
         let review = info["review"] as? String
         let prod = info["prod"] != nil
+        let stop = info["stop"] != nil
+        let checks = info["checks"] != nil
+        let limit = info["limit"] != nil
+        let reminder = info["reminder"] as? String
         let action = response.actionIdentifier
         // Marked before anything else: macOS may tell the app to "reopen" around the same moment,
         // and that must not open Setup (see AppDelegate.applicationShouldHandleReopen).
         Notifier.markResponse()
-        let kind = prod ? "prod" : machine ? "machine" : vpn ? "vpn" : session != nil ? "session"
-            : review != nil ? "review"
+        let kind = prod ? "prod" : stop ? "agent stands still" : reminder != nil ? "reminder" : machine ? "machine" : vpn ? "vpn" : session != nil ? "session"
+            : review != nil ? "review" : checks ? "health check" : limit ? "limit"
             : build != nil ? "build" : url != nil ? "pull request" : "other"
         Task { @MainActor in
             Notifier.shared.note("notification click: \(kind), action \(action)")
@@ -280,9 +299,21 @@ extension Notifier: UNUserNotificationCenterDelegate {
                 completionHandler()
                 return
             }
+            if stop {
+                if action != UNNotificationDismissActionIdentifier { Notifier.shared.onStop?(action == "notNow") }
+                completionHandler()
+                return
+            }
+            if let reminder {
+                if action != UNNotificationDismissActionIdentifier { Notifier.shared.onReminder?(action == "later" ? .later : action == "done" ? .done : .open, reminder) }
+                completionHandler()
+                return
+            }
             SafeLink.open(url, for: .anyKnown)
             if machine, action != UNNotificationDismissActionIdentifier { Notifier.shared.onMachine?() }
             if vpn, action != UNNotificationDismissActionIdentifier { Notifier.shared.onVPN?() }
+            if checks, action != UNNotificationDismissActionIdentifier { Notifier.shared.onChecks?() }
+            if limit, action != UNNotificationDismissActionIdentifier { Notifier.shared.onLimit?() }
             if let review { Notifier.shared.onReviewOpen?(review) }
             if let session { Notifier.shared.onOpen?(session) }
             if let build { Notifier.shared.onBuild?(build, action == "copy" ? .copy : .open) }
@@ -294,7 +325,7 @@ extension Notifier: UNUserNotificationCenterDelegate {
 extension Notifier {
     /// A review or follow-up finished ("#214 web-app · Request changes · 1 blocking"); a click opens the window on it.
     /// Unlike status news, a finished review notifies while the screen is unlocked too: it asks
-    /// for a decision, and reviews finish a few times a day at most. Setup's "Review done" turns it off.
+    /// for a decision. Posted only when it says something new (`ReviewNews`). Setup's "Review done" turns it off.
     func postReviewDone(prID: String, title: String, body: String) {
         guard isAvailable else { return }
         let content = UNMutableNotificationContent()
@@ -310,13 +341,71 @@ extension Notifier {
 }
 
 extension Notifier {
+    /// Reminders whose time came, one each: only while the screen is locked. The log gets the count only.
+    func postReminders(_ list: [DueReminder]) {
+        guard isAvailable, Self.mayPostAlerts else { return }
+        for due in list {
+            let content = UNMutableNotificationContent()
+            content.title = oneLine(due.reminder.name, 80)
+            content.body = oneLine("Your reminder. " + due.line, 160)
+            content.categoryIdentifier = "reminder"
+            content.userInfo = ["reminder": due.reminder.id]
+            content.sound = systemSound
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: due.id, content: content, trigger: nil)) { error in
+                Task { @MainActor in self.note("posted a reminder\(error.map { " failed: \($0.localizedDescription)" } ?? "")") }
+            }
+        }
+    }
+}
+
+extension Notifier {
+    /// Agents that stand still, in one line: only while the screen is locked. A later one takes the place of the one
+    /// before. The log gets the count only, never a name or a question.
+    func postStops(_ stops: [AgentStop]) {
+        guard isAvailable, Self.mayPostAlerts, let words = StopWords.notice(stops, now: Date().timeIntervalSince1970) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = oneLine(words.title, 80)
+        content.body = oneLine(words.body, 160)
+        content.categoryIdentifier = words.asks ? "question" : "stuck"
+        content.userInfo = ["stop": "1"]
+        content.sound = systemSound
+        let request = UNNotificationRequest(identifier: "agents-stand-still", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            Task { @MainActor in self.note("posted that \(stops.count) agents stand still\(error.map { " failed: \($0.localizedDescription)" } ?? "")") }
+        }
+    }
+}
+
+extension Notifier {
+    /// A health check turned to Watch or Act now (the caller posts only while the screen is locked), with the sound
+    /// chosen for production alerts. "Open" (or a click) opens All checks.
+    func postLaunch(id: String, title: String, body: String) {
+        guard isAvailable else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.threadIdentifier = "launch"
+        content.categoryIdentifier = "alert"
+        content.userInfo = ["checks": "1"]
+        content.sound = systemSound
+        let request = UNNotificationRequest(identifier: "launch-\(id)-\(Int(Date().timeIntervalSince1970))", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            Task { @MainActor in self.note("posted launch \(id)\(error.map { " failed: \($0.localizedDescription)" } ?? "")") }
+        }
+        SoundPlayer.shared.play(.prodAlert)
+    }
+}
+
+extension Notifier {
     /// A Claude usage limit crossed 80% or 95%: notifies while unlocked too (you are about to be
-    /// stopped mid-work). One per window, threshold and reset.
+    /// stopped mid-work). One per window, threshold and reset. "Open" (or a click) opens the Usage page.
     func postLimit(id: String, title: String, body: String) {
         guard isAvailable else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        content.categoryIdentifier = "alert"
+        content.userInfo = ["limit": "1"]
         content.sound = .default
         let request = UNNotificationRequest(identifier: "limit-\(id)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
@@ -358,12 +447,9 @@ final class LimitAlerts {
             }
             if previous[name].map({ used < $0.used }) ?? true || pace != nil { previous[name] = (used, limits.at) }
             guard let mark = Self.marks.first(where: { used >= $0 }) else { continue }
-            let reset = window.resetsAt.map { Int($0 / 60) } ?? Int(limits.at / 86400)
-            let id = "\(name)-\(Int(mark))-\(reset)"
-            var sent = UserDefaults.standard.stringArray(forKey: Self.sentKey) ?? []
-            guard !sent.contains(id) else { continue }
-            sent = Array((sent + [id]).suffix(40))
-            UserDefaults.standard.set(sent, forKey: Self.sentKey)
+            let sent = UserDefaults.standard.stringArray(forKey: Self.sentKey) ?? []
+            guard let id = LimitMarks.fresh(window: name, mark: Int(mark), resetsAt: window.resetsAt, at: limits.at, sent: sent) else { continue }
+            UserDefaults.standard.set(Array((sent + [id]).suffix(40)), forKey: Self.sentKey)
             var parts: [String] = []
             if let resets = window.resetsAt, resets > limits.at { parts.append("Resets in \(elapsed(resets - limits.at)).") }
             if let pace, pace > 0 {

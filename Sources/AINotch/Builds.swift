@@ -77,14 +77,6 @@ func median(_ values: [Double]) -> Double? {
     return sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
-/// "~4m left" while under the usual time, "usually 18m" once past it.
-func etaText(median: Double?, elapsed: Double) -> String? {
-    guard let median else { return nil }
-    let left = median - elapsed
-    if left > 30 { return "~\(shortDuration(left)) left" }
-    return "usually \(shortDuration(median))"
-}
-
 /// "45s", "4m", "1h 5m".
 func shortDuration(_ seconds: Double) -> String {
     let s = max(0, Int(seconds.rounded()))
@@ -159,20 +151,40 @@ func runProcess(_ path: String, _ arguments: [String], environment: [String: Str
 enum KeychainGuard {
     nonisolated(unsafe) static var forceBlocked: Bool?
     nonisolated(unsafe) static var realCalls = 0
+    /// Not allowed unless this is the signed, installed app (`KeychainGate`): a dev copy, a preview
+    /// or a self-check never reaches the Keychain, so it can never raise a password prompt.
     static var blocked: Bool {
         if let forceBlocked { return forceBlocked }
-        if ProcessInfo.processInfo.environment["CLAUDE_NOTCH_ALLOW_KEYCHAIN"] == "1" { return false }
-        return ["--preview", "--setup-preview", "--review-window-preview", "--review-selfcheck", "--progress-replay", "--release-board-preview", "--app-tab-render", "--board-bench"].contains { CommandLine.arguments.contains($0) }
+        return !KeychainGate.allowed || StubAddress.inUse
+    }
+    /// The one log line, once per run, saying why the Keychain stays untouched.
+    nonisolated(unsafe) private static var logged = false
+    static func logRefusal() {
+        guard !logged else { return }
+        logged = true
+        let line = "keychain gate: not allowed (dev build or not the signed installed app); reads return nothing, writes are skipped"
+        FileHandle.standardError.write(Data((line + "\n").utf8))
+        noteBuildLog(line)
     }
     /// True when the caller may go on to the real Keychain (and counts it).
     static func enter() -> Bool {
-        if blocked { return false }
+        if blocked { logRefusal(); return false }
         realCalls += 1
         return true
     }
 }
 
 extension KeychainGuard {
+    /// Services of throwaway `ai-notch.selfcheck-*` items an interrupted run left behind. Attributes
+    /// only (no secret, no prompt), and only when the gate allows.
+    static func leftoverSelfcheckServices() -> [String] {
+        guard enter() else { return [] }
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let rows = out as? [[String: Any]] else { return [] }
+        return Set(rows.compactMap { $0[kSecAttrService as String] as? String }.filter { $0.hasPrefix("ai-notch.selfcheck-") }).sorted()
+    }
+
     /// `AINotch --keychain-selfcheck`: with the guard on, every accessor refuses and none reaches
     /// the Keychain; a preview run is blocked by default. Exits 1 on any failure.
     static func runIfAsked(_ arguments: [String]) {
@@ -190,7 +202,21 @@ extension KeychainGuard {
         forceBlocked = false
         expect(enter() && realCalls == 1, "unblocked: a call is counted and let through")
         forceBlocked = nil
-        expect(blocked == arguments.contains("--preview") || !blocked, "default follows the arguments")
+        expect(blocked == !KeychainGate.allowed, "default follows the gate (a dev build is refused)")
+        for text in ["http://127.0.0.1:8080", "http://127.0.0.1:8080/2.0"] { expect(StubAddress.isLocal(text), "a test server on this Mac is accepted: \(text)") }
+        for text in ["https://example.com/2.0", "http://127.0.0.1.example.com:80/2.0", "http://127.0.0.1:8080@example.com/2.0", "http://10.0.0.5:8080", "http://127.0.0.1", "127.0.0.1:8080", ""] {
+            expect(!StubAddress.isLocal(text), "another address is refused: \(text)")
+        }
+        for name in StubAddress.names {
+            setenv(name, "https://example.com/2.0", 1)
+            expect(StubAddress.read(name) == nil && !StubAddress.inUse, "\(name): an address elsewhere is ignored")
+            setenv(name, "http://127.0.0.1:9/2.0", 1)
+            expect(StubAddress.read(name) != nil && blocked, "\(name): a test server is used, and the Keychain is then closed")
+            unsetenv(name)
+        }
+        setenv("CLAUDE_NOTCH_BITBUCKET_API", "https://example.com/2.0", 1)
+        expect(BitbucketConfig.apiBase == "https://api.bitbucket.org/2.0" && !BitbucketConfig.isStubbed, "Bitbucket: the real address stays")
+        unsetenv("CLAUDE_NOTCH_BITBUCKET_API")
         print("keychain-selfcheck: \(checks - failures)/\(checks) passed")
         exit(failures == 0 ? 0 : 1)
     }
@@ -260,7 +286,7 @@ enum Redact {
             (#"\b(AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b"#, "***"),
             (#"\b(ATATT|ATCTT|ATBB)[A-Za-z0-9_=+-]{10,}"#, "***"),
             (#"\b(gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{16,})"#, "***"),
-            (#"(https?://)[^/\s:@]+:[^/\s@]+@"#, "$1***@"),
+            (#"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"#, "$1***@"),
             (#"(?i)([?&](?:x-goog-signature|x-goog-credential|x-amz-signature|x-amz-credential|x-amz-security-token|signature|sig|token|access_token|api_key|apikey|key)=)[^&\s"']+"#, "$1***"),
             // NAME_TOKEN=value, "apiSecret": "value", PASSWORD: value …
             (#"(?i)(\b[A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|passwd|api[_-]?key|private[_-]?key|access[_-]?key|credentials?)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;}]+)"#, "$1***"),

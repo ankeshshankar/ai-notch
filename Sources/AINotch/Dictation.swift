@@ -71,6 +71,7 @@ final class Dictation: ObservableObject {
         retry = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.installTap() }
         }
+        retry?.tolerance = 0.3
         refreshLocale()
     }
 

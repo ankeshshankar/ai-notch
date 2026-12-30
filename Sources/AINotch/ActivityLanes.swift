@@ -357,14 +357,14 @@ struct LanesInfoMark: View {
     @State private var open = ActivityLanes.previewInfoOpen
 
     static let rows: [(String, String)] = [
-        ("Lead", "The main review session. It lists the files, starts the reviewers and runs the final check."),
+        ("Lead", "The main review chat. It lists the files, starts the reviewers and runs the final check."),
         ("Lane", "One agent that is working now. Every working agent has one; with more than 12 they shrink."),
         ("Step", "One tool call: a read, a search or a command."),
         ("Bar", "The steps that agent made in one ten-second slice. Newest on the right; the strip covers the last 5 minutes."),
         ("Action line", "The agent's latest step."),
         ("Colours", "Lead light grey, Correctness coral, Security violet, Data blue, Tests amber, Compat teal, Conventions pink, Final check violet."),
         ("Done / Waiting / Not run", "Reviewers that have finished (clean or with findings), those not started yet, and those that never started because the final check began without them."),
-        ("Data", "Each agent's own session file on this Mac, read every few seconds."),
+        ("Data", "Each agent's own log on this Mac, read every few seconds."),
     ]
 
     var body: some View {

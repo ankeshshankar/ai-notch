@@ -139,7 +139,7 @@ actor MachineSource {
         snapshot.scannedAt = now
         snapshot.memory = ProcessList.memory().map(MachineMemory.init)
         // Tests only: CLAUDE_NOTCH_MACHINE_TEST_FREE_MB=<n> stands in for the available memory
-        // (the chip's colour, the slot and the notification without filling the memory).
+        // (memory's colour, the slot and the notification without filling the memory).
         if let test = Self.testFreeMB, var memory = snapshot.memory {
             memory.availableTenths = min(memory.totalTenths, Int((Double(test) / 1024 * 10).rounded()))
             snapshot.memory = memory
@@ -199,7 +199,7 @@ actor MachineSource {
             case .close:
                 if case .none(let why)? = plan { whyNot = why.capitalizedFirst }
             }
-            rows.append(MachineRow(id: id, kind: draft.kind, title: title(draft, port: port), pid: draft.root.pid, start: draft.root.start,
+            rows.append(MachineRow(id: id, kind: draft.kind, title: title(draft, port: port), pid: draft.root.pid,
                                    footprintMB: Self.roundMB(footprint), state: state, canClose: whyNot == nil, whyNot: whyNot,
                                    cpuLastMinute: (lastMinute * 100).rounded() / 100, processCount: draft.pids.count))
         }

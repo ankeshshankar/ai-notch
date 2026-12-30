@@ -19,8 +19,6 @@ final class DictationKeyTap {
     private var loggedDenied = false
     var handler: (Event) -> Void = { _ in }
 
-    var isInstalled: Bool { tap != nil }
-
     func install(hotkey: DictationHotkey) -> Bool {
         self.hotkey = hotkey
         if let tap {

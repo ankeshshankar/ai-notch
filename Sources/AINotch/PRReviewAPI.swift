@@ -56,12 +56,7 @@ enum PRReviewAPI {
         let head = ((pr["source"] as? [String: Any])?["commit"] as? [String: Any])?["hash"] as? String
         let mine = (pr["participants"] as? [[String: Any]] ?? []).first { ($0["user"] as? [String: Any])?["uuid"] as? String == me && me != nil }
         let approved = mine?["approved"] as? Bool == true || (mine?["state"] as? String)?.lowercased() == "approved"
-        let pipeline: PipelineState
-        switch PRParse.build(statuses)?.state {
-        case .succeeded?: pipeline = .green
-        case nil: pipeline = .unknown
-        default: pipeline = .notGreen
-        }
+        let pipeline = PipelineState(PRParse.build(statuses)?.state)
         return Fresh(isOpen: (pr["state"] as? String)?.uppercased() == "OPEN", head: head, pipeline: pipeline, alreadyApproved: approved)
     }
 
@@ -338,5 +333,16 @@ extension PRReviewAPI {
         guard let (data, response) = try? await BuildHTTP.session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let values = object["values"] as? [Any] else { return nil }
         return values.count
+    }
+}
+
+extension PipelineState {
+    init(_ build: BuildState?) {
+        switch build {
+        case .succeeded?: self = .green
+        case .queued?, .running?, .paused?: self = .running
+        case .failed?, .canceled?: self = .notGreen
+        case nil: self = .unknown
+        }
     }
 }

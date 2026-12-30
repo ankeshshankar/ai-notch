@@ -87,35 +87,19 @@ final class MergeGateTests: XCTestCase {
         return r
     }
 
-    func testApproveOnlyOnReady() {
-        func check(_ r: ReviewRecord) -> ReviewGate {
-            ReviewGate.check(.approve, record: r, currentHead: "abcdef123456", pipeline: .green)
+    func testApproveIsPossibleWhateverTheGateSays() {
+        for json in [#"{"gate":"READY","ci":{"state":"green"}}"#, #"{"gate":"NOT_READY","reasons":[{"code":"ci-none"}]}"#, #"{"gate":"NEEDS_LOOK","reasons":[{"code":"ci-none"}]}"#, nil] {
+            for action in [ReviewAction.approve, .requestChanges] {
+                XCTAssertTrue(ReviewGate.check(action, record: record(json), currentHead: "abcdef123456", pipeline: .green).isAllowed, json ?? "no gate.json")
+            }
         }
-        XCTAssertTrue(check(record(#"{"gate":"READY","ci":{"state":"green"}}"#)).isAllowed)
-        XCTAssertTrue(check(record(nil)).isAllowed, "no gate.json: today's behaviour")
-        for g in ["NOT_READY", "NEEDS_LOOK"] {
-            let result = check(record("{\"gate\":\"\(g)\",\"reasons\":[{\"code\":\"ci-none\"}]}"))
-            XCTAssertFalse(result.isAllowed, g)
-        }
-        if case .blocked(let why) = check(record(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"ci-none"}]}"#)) {
-            XCTAssertEqual(why, "needs your look: no pipeline result for this commit")
-        }
-        // Request changes is unaffected by the gate.
-        let changes = ReviewGate.check(.requestChanges, record: record(#"{"gate":"NOT_READY"}"#, verdict: .requestChanges), currentHead: "abcdef123456", pipeline: .green)
-        XCTAssertTrue(changes.isAllowed)
     }
 
-    func testOverrideListsTheGateReasons() {
-        let r = record(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"unread-files","text":"2 files not read"},{"code":"generic-pack"}]}"#)
-        let open = ReviewGate.checkOverride(cards: [], replies: RepliesFile(), record: r, currentHead: "abcdef123456", pipeline: .green)
-        // Threads not read yet, so it is unavailable; with a read file it lists the gate.
-        var file = RepliesFile()
-        file.myRoots = []
-        file.resolvedOnBitbucket = []
-        let ok = ReviewGate.checkOverride(cards: [], replies: file, record: r, currentHead: "abcdef123456", pipeline: .green)
-        _ = open
-        let lines = ok.info?.lines ?? []
-        XCTAssertTrue(lines.contains("Merge gate: Needs your look."), "\(lines)")
-        XCTAssertTrue(lines.contains("Gate: 2 files not read") && lines.contains("Gate: No checklist for this repo"), "\(lines)")
+    func testTheConfirmNamesTheGateReasons() {
+        let r = record(#"{"gate":"NEEDS_LOOK","reasons":[{"code":"unread-files","text":"2 files not read"},{"code":"generic-pack"}],"coverage":{"files":4,"read":2,"unread":["a","b"]}}"#)
+        let lines = ConfirmFacts(action: .approve, record: r, currentHead: "abcdef123456", pipeline: PipelineFacts(state: .passed)).cautions.filter(\.isWarning).map(\.text)
+        XCTAssertTrue(lines.contains("The review did not read 2 files"), "\(lines)")
+        XCTAssertTrue(lines.contains("No checklist for this repo") && lines.contains("The review leaves this to you"), "\(lines)")
+        XCTAssertFalse(lines.contains("2 files not read"), "said once")
     }
 }

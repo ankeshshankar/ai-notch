@@ -1,3 +1,4 @@
+import NotchCore
 import Foundation
 import SQLite3
 
@@ -167,8 +168,6 @@ struct CursorLedger: Codable, Equatable {
 
     /// How far back a poll reads again: a request is still being updated for a short while.
     static let overlap: Double = 3600
-
-    var isEmpty: Bool { events == 0 }
 
     /// Folds events in; returns whether the totals or the bookkeeping changed. Several rows with
     /// one conversation, model and time are one request read at different points of its stream:

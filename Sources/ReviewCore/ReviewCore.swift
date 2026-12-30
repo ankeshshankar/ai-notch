@@ -363,7 +363,11 @@ public enum ReviewPolicy {
 
 // MARK: Approve gate
 
-public enum PipelineState: Sendable, Equatable { case green, notGreen, unknown }
+public enum PipelineState: Sendable, Equatable, CaseIterable {
+    case green, running, notGreen, unknown
+    /// How bad it is, to see that it got worse between the confirm and the send.
+    var rank: Int { self == .green ? 0 : self == .notGreen ? 2 : 1 }
+}
 
 public enum ReviewAction: Sendable { case approve, requestChanges }
 
@@ -379,29 +383,34 @@ public enum ReviewGate: Equatable, Sendable {
         return a.hasPrefix(b) || b.hasPrefix(a)
     }
 
-    /// Approve: the verdict is APPROVE with no blocking finding, the reviewed commit is the
-    /// pull request's head now, its pipeline is green, it is open and I have not approved it.
-    /// Request changes: the verdict is REQUEST CHANGES for the head now.
-    /// Evaluated again on fresh data right before the call; the button is only a view of it.
+    /// Both actions need a finished review of the current commit, and an open pull request that is not mine: nobody
+    /// approves code no review has read. What the review suggests and what the pipeline did do not stop them: the
+    /// confirm in front names all of it (`ConfirmFacts`).
+    /// Evaluated again on fresh data right before the call. `confirmed` is what the confirm was opened on: Bitbucket's
+    /// approve is not tied to a commit, so commits that arrived after it, or a pipeline that got worse, stop the send.
     public static func check(_ action: ReviewAction, record: ReviewRecord?, currentHead: String?, pipeline: PipelineState,
-                             isOpen: Bool = true, alreadyApproved: Bool = false) -> ReviewGate {
-        guard let record, record.phase == .done, let verdict = record.verdict else { return .blocked("no finished review") }
+                             isOpen: Bool = true, alreadyApproved: Bool = false, confirmed: Confirmed? = nil) -> ReviewGate {
+        guard let record, record.phase == .done, record.verdict != nil else { return .blocked("no finished review") }
         if record.own == true { return .blocked("your own work") }
-        if action == .approve, record.refusalBlocksApprove { return .blocked("a refused tool call left files unchecked") }
         guard isOpen else { return .blocked("pull request is not open") }
-        guard sameCommit(record.head, currentHead) else { return .blocked("new commits since the review") }
-        switch action {
-        case .approve:
-            guard verdict == .approve else { return .blocked("verdict is not APPROVE") }
-            if let gate = record.mergeGate, gate.gate != .ready { return .blocked(gate.blockText) }
-            guard (record.findings?.blocking ?? 0) == 0 else { return .blocked("blocking findings") }
-            guard pipeline == .green else { return .blocked(pipeline == .unknown ? "pipeline state unknown" : "pipeline is not green") }
-            guard !alreadyApproved else { return .blocked("already approved") }
-            return .allowed
-        case .requestChanges:
-            guard verdict == .requestChanges else { return .blocked("verdict is not REQUEST CHANGES") }
-            return .allowed
+        guard let currentHead, currentHead.count >= 7 else { return .blocked("the current commit is not known") }
+        guard sameCommit(record.head, currentHead) else { return .blocked(staleText) }
+        if let confirmed {
+            guard sameCommit(confirmed.head, currentHead) else { return .blocked("new commits came in. Look again") }
+            guard pipeline.rank <= confirmed.pipeline.rank else { return .blocked(pipelineText) }
         }
+        guard action != .approve || !alreadyApproved else { return .blocked("already approved") }
+        return .allowed
+    }
+
+    public static let staleText = "new commits since this review"
+    public static let pipelineText = "the pipeline changed. Look again"
+
+    /// What the reader saw when the confirm opened.
+    public struct Confirmed: Sendable, Equatable {
+        public var head: String?
+        public var pipeline: PipelineState
+        public init(head: String?, pipeline: PipelineState) { self.head = head; self.pipeline = pipeline }
     }
 }
 

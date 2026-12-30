@@ -1,92 +1,100 @@
 import Foundation
 
-// "Approve anyway": the user's own call over a review that does not allow a plain approve. Only
-// when every thread of mine is resolved and no card is switched on, nothing is left to say to
-// the author. The hard blocks of the plain gate stay (my own work, a moved head,
-// a pipeline that is not green, a closed or already approved pull request); a refused tool call is named
-// in the confirm, never a block. No AppKit, no network.
+// What the confirm in front of Approve and Request changes lists. Both work on a finished review of the current commit,
+// whatever it suggests and whatever the pipeline did, so nothing that speaks against the click may be missing here. No AppKit, no network.
 
-public struct ApproveOverride: Equatable, Sendable {
-    public var verdict: ReviewVerdict
-    /// Open blocking / should-fix items left unposted (a card on Skip), by title.
-    public var skippedBlocking: [String]
-    public var skippedShouldFix: [String]
-    public var skippedNits: Int
-    /// Posted and resolved by me, but the review still counts them open (not marked fixed), by title.
-    public var resolvedBlocking: [String]
-    public var resolvedShouldFix: [String]
-    /// What the review's own count says (the report may list more than the cards).
-    public var findings: ReviewFindings
-    /// The merge gate's outcome and reasons when the run wrote one: what the override goes against.
-    public var gate: MergeGate? = nil
-    public var gateReasons: [String] = []
-    /// What the review was refused and whether a file was left unread (nil when nothing was refused).
-    public var refused: String? = nil
-
-    public var blockingCount: Int { max(findings.blocking, skippedBlocking.count + resolvedBlocking.count) }
-
-    /// The lines the confirm shows: what is being overridden, nothing hidden.
-    public var lines: [String] {
-        var out = ["Verdict \(verdict.rawValue) is overridden."]
-        if let gate, gate != .ready {
-            out.append("Merge gate: \(gate.title).")
-            for reason in gateReasons { out.append("Gate: \(reason)") }
-        }
-        if let refused { out.append(refused) }
-        if blockingCount > 0 { out.append("\(blockingCount) blocking finding\(blockingCount == 1 ? "" : "s") skipped.") }
-        for title in skippedBlocking { out.append("Blocking, on Skip: \(title)") }
-        for title in resolvedBlocking { out.append("Blocking, resolved by you: \(title)") }
-        for title in skippedShouldFix { out.append("Should-fix, on Skip: \(title)") }
-        for title in resolvedShouldFix { out.append("Should-fix, resolved by you: \(title)") }
-        if skippedNits > 0 { out.append("\(skippedNits) nit\(skippedNits == 1 ? "" : "s") on Skip.") }
-        return out
+public struct ReviewCaution: Equatable, Sendable, Identifiable {
+    public enum Kind: Sendable, Equatable {
+        case failedStep, notRun, pipeline, mustChange, shouldFix, openComments, unread, gate, outOfDate, against
+        /// Nothing wrong: said so the confirm is never an empty question.
+        case fine
     }
+    public var kind: Kind
+    public var text: String
+    /// The short word at the end of the row ("2 tests", "Did not run").
+    public var value: String
+    public var id: String { text + value }
+    public var isWarning: Bool { kind != .fine }
+
+    public init(_ kind: Kind, _ text: String, _ value: String = "") { self.kind = kind; self.text = text; self.value = value }
 }
 
-public enum OverrideGate: Equatable, Sendable {
-    case unavailable(String)
-    case available(ApproveOverride)
+public struct ConfirmFacts: Sendable {
+    public var action: ReviewAction
+    public var record: ReviewRecord
+    public var currentHead: String?
+    public var pipeline: PipelineFacts
+    public var cards: [SuggestedComment]
+    /// My comments still open on Bitbucket; nil when they were not read.
+    public var myOpen: Int?
+    /// The cards that go out with this click (a combined action).
+    public var posting: [SuggestedComment]
 
-    public var info: ApproveOverride? { if case .available(let info) = self { return info } else { return nil } }
-    public var isAvailable: Bool { info != nil }
-}
+    public init(action: ReviewAction, record: ReviewRecord, currentHead: String?, pipeline: PipelineFacts,
+                cards: [SuggestedComment] = [], myOpen: Int? = 0, posting: [SuggestedComment] = []) {
+        self.action = action; self.record = record; self.currentHead = currentHead; self.pipeline = pipeline
+        self.cards = cards; self.myOpen = myOpen; self.posting = posting
+    }
 
-extension ReviewGate {
-    /// "Approve anyway" is on offer when the plain approve is not: same pull request state rules, plus every
-    /// thread of mine resolved (read from Bitbucket, or resolved here) and every unposted card on Skip.
-    public static func checkOverride(cards: [SuggestedComment], replies: RepliesFile, record: ReviewRecord?, currentHead: String?, pipeline: PipelineState,
-                                     isOpen: Bool = true, alreadyApproved: Bool = false) -> OverrideGate {
-        guard let record, record.phase == .done, let verdict = record.verdict else { return .unavailable("no finished review") }
-        if record.own == true { return .unavailable("your own work") }
-        guard isOpen else { return .unavailable("pull request is not open") }
-        guard sameCommit(record.head, currentHead) else { return .unavailable("new commits since the review") }
-        guard pipeline == .green else { return .unavailable(pipeline == .unknown ? "pipeline state unknown" : "pipeline is not green") }
-        guard !alreadyApproved else { return .unavailable("already approved") }
-        if check(.approve, record: record, currentHead: currentHead, pipeline: pipeline, isOpen: isOpen, alreadyApproved: alreadyApproved).isAllowed {
-            return .unavailable("a plain approve is open")
+    private static func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+    private static func name(_ card: SuggestedComment) -> String { (card.title?.isEmpty == false ? card.title : nil) ?? card.location ?? String(card.body.prefix(70)) }
+
+    public var cautions: [ReviewCaution] {
+        var out: [ReviewCaution] = []
+        // The pipeline, step by step.
+        switch pipeline.state {
+        case .passed: break
+        case .failed:
+            if pipeline.failedSteps.isEmpty { out.append(.init(.failedStep, "The pipeline failed", "Step not known")) }
+            for step in pipeline.failedSteps { out.append(.init(.failedStep, "\(step.name) failed", step.failedTests == 0 ? "" : Self.count(step.failedTests, "test"))) }
+        case .running: out.append(.init(.pipeline, "The pipeline is still running"))
+        case .stopped: out.append(.init(.pipeline, "The pipeline was stopped"))
+        case .none: out.append(.init(.pipeline, "No pipeline has run"))
+        case .unread: out.append(.init(.pipeline, "The pipeline couldn\u{2019}t be read"))
         }
-        guard let open = replies.openRoots(cards: cards) else { return .unavailable("threads not read yet") }
-        guard open.isEmpty else { return .unavailable("\(open.count) of your thread\(open.count == 1 ? " is" : "s are") not resolved") }
-        let on = cards.filter { !$0.isPosted && $0.include }.count
-        guard on == 0 else { return .unavailable("\(on) card\(on == 1 ? " is" : "s are") switched on") }
-        var info = ApproveOverride(verdict: verdict, skippedBlocking: [], skippedShouldFix: [], skippedNits: 0, resolvedBlocking: [], resolvedShouldFix: [],
-                                   findings: record.findings ?? ReviewFindings())
-        if let gate = record.mergeGate, gate.gate != .ready {
-            info.gate = gate.gate
-            info.gateReasons = gate.shownReasons.map(\.text)
+        if pipeline.state == .failed || pipeline.state == .stopped, !pipeline.notRun.isEmpty {
+            out.append(.init(.notRun, pipeline.notRun.map(\.name).joined(separator: ", "), "Did not run"))
         }
-        info.refused = record.refusalText
-        for card in cards where card.status != .fixed {
-            let name = (card.title?.isEmpty == false ? card.title : nil) ?? card.location ?? card.id
-            switch (card.severity, card.isPosted) {
-            case (.blocking, false): info.skippedBlocking.append(name)
-            case (.blocking, true): info.resolvedBlocking.append(name)
-            case (.shouldFix, false): info.skippedShouldFix.append(name)
-            case (.shouldFix, true): info.resolvedShouldFix.append(name)
-            case (.nit, false): info.skippedNits += 1
-            case (.nit, true), (.preExisting, _): break
+        // The review's findings: every must-change one by name, resolved or not.
+        let blocking = cards.filter { $0.severity == .blocking && $0.status != .fixed }
+        for card in blocking {
+            out.append(.init(.mustChange, "Must change: \(Self.name(card))", card.resolved == true ? "You resolved it" : card.isPosted ? "Posted" : posting.contains { $0.id == card.id } ? "Posts now" : "Not posted"))
+        }
+        let unlisted = (record.findings?.blocking ?? 0) - cards.filter { $0.severity == .blocking }.count
+        if unlisted > 0 { out.append(.init(.mustChange, "\(unlisted == 1 ? "1 thing" : "\(unlisted) things") must change", "In the report")) }
+        let should = max(cards.filter { $0.severity == .shouldFix && $0.status != .fixed }.count, cards.isEmpty ? record.findings?.shouldFix ?? 0 : 0)
+        if should > 0 { out.append(.init(.shouldFix, "\(should == 1 ? "1 thing" : "\(should) things") should be fixed")) }
+        // Comments nobody closed.
+        if let myOpen { if myOpen > 0 { out.append(.init(.openComments, "\(Self.count(myOpen, "comment")) of yours still open")) } }
+        else { out.append(.init(.openComments, "Your open comments couldn\u{2019}t be read")) }
+        if let gate = record.mergeGate {
+            if let first = gate.othersOpen.first {
+                out.append(.init(.openComments, gate.othersOpen.count == 1 ? "\(first.author)\u{2019}s comment is still open" : "\(gate.othersOpen.count) comments from others are still open"))
+            }
+            if gate.unreadCount > 0 { out.append(.init(.unread, "The review did not read \(Self.count(gate.unreadCount, "file"))")) }
+            let said = ReviewSuggestion.covered.union(["open-should-fix"]).union(gate.unreadCount > 0 ? ["unread-files"] : [])
+            for reason in gate.shownReasons where !said.contains(reason.code) { out.append(.init(.gate, reason.text)) }
+        }
+        if let refused = record.refusalText { out.append(.init(.unread, refused)) }
+        // The suggestion itself.
+        if let suggestion = ReviewSuggestion.make(record: record, currentHead: currentHead, pipeline: pipeline, cards: cards) {
+            for why in suggestion.outOfDate { out.append(.init(.outOfDate, "The suggestion is out of date", why)) }
+            switch (suggestion.kind, action) {
+            case (.notYet, .approve): out.append(.init(.against, "The review suggests: don\u{2019}t approve yet"))
+            case (.approve, .requestChanges): out.append(.init(.against, "The review suggests: approve"))
+            case (.look, _): out.append(.init(.against, "The review leaves this to you"))
+            default: break
             }
         }
-        return .available(info)
+        if !out.contains(where: { $0.kind == .mustChange }) {
+            let small = cards.filter { $0.severity == .nit && $0.status != .fixed }.count
+            out.append(.init(.fine, "The review found nothing that must change", small > 0 ? "\(small) small" : ""))
+        }
+        if pipeline.state == .passed {
+            out.append(.init(.fine, pipeline.steps.count > 1 ? "All \(pipeline.steps.count) pipeline steps passed" : "The pipeline passed"))
+        }
+        return out
     }
+
+    public var hasWarnings: Bool { cautions.contains(where: \.isWarning) }
 }

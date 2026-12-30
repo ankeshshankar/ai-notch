@@ -13,9 +13,9 @@ extension PRReviewDev {
         guard let clone = PRReviewStore.repoPath(ref) else { print("failed: no local clone is set for \(workspace)/\(repo)"); return 1 }
         guard let token = KeychainItem.read(service: BitbucketConfig.tokenService)?.secret else { print("failed: no Bitbucket read token"); return 1 }
         // The commit may be gone from the branch (moved on or merged): fetch it by sha when the clone lacks it.
-        func has() -> Bool { runProcess("/usr/bin/git", ["-C", clone, "cat-file", "-e", head + "^{commit}"], timeout: 30)?.status == 0 }
-        if !has() { _ = runProcess("/usr/bin/git", ["-C", clone, "fetch", "--quiet", "origin", head], timeout: 300) }
-        if !has() { _ = runProcess("/usr/bin/git", ["-C", clone, "fetch", "--quiet", "origin"], timeout: 300) }
+        func has() -> Bool { Git.run(clone, ["cat-file", "-e", head + "^{commit}"], timeout: 30)?.status == 0 }
+        if !has() { Git.run(clone, ["fetch", "--quiet", "origin", head], timeout: 300) }
+        if !has() { Git.run(clone, ["fetch", "--quiet", "origin"], timeout: 300) }
         guard has() else { print("failed: commit \(head) is not in the clone and could not be fetched"); return 1 }
 
         var job = PRReviewRunner.Job(ref: ref, head: head, repoPath: clone, dir: dir, token: token)

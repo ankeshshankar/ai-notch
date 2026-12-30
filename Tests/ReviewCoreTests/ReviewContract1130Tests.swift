@@ -3,7 +3,8 @@ import XCTest
 
 /// The 2026-11-30 review contract: follow-up wording, no nit cap, severity label kept in bodies, the perf area.
 final class ReviewContract1130Tests: XCTestCase {
-    private let saved = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/AINotch/reviews/homes-api-app-3529-42432f024909")
+    /// A saved review's folder on this Mac, for the one test that reads a real one (`AI_NOTCH_SAVED_REVIEW`).
+    private let saved = URL(fileURLWithPath: ProcessInfo.processInfo.environment["AI_NOTCH_SAVED_REVIEW"] ?? "/nonexistent")
 
     func testFollowUpPromptStatesTheNewRules() {
         let p = FollowUp.prompt(scratch: "/s", previousHead: "aaaaaaaaaaaaaaaa", newHead: "bbbbbbbbbbbbbbbb")
@@ -17,14 +18,14 @@ final class ReviewContract1130Tests: XCTestCase {
         XCTAssertFalse(p.contains("no severity label"))
     }
 
-    func testPromptOnTheSavedPR3529Inputs() throws {
+    func testPromptOnASavedReviewsInputs() throws {
         let input = saved.appendingPathComponent("followup-input.json")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: input.path), "saved review inputs not on this machine")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: input.path), "no saved review named in AI_NOTCH_SAVED_REVIEW")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: input)) as? [String: Any])
         let prompt = FollowUp.prompt(scratch: saved.path, previousHead: object["previousHead"] as? String ?? "", newHead: object["newHead"] as? String ?? "")
         XCTAssertTrue(prompt.contains(saved.path))
         XCTAssertTrue(prompt.contains("a new caller of a shared helper"))
-        XCTAssertEqual((object["cards"] as? [Any])?.count, 11, "every saved card is in the input, none cut")
+        XCTAssertFalse((object["cards"] as? [Any] ?? []).isEmpty, "the saved cards are in the input")
     }
 
     func testNoNitCap() throws {

@@ -164,11 +164,7 @@ final class SpeechDictation: @unchecked Sendable {
         return nil
     }
 
-    /// The installed languages and the ones the engine supports, as locale identifiers.
-    static func installed() async -> Set<String> {
-        Set(await DictationTranscriber.installedLocales.map { $0.identifier(.bcp47) })
-            .union(await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) })
-    }
+    /// The languages the engine supports.
     static func supported() async -> [Locale] {
         let dictation = await DictationTranscriber.supportedLocales
         return dictation.isEmpty ? await SpeechTranscriber.supportedLocales : dictation

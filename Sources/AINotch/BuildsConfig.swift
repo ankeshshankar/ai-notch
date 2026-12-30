@@ -94,8 +94,6 @@ struct BuildsConfig: Equatable, Sendable {
     var datadog: Datadog?
     /// The machine guard's settings; it runs with the defaults without them.
     var machine: MachineConfig?
-    /// What the dashboard calls the product, its flag prefix and key flows (BoardCore `AppBrand`).
-    var app = AppBrand()
     /// The agent watcher's extra process names (name → what to call it) and names it skips.
     var watchAgents: [String: String] = [:]
     var ignoreAgents: Set<String> = []
@@ -264,7 +262,6 @@ struct BuildsConfig: Equatable, Sendable {
                 config.problems.append("datadog needs monitors (a monitor search query)")
             }
         }
-        config.app = AppBrand(json: object["app"] as? [String: Any])
         if let machine = object["machine"] as? [String: Any] {
             var settings = MachineConfig()
             if let below = MachineConfig.number(machine["warnBelowMB"]), below >= 0 { settings.warnBelowMB = Int(below) }
@@ -446,9 +443,4 @@ struct BuildsConfig: Equatable, Sendable {
             noteBuildLog("builds: wrote \(displayPath) from the earlier settings files")
         } catch {}
     }
-}
-
-extension AppBrand {
-    /// The `app` part of builds.json now (plain defaults without it). Any thread.
-    static var current: AppBrand { BuildsConfig.current?.app ?? AppBrand() }
 }

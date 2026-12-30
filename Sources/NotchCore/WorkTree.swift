@@ -12,7 +12,6 @@ public enum WorkTree {
         public var common: String
         /// A linked worktree, not the main checkout.
         public var isLinked: Bool
-        public var name: String { (root as NSString).lastPathComponent }
     }
 
     /// `path` with symlinks resolved by realpath(3) on its longest existing part (so a file that

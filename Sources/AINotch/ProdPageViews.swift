@@ -18,20 +18,18 @@ struct ProdPanel: View {
     var body: some View {
         let range = page.range
         let connected = prod.snapshot.access == .ok
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             header(range)
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 10) {
+            PanelScroll {
+                VStack(alignment: .leading, spacing: 16) {
                     nowSection
                     if connected { performance(range) }
                     timeline(range)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 300)
+            .frame(maxHeight: 400)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .panelCard()
         .onAppear { page.setOpen(true) }
         .onDisappear { page.setOpen(false) }
     }
@@ -39,41 +37,14 @@ struct ProdPanel: View {
     // MARK: Header
 
     private func header(_ range: ProdRange) -> some View {
-        HStack(spacing: 6) {
-            Text("Prod").font(Typo.label(.semibold)).foregroundStyle(Palette.ink2)
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(Capsule().fill(Palette.chip))
-            HStack(spacing: 2) {
-                ForEach(ProdRange.allCases, id: \.self) { option in
-                    Button { page.setRange(option) } label: {
-                        Text(option.label).font(Typo.label(.medium).monospacedDigit())
-                            .foregroundStyle(option == range ? Palette.ink : Palette.ink3)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(Capsule().fill(option == range ? Palette.chip : .clear))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Show \(option.words)")
-                    .accessibilityLabel(option.label)
-                    .accessibilityAddTraits(option == range ? [.isSelected, .isButton] : .isButton)
-                }
-            }
+        HStack(spacing: 8) {
+            NotchSegments(options: ProdRange.allCases, chosen: range, name: { $0.label }, spoken: { $0.label }, help: { "Show \($0.words)" }, pick: page.setRange)
             InfoMark(text: "Alerts, incidents, deploys and Watchdog stories from Datadog (the monitor search's last trigger, monitor alert events, the incident search, deployment and Watchdog events), plus what this app saw itself: kept for 7 days, 300 entries, in ~/.claude/notch/prod-history.json. Read about every minute only while this page is open.")
             Spacer(minLength: 6)
-            small("Datadog") { prod.open() }
-            small(prod.isSnoozed ? "Unsnooze" : "Snooze 1 h") { prod.isSnoozed ? prod.unsnooze() : prod.snooze() }
-            small("Setup") { SetupWindowController.shared.show(focus: .prod) }
+            PanelButton("Datadog") { prod.open() }
+            PanelButton(prod.isSnoozed ? "Unsnooze" : "Snooze 1 h") { prod.isSnoozed ? prod.unsnooze() : prod.snooze() }
+            PanelButton("Setup") { SetupWindowController.shared.show(page: .production) }
         }
-    }
-
-    private func small(_ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(Typo.label(.medium)).foregroundStyle(Palette.ink2)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Palette.chip))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: Now
@@ -82,17 +53,18 @@ struct ProdPanel: View {
         let snapshot = prod.snapshot
         let level = prod.level
         return VStack(alignment: .leading, spacing: 4) {
-            sectionTitle("Now")
-            HStack(spacing: 6) {
-                Circle().fill(ProdChip.color(level)).frame(width: 7, height: 7)
-                Text(headline).font(Typo.body(.semibold)).foregroundStyle(Palette.ink)
+            PanelTitle(text: "Now")
+            HStack(spacing: 8) {
+                Circle().fill(ProdWords.color(level)).frame(width: 7, height: 7).frame(width: NotchSize.mark)
+                Text(headline).font(Typo.title(.medium)).foregroundStyle(Palette.ink)
                 Spacer(minLength: 8)
                 if snapshot.monitorsAt > 0, prod.greyReason == nil {
-                    Text(ago(prod.now - snapshot.monitorsAt)).font(Typo.label()).foregroundStyle(Palette.ink3)
+                    Text(ago(prod.now - snapshot.monitorsAt)).font(Typo.body()).foregroundStyle(Palette.ink3)
                 }
             }
+            .frame(height: 24)
             .accessibilityElement(children: .combine)
-            if let problem = problemText { Text(problem).font(Typo.label()).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true) }
+            if let problem = problemText { Text(problem).font(Typo.body()).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true) }
             if prod.greyReason == nil {
                 ForEach(snapshot.incidents.prefix(4), id: \.id) { incident in
                     openLine(icon: "flame.fill", color: Palette.failed, text: ProdStore.incidentLine(incident), kind: "Incident",
@@ -105,6 +77,7 @@ struct ProdPanel: View {
                              text: alert ? monitor.name : "\(monitor.name) · \(monitor.status)", kind: "Monitor \(monitor.status)",
                              url: DatadogConfig.monitorURL(site: site, id: monitor.id))
                 }
+                if snapshot.access == .ok { DeployCardSections(prod: prod).padding(.top, 4) }
             }
         }
     }
@@ -114,22 +87,18 @@ struct ProdPanel: View {
         let snapshot = prod.snapshot
         switch prod.level {
         case .alert, .warn:
-            let words = ProdChip.words(level: prod.level, snapshot: snapshot)
+            let words = ProdWords.words(level: prod.level, snapshot: snapshot)
             let numbers = snapshot.numbers.filter(\.isOver).map { "\($0.label) high" }
             return ([words].compactMap { $0 } + numbers).joined(separator: " · ")
         default:
-            switch snapshot.monitorTotal {
-            case 0: return "No monitors"
-            case 1: return "1 monitor OK"
-            default: return "All \(snapshot.monitorTotal) monitors OK"
-            }
+            return snapshot.tally.line
         }
     }
 
     /// What is wrong, in words, and what to do.
     private var problemText: String? {
         switch prod.snapshot.access {
-        case .notConfigured: return "Prod is not set up. Add a datadog part to builds.json; Setup shows how."
+        case .notConfigured: return "Production is not set up. Add a datadog part to builds.json; Setup shows how."
         case .noKeys: return "Not signed in to Datadog. Open Setup and sign in."
         case .signInAgain(let why): return why + " Open Setup and sign in again."
         case .rejected(let why): return why
@@ -139,12 +108,14 @@ struct ProdPanel: View {
 
     private func openLine(icon: String, color: Color, text: String, kind: String, url: URL?) -> some View {
         Button { SafeLink.open(url, for: .datadog) } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(Typo.label()).foregroundStyle(color).frame(width: 14)
-                Text(text).font(Typo.body()).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
+            PanelRow(key: "prod:\(kind):\(text)") {
+                HStack(spacing: 8) {
+                    Image(systemName: icon).font(Typo.body()).foregroundStyle(color).frame(width: NotchSize.mark)
+                    Text(text).font(Typo.subtitle()).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 24)
             }
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("Open in Datadog")
@@ -159,23 +130,24 @@ struct ProdPanel: View {
         let numbers = prod.snapshot.numbers
         let shown = data.range == range ? data.series : []
         return VStack(alignment: .leading, spacing: 4) {
-            sectionTitle("Performance", note: "over \(range.words)")
+            PanelTitle(text: "Performance", note: "over \(range.words)")
             if numbers.isEmpty && shown.isEmpty {
-                Text("No health numbers set up. Add health items to the datadog part of builds.json.").font(Typo.label()).foregroundStyle(Palette.ink3)
+                Text("No health numbers set up. Add health items to the datadog part of builds.json.").font(Typo.body()).foregroundStyle(Palette.ink3)
             } else if shown.isEmpty {
-                if let note = data.notes["series"] { Text(note).font(Typo.label()).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true) }
+                if let note = data.notes["series"] { Text(note).font(Typo.body()).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true) }
                 // Current values from the poll, while the series loads.
                 ForEach(numbers, id: \.label) { number in
                     HStack(spacing: 8) {
-                        Text(number.label).font(Typo.body()).foregroundStyle(Palette.ink2)
-                        Text(number.valueText).font(Typo.body(.semibold).monospacedDigit()).foregroundStyle(number.isOver ? Palette.waiting : Palette.ink)
+                        Text(number.label).font(Typo.subtitle()).foregroundStyle(Palette.ink2)
+                        Text(number.valueText).font(Typo.subtitle(.medium, digits: true)).foregroundStyle(number.isOver ? Palette.waiting : Palette.ink)
                         Spacer(minLength: 0)
-                        if data.notes["series"] == nil { Text("Loading…").font(Typo.label()).foregroundStyle(Palette.ink3) }
+                        if data.notes["series"] == nil { Text("Loading…").font(Typo.body()).foregroundStyle(Palette.ink3) }
                     }
+                    .frame(height: 24)
                 }
             } else {
                 ForEach(shown, id: \.label) { series in seriesRow(series, current: numbers.first { $0.label == series.label }?.value) }
-                if let note = data.notes["series"] { Text(note).font(Typo.label()).foregroundStyle(Palette.ink3) }
+                if let note = data.notes["series"] { Text(note).font(Typo.body()).foregroundStyle(Palette.ink3) }
             }
         }
     }
@@ -185,19 +157,20 @@ struct ProdPanel: View {
         let level = series.level(value)
         let color: Color = level == .red ? Palette.failed : level == .amber ? Palette.waiting : Palette.ink
         return HStack(spacing: 8) {
-            Text(series.label).font(Typo.body()).foregroundStyle(Palette.ink2).frame(width: 60, alignment: .leading).lineLimit(1)
-            Text(series.text(value)).font(Typo.body(.semibold).monospacedDigit()).foregroundStyle(color).frame(width: 52, alignment: .trailing)
+            Text(series.label).font(Typo.subtitle()).foregroundStyle(Palette.ink2).frame(width: 72, alignment: .leading).lineLimit(1)
+            Text(series.text(value)).font(Typo.subtitle(.medium, digits: true)).foregroundStyle(color).frame(width: 56, alignment: .trailing)
             if series.values.count >= 2 {
                 Sparkline(values: series.spark(buckets: 60), amber: series.amber, color: level == .ok ? Palette.ink2 : color)
                     .frame(height: 20)
                     .accessibilityHidden(true)
-                Text(extent(series)).font(Typo.label().monospacedDigit()).foregroundStyle(Palette.ink3).lineLimit(1)
-                    .frame(width: 150, alignment: .trailing)
+                Text(extent(series)).font(Typo.body(digits: true)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    .frame(width: 168, alignment: .trailing)
             } else {
-                Text(series.note ?? "no data").font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1)
+                Text(series.note ?? "no data").font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1)
                 Spacer(minLength: 0)
             }
         }
+        .frame(height: 24)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(series.label) \(series.text(value))\(level == .ok ? "" : level == .red ? ", well over its line" : ", over its line")")
         .accessibilityValue(series.values.count >= 2 ? "lowest \(series.text(series.minimum)), highest \(series.text(series.maximum)), \(series.changeText ?? "")" : series.note ?? "")
@@ -216,16 +189,16 @@ struct ProdPanel: View {
         let data = page.data
         let connected = prod.snapshot.access == .ok
         let loading = connected && data.remoteAt == 0 && data.notes.isEmpty
-        return VStack(alignment: .leading, spacing: 3) {
-            sectionTitle("Timeline", note: "newest first")
+        return VStack(alignment: .leading, spacing: 4) {
+            PanelTitle(text: "Timeline", note: "newest first")
             ForEach(["alerts", "events"], id: \.self) { part in
                 if let note = data.notes[part] {
-                    Text("\(part == "alerts" ? "Alerts" : "Watchdog and deploys"): \(note)").font(Typo.label()).foregroundStyle(Palette.ink2)
+                    Text("\(part == "alerts" ? "Alerts" : "Watchdog and deploys"): \(note)").font(Typo.body()).foregroundStyle(Palette.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if entries.isEmpty {
-                Text(loading ? "Loading…" : connected ? "Nothing happened in \(range.words)." : "Nothing recorded in \(range.words). Connect Datadog to see its history.").font(Typo.label()).foregroundStyle(Palette.ink3)
+                Text(loading ? "Loading…" : connected ? "Nothing happened in \(range.words)." : "Nothing recorded in \(range.words). Connect Datadog to see its history.").font(Typo.body()).foregroundStyle(Palette.ink3)
             } else {
                 ForEach(entries, id: \.id) { entry in row(entry, now: now) }
             }
@@ -237,14 +210,16 @@ struct ProdPanel: View {
         let time = ProdTimeline.timeText(entry.at, now: now)
         let url = entry.url(site: site, query: prod.snapshot.monitorQuery)
         return Button { SafeLink.open(url, for: .datadog) } label: {
-            HStack(spacing: 6) {
-                Text(time).font(Typo.label().monospacedDigit()).foregroundStyle(Palette.ink3).frame(width: 52, alignment: .leading)
-                Image(systemName: style.icon).font(Typo.label()).foregroundStyle(style.color).frame(width: 14)
-                Text(entry.title).font(Typo.body()).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 4)
-                if let detail = entry.detail { Text(detail).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1) }
+            PanelRow(key: "prod:\(entry.id)", active: url != nil) {
+                HStack(spacing: 8) {
+                    Image(systemName: style.icon).font(Typo.body()).foregroundStyle(style.color).frame(width: NotchSize.mark)
+                    Text(time).font(Typo.body(digits: true)).foregroundStyle(Palette.ink3).frame(width: 84, alignment: .leading)
+                    Text(entry.title).font(Typo.subtitle()).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if let detail = entry.detail { Text(detail).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1) }
+                }
+                .frame(height: 24)
             }
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(url == nil ? time : "Open in Datadog")
@@ -263,14 +238,6 @@ struct ProdPanel: View {
         case .deploy: return ("shippingbox.fill", Palette.ink2, "Deploy")
         case .watchdog: return ("eye.fill", Palette.mcp, "Watchdog")
         }
-    }
-
-    private func sectionTitle(_ title: String, note: String? = nil) -> some View {
-        HStack(spacing: 6) {
-            Text(title).font(Typo.label(.semibold)).foregroundStyle(Palette.ink2)
-            if let note { Text(note).font(Typo.label()).foregroundStyle(Palette.ink3) }
-        }
-        .accessibilityAddTraits(.isHeader)
     }
 }
 

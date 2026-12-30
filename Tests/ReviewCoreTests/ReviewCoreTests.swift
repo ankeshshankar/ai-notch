@@ -258,34 +258,50 @@ final class ReviewGateTests: XCTestCase {
         return r
     }
 
-    func testApproveOnlyWhenEverythingHolds() {
+    /// Every combination of what can be true: only a finished review of the current commit, on an open pull request that is
+    /// not mine, lets a click through. The suggestion and the pipeline never decide it.
+    func testEveryCombination() {
         let head = "abcdef123456"
-        XCTAssertEqual(ReviewGate.check(.approve, record: record(), currentHead: head, pipeline: .green), .allowed)
-        XCTAssertEqual(ReviewGate.check(.approve, record: record(), currentHead: head + "7890", pipeline: .green), .allowed, "short vs long hash")
-        XCTAssertFalse(ReviewGate.check(.approve, record: nil, currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(phase: .failed), currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(phase: .reviewing), currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(.requestChanges), currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(blocking: 1), currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(), currentHead: "ffffffffffff", pipeline: .green).isAllowed, "new commits")
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(), currentHead: nil, pipeline: .green).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(), currentHead: "abc", pipeline: .green).isAllowed, "too short to compare")
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(), currentHead: head, pipeline: .notGreen).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(), currentHead: head, pipeline: .unknown).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(), currentHead: head, pipeline: .green, isOpen: false).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.approve, record: record(), currentHead: head, pipeline: .green, alreadyApproved: true).isAllowed)
-        var limited = record()
-        limited.denied = ["Bash"]
-        XCTAssertFalse(ReviewGate.check(.approve, record: limited, currentHead: head, pipeline: .green).isAllowed, "a review that was refused a tool cannot approve")
-        limited.verdict = .requestChanges
-        XCTAssertTrue(ReviewGate.check(.requestChanges, record: limited, currentHead: head, pipeline: .green).isAllowed)
+        var allowed = 0, all = 0
+        for action in [ReviewAction.approve, .requestChanges] {
+            for verdict in [ReviewVerdict.approve, .requestChanges] { for blocking in [0, 1] {
+                for gate in [nil, "READY", "NOT_READY", "NEEDS_LOOK"] as [String?] { for denied in [false, true] {
+                    for phase in [ReviewPhase.done, .failed, .reviewing, .queued, .cancelled] { for own in [false, true] {
+                        for pipeline in PipelineState.allCases {
+                            for now in [head, head + "7890", "ffffffffffff", "abc", nil] as [String?] {
+                                for open in [true, false] { for approved in [false, true] {
+                                    var r = record(verdict, blocking: blocking, phase: phase)
+                                    r.own = own; if denied { r.denied = ["Bash"] }
+                                    r.mergeGate = gate.flatMap { GateFile.parse(Data("{\"gate\":\"\($0)\"}".utf8)) }
+                                    let want = phase == .done && !own && open && now?.hasPrefix(head) == true && !(action == .approve && approved)
+                                    let got = ReviewGate.check(action, record: r, currentHead: now, pipeline: pipeline, isOpen: open, alreadyApproved: approved).isAllowed
+                                    all += 1; if got { allowed += 1 }
+                                    if got != want { XCTFail("\(action) \(verdict) \(gate ?? "-") \(phase) own \(own) \(pipeline) \(now ?? "-") open \(open) approved \(approved)") }
+                                } }
+                            }
+                        }
+                    } }
+                } }
+            } }
+        }
+        XCTAssertGreaterThan(all, 5000); XCTAssertGreaterThan(allowed, 0)
+        for action in [ReviewAction.approve, .requestChanges] {
+            XCTAssertEqual(ReviewGate.check(action, record: nil, currentHead: head, pipeline: .green), .blocked("no finished review"))
+            XCTAssertEqual(ReviewGate.check(action, record: record(), currentHead: "ffffffffffff", pipeline: .green), .blocked("new commits since this review"))
+        }
     }
 
-    func testRequestChangesGate() {
+    /// Between the confirm and the send: the same commit, and a pipeline that is not worse.
+    func testTheSendIsHeldToWhatTheConfirmShowed() {
         let head = "abcdef123456"
-        XCTAssertTrue(ReviewGate.check(.requestChanges, record: record(.requestChanges), currentHead: head, pipeline: .notGreen).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.requestChanges, record: record(.approve), currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertFalse(ReviewGate.check(.requestChanges, record: record(.requestChanges), currentHead: "ffffffffffff", pipeline: .green).isAllowed)
+        for action in [ReviewAction.approve, .requestChanges] {
+            for before in PipelineState.allCases { for now in PipelineState.allCases {
+                let got = ReviewGate.check(action, record: record(), currentHead: head, pipeline: now, confirmed: .init(head: head, pipeline: before))
+                XCTAssertEqual(got, now.rank > before.rank ? .blocked(ReviewGate.pipelineText) : .allowed, "\(before) then \(now)")
+            } }
+            // The review of the new commit finished meanwhile: still not what the reader saw.
+            XCTAssertFalse(ReviewGate.check(action, record: record(), currentHead: head, pipeline: .green, confirmed: .init(head: "999999999999", pipeline: .green)).isAllowed)
+        }
     }
 }
 

@@ -41,6 +41,9 @@ final class PriceBook: @unchecked Sendable {
         refreshIfStale(waiting: rates.isEmpty)
     }
 
+    /// A fixed list, for a check: nothing is read, fetched or saved.
+    init(rates: [String: Rate]) { self.rates = rates }
+
     /// The first download, when there was no saved list: blocks up to 20 seconds. The scanner's
     /// queue calls it before a scan; `init` runs on the main thread and never waits.
     private var firstLoad: DispatchSemaphore?

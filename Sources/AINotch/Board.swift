@@ -11,7 +11,7 @@ enum BoardColumn: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .needsYou: return "Needs you"
+        case .needsYou: return "Waiting for you"
         case .working: return "Working"
         case .inReview: return "In review"
         case .readyToMerge: return "Ready to merge"
@@ -21,9 +21,9 @@ enum BoardColumn: Int, CaseIterable, Sendable {
     /// What lands in it, for the ⓘ.
     var about: String {
         switch self {
-        case .needsYou: return "Sessions waiting on a permission prompt or a question, and pull requests of yours with a failed build, a merge conflict, new comments, changes requested or a merge that cannot happen. A session on a pull request shows both on one card, under the more urgent of the two. Nothing is read for the Board: it sorts what the rows and the PRs panel already know."
-        case .working: return "Sessions with a turn running."
-        case .inReview: return "Your open pull requests waiting on reviewers: build passing or running, no conflict, not yet approved. Drafts with no session are left out."
+        case .needsYou: return "Chats waiting on a permission prompt or a question, and pull requests of yours with a failed build, a merge conflict, new comments, changes requested or a merge that cannot happen. A chat on a pull request shows both on one card, under the more urgent of the two. Nothing is read for the Board: it sorts what the rows and the Pull requests panel already know."
+        case .working: return "Chats with a turn running."
+        case .inReview: return "Your open pull requests waiting on reviewers: build passing or running, no conflict, not yet approved. Drafts with no chat are left out."
         case .readyToMerge: return "Your pull requests whose merge checks all pass: approved, build passed, no conflict."
         }
     }

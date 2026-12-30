@@ -27,7 +27,7 @@ scripts/build-openvpn.sh                # once, optional: OpenVPN into .build/op
 .build/release/ai-notch-vpnd selfcheck  # the only check CI runs besides the build
 ```
 
-There are no XCTest or Swift Testing targets. Verification uses self-check launch modes (each exits 1 on failure), stub servers and Python scripts:
+The logic in the cores has unit tests (XCTest): `NotchCoreTests`, `DashCoreTests`, `BoardCoreTests`, `ReviewCoreTests` and `DictationCoreTests`. `swift test` runs them all, `swift test --filter LimitMarksTests` one class. The app target has none; it is checked with self-check launch modes (each exits 1 on failure), stub servers and Python scripts:
 
 - `AINotch --pr-selfcheck`, `--prod-alerts-selfcheck`, `--machine-selfcheck scripts/dev/machine-fixtures.json`; `ai-notch-vpnd selfcheck`
 - `python3 scripts/dev/test-setup.py` (setup logic in temporary homes), `python3 scripts/dev/test-datadog-oauth.py`
@@ -50,7 +50,7 @@ There are no XCTest or Swift Testing targets. Verification uses self-check launc
 
 **Approvals** are the only synchronous path. On `PermissionRequest`, the hook connects to `~/.claude/notch/approvals.sock` (0600, both ends check the uid) and blocks. `ApprovalCenter` holds the connection until a click or a hotkey answers it. If the editor answers first, or the app is gone, the hook exits silently and Claude Code asks the user as usual. `AskRules` mirrors Claude Code's ask rules to decide whether to offer "Allow for session".
 
-**Usage and cost.** `UsageScanner` reads agent transcripts incrementally every 15 s: `~/.claude/projects/**/*.jsonl`, `~/.codex/sessions`, Qwen's chats and OpenCode's SQLite database. It writes `~/.claude/notch/usage-ledger.json`. When the ledger format changes, bump `Ledger.currentVersion`: an older ledger keeps only its archive and is rebuilt. Anthropic prices are hardcoded in `UsageScanner`; `PriceBook` covers other models from LiteLLM, cached daily. `limits.json` comes from the hook's `statusline` wrapper and from `UsageProbe`, which calls an undocumented `get_usage` on `claude`.
+**Usage and cost.** `UsageScanner` reads agent transcripts incrementally every 15 s: `~/.claude/projects/**/*.jsonl`, `~/.codex/sessions`, Qwen's chats and OpenCode's SQLite database. It writes `~/.claude/notch/usage-ledger.json`. When the ledger format changes, bump `Ledger.currentVersion`: an older ledger keeps only its archive and is rebuilt. Anthropic prices are hardcoded in `Pricing` (`NotchCore/UsageMath.swift`); `PriceBook` covers other models from LiteLLM, cached daily. `limits.json` comes from the hook's `statusline` wrapper and from `UsageProbe`, which calls an undocumented `get_usage` on `claude`.
 
 **Feature panels** follow one pattern: a `*Source` (an actor or off-main poller, read-only) feeds a `@MainActor *Store` (it publishes only what changed), which feeds `*Views`. Each area has a `*Dev`, `*SelfCheck` or `*Fixtures` file for headless runs. Areas: Builds (EAS + Bitbucket Pipelines), PullRequests (Bitbucket), Prod (Datadog + OAuth/Keychain), Machine, VPN. User config for these lives in `~/.claude/notch/builds.json` (`CLAUDE_NOTCH_BUILDS_CONFIG` overrides it).
 
@@ -60,3 +60,4 @@ There are no XCTest or Swift Testing targets. Verification uses self-check launc
 - Data paths (`~/.claude/notch`) and env vars (`CLAUDE_NOTCH_*`) keep their old names on purpose, so usage history carries over. Don't rename them.
 - Releases: `VERSION` and `BUILD` are hardcoded in `scripts/assemble-app.sh`. Pushing tag `v<VERSION>` runs the release workflow, which also needs `.github/release-notes/v<VERSION>.md`.
 - Commit subjects read `Area: what it now does` in plain words, with a short body explaining the behaviour. Code comments are written the same way: plain English that says what the code does for the user.
+- Dev copies never touch the Keychain: `KeychainGate` (NotchCore) allows it only for the signed, installed `.app`; every Keychain path goes through `KeychainGuard.enter()`. Never bypass it for a preview or self-check.

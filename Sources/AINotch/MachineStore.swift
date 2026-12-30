@@ -1,8 +1,8 @@
 import AppKit
 import Foundation
 
-/// The machine guard for the notch: the footer's RAM chip, the Machine panel, the collapsed
-/// wing's memory slot, the amber corner dot and the memory-critical notification. Scanning and
+/// The machine guard for the notch: the footer's RAM chip, the Machine page, the closed
+/// notch's word when memory runs out and the memory-critical notification. Scanning and
 /// closing happen in `MachineSource`, off the main thread; this takes its snapshots and publishes
 /// only what changes on screen. A failed scan shows "—" and touches nothing else.
 @MainActor
@@ -27,7 +27,7 @@ final class MachineStore: ObservableObject {
     /// the RAM chip and the Machine panel watch it, not the whole notch.
     let feed = MachineFeed()
     var snapshot: MachineSnapshot { feed.snapshot }
-    /// normal, warning or critical: the chip's colour and the corner dot. Published only on change.
+    /// normal, warning or critical: memory's colour and the closed notch's mark. Published only on change.
     @Published private(set) var level: Level = .normal
     /// Setup's switch: off, nothing is scanned and nothing shows.
     @Published private(set) var isOn: Bool
@@ -35,7 +35,7 @@ final class MachineStore: ObservableObject {
     @Published private(set) var actions: [String: RowAction] = [:]
     /// "Close idle" was clicked once: the next click closes.
     @Published private(set) var bulkArmed = false
-    /// Under 2 GB available for 30 seconds, or the kernel's pressure critical: the wing's slot.
+    /// Under 2 GB available for 30 seconds, or the kernel's pressure critical: the closed notch says so.
     @Published private(set) var criticalSlot = false
     @Published private(set) var config = MachineConfig()
     /// The last close's result, for a few seconds: "Closed 3 · 2.1 GB freed".
@@ -132,7 +132,7 @@ final class MachineStore: ObservableObject {
     var warnings: [String] {
         guard isOn, let memory = snapshot.memory else { return [] }
         var list: [String] = []
-        if memory.availableMB < config.warnBelowMB { list.append("Low memory") }
+        if memory.availableMB < config.warnBelowMB { list.append("Memory nearly full") }
         if snapshot.verifyCount > 1 { list.append("\(snapshot.verifyCount) verifies in parallel") }
         if memory.pressure == .critical { list.append("Critical pressure") }
         return list
@@ -146,14 +146,6 @@ final class MachineStore: ObservableObject {
             default: return true
             }
         }
-    }
-
-    /// The chip's second part: the biggest idle row ("Metro idle 22m").
-    var chipNote: String? {
-        guard let row = snapshot.rows.filter({ $0.state.isIdle }).max(by: { $0.footprintMB < $1.footprintMB }) else {
-            return snapshot.verifyCount > 1 ? "\(snapshot.verifyCount) verifies" : nil
-        }
-        return "\(Self.shortName(row)) \(Self.stateText(row.state))"
     }
 
     static func shortName(_ row: MachineRow) -> String {
@@ -207,7 +199,7 @@ final class MachineStore: ObservableObject {
                 SoundPlayer.shared.play(.trouble)
                 let biggest = next.rows.max { $0.footprintMB < $1.footprintMB }
                 let free = Self.gigabytes(tenths: memory.availableTenths) + " free"
-                Notifier.shared.postMachine(title: "Memory critical",
+                Notifier.shared.postMachine(title: "Memory nearly full",
                                             subtitle: biggest.map { "\(free) · \(Self.shortName($0)) \(Self.size($0.footprintMB))" } ?? free,
                                             body: "Open shows the Machine panel.")
             }

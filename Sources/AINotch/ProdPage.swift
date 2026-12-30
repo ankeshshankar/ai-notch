@@ -1,3 +1,4 @@
+import NotchCore
 import Foundation
 
 // The Prod page's data and the rules on it, all pure so `--prodpage-selfcheck` can check them on
@@ -7,13 +8,23 @@ import Foundation
 
 /// How far back the page looks. Remembered.
 enum ProdRange: String, CaseIterable, Sendable {
-    case hour, day, week
+    case hour, sixHours, day, week, month
 
-    var seconds: Double { self == .hour ? 3600 : self == .day ? 86_400 : 604_800 }
-    /// The series' bucket: about 60, 48 and 42 points.
-    var intervalMs: Int64 { self == .hour ? 60_000 : self == .day ? 1_800_000 : 14_400_000 }
-    var label: String { self == .hour ? "1 h" : self == .day ? "24 h" : "7 d" }
-    var words: String { self == .hour ? "the last hour" : self == .day ? "the last 24 hours" : "the last 7 days" }
+    var seconds: Double {
+        switch self { case .hour: return 3600; case .sixHours: return 21_600; case .day: return 86_400; case .week: return 604_800; case .month: return 2_592_000 }
+    }
+    /// The series' bucket: about 60, 60, 48, 42 and 60 points.
+    var intervalMs: Int64 {
+        switch self { case .hour: return 60_000; case .sixHours: return 360_000; case .day: return 1_800_000; case .week: return 14_400_000; case .month: return 43_200_000 }
+    }
+    var label: String {
+        switch self { case .hour: return "1 h"; case .sixHours: return "6 h"; case .day: return "24 h"; case .week: return "7 d"; case .month: return "30 d" }
+    }
+    var words: String {
+        switch self { case .hour: return "the last hour"; case .sixHours: return "the last 6 hours"; case .day: return "the last 24 hours"; case .week: return "the last 7 days"; case .month: return "the last 30 days" }
+    }
+    /// Read with its own request (the poller's answer covers only the last 24 hours).
+    var needsOwnEventsRequest: Bool { self == .week || self == .month }
 
     private static let key = "prod.range"
     static func saved() -> ProdRange { ProdRange(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .day }
@@ -128,8 +139,8 @@ struct ProdTimelineEntry: Equatable, Sendable, Codable {
 
 enum ProdTimeline {
     /// How long and how many entries the local history keeps.
-    static let keepFor: Double = 7 * 86_400
-    static let keepMost = 300
+    static let keepFor: Double = 30 * 86_400
+    static let keepMost = 1000
     /// Two sightings of one thing within this long are one.
     static let samePlaceWindow: Double = 300
     /// What the page lists at most.
@@ -164,15 +175,8 @@ enum ProdTimeline {
         return Array(all.filter { $0.at >= now - keepFor }.sorted(by: order).prefix(keepMost))
     }
 
-    /// "12:41" today, "Tue 12:41" within a week.
-    static func timeText(_ at: Double, now: Double, calendar: Calendar = .current) -> String {
-        let date = Date(timeIntervalSince1970: at)
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_GB")
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = calendar.isDate(date, inSameDayAs: Date(timeIntervalSince1970: now)) ? "HH:mm" : "EEE HH:mm"
-        return formatter.string(from: date)
-    }
+    /// "12:41 PM" today, "Tue 12:41 PM" within a week.
+    static func timeText(_ at: Double, now: Double, calendar: Calendar = .current) -> String { ClockTime.day(at, now: now, calendar: calendar) }
 }
 
 // MARK: Reading Datadog's answers
@@ -325,7 +329,7 @@ enum ProdPagePlan {
     /// Requests an hour while the page stays open: one series request per number a minute, the
     /// alert events every 2 minutes, and, on 7 d, the events every 5.
     static func perHourOpen(numbers: Int, range: ProdRange) -> Int {
-        Int(3600 / seriesEvery) * numbers + Int(3600 / alertsEvery) + (range == .week ? Int(3600 / weekEventsEvery) : 0)
+        Int(3600 / seriesEvery) * numbers + Int(3600 / alertsEvery) + (range.needsOwnEventsRequest ? Int(3600 / weekEventsEvery) : 0)
     }
 }
 

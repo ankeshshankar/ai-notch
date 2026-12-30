@@ -81,7 +81,7 @@ extension PRReviewDev {
         }
         let stopped = fresh(running: runningRecord(a), stage: .gather)
         var alerts = 0
-        stopped.onFinished = { _, _ in alerts += 1 }
+        stopped.onFinished = { _, _, _ in alerts += 1 }
         stopped.enqueueForCheck(ref, head: b, auto: true)
         stopped.finishForCheck(ref, head: a, outcome: .cancelled)
         let after = stopped.ledger.record(ref.key, head: a)

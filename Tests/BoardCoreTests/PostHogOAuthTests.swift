@@ -109,22 +109,34 @@ final class LinearOAuthTests: XCTestCase {
         XCTAssertTrue(url.absoluteString.contains("code_challenge_method=S256") && url.absoluteString.contains("scope=read"))
     }
 
-    func testArgumentsFollowTheToolSchema() {
-        let schema = Data(#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"x"},{"name":"list_issues","inputSchema":{"properties":{"assignee":{},"state":{},"limit":{}}}}]}}"#.utf8)
-        let args = LinearOAuth.arguments(toolsList: schema)
+    func testArgumentsFollowTheToolSchema() async {
+        let schema = #"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"x"},{"name":"list_issues","inputSchema":{"properties":{"assignee":{},"state":{},"limit":{}}}}]}}"#
+        let server = FakeLinear(tools: schema, calls: ["list_issues": [FakeLinear.text(#"{"issues":[]}"#)]])
+        _ = await LinearReader.read(post: server.post)
+        let args = server.calls.first?.arguments
         XCTAssertEqual(args?["assignee"] as? String, "me")
-        XCTAssertEqual(args?["state"] as? String, "started")
-        XCTAssertEqual(args?["limit"] as? Int, 50)
+        XCTAssertNil(args?["state"])
+        XCTAssertEqual(args?["limit"] as? Int, 100)
         XCTAssertNil(args?["orderBy"])
-        XCTAssertNil(LinearOAuth.arguments(toolsList: Data(#"{"result":{"tools":[{"name":"list_issues","inputSchema":{"properties":{}}}]}}"#.utf8)))
+        let none = FakeLinear(tools: #"{"result":{"tools":[{"name":"list_issues","inputSchema":{"properties":{}}}]}}"#, calls: [:])
+        guard case .changed = await LinearReader.read(post: none.post) else { return XCTFail("no assignee: not a list it can ask for") }
+        XCTAssertTrue(none.calls.isEmpty)
     }
 
-    func testParseIssuesFromJSONAndEventStream() {
+    func testParseIssuesFromJSONAndEventStream() async {
         let inner = #"{\"issues\":[{\"identifier\":\"ENG-935\",\"title\":\"Orders\",\"url\":\"https://linear.app/a/issue/ENG-935\",\"gitBranchName\":\"feat/v\"}]}"#
         let json = Data(#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"\#(inner)"}]}}"#.utf8)
-        XCTAssertEqual(LinearOAuth.parseIssues(callAnswer: json)?.first?.branchName, "feat/v")
+        func read(_ answer: Data) async -> [LinearIssue]? {
+            let server = FakeLinear(tools: FakeLinear.oldTools, calls: ["list_issues": [String(decoding: answer, as: UTF8.self)]])
+            if case .issues(let list, _) = await LinearReader.read(post: server.post) { return list }
+            return nil
+        }
+        let first = await read(json)
+        XCTAssertEqual(first?.first?.branchName, "feat/v")
         let sse = Data(("event: message\ndata: " + String(decoding: json, as: UTF8.self) + "\n\n").utf8)
-        XCTAssertEqual(LinearOAuth.parseIssues(callAnswer: sse)?.first?.identifier, "ENG-935")
-        XCTAssertNil(LinearOAuth.parseIssues(callAnswer: Data(#"{"result":{"isError":true,"content":[]}}"#.utf8)))
+        let second = await read(sse)
+        XCTAssertEqual(second?.first?.identifier, "ENG-935")
+        let third = await read(Data(#"{"result":{"isError":true,"content":[]}}"#.utf8))
+        XCTAssertNil(third)
     }
 }

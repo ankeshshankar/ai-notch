@@ -26,11 +26,11 @@ enum AgentTelemetry {
     @MainActor
     static func turnOn(hook: URL) -> String? {
         guard let site = BuildsConfig.current?.datadog?.site else {
-            return "Set up Prod first: the site comes from builds.json's datadog part."
+            return "Set up Production first: the site comes from builds.json's datadog part."
         }
         let alert = NSAlert()
         alert.messageText = "Send Claude Code's telemetry to Datadog"
-        alert.informativeText = "A Datadog API key (Organization Settings → API Keys) for \(site). It is kept in ~/.claude/notch/datadog-otlp.key, readable only by you, and handed to Claude Code by AI Notch's hook. Sessions you start after this send usage, cost, tool and latency metrics and events; not your prompts or code."
+        alert.informativeText = "A Datadog API key (Organization Settings → API Keys) for \(site). It is kept in ~/.claude/notch/datadog-otlp.key, readable only by you, and handed to Claude Code by AI Notch's hook. Chats you start after this send usage, cost, tool and latency metrics and events; not your prompts or code."
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
         field.placeholderString = "API key"
         alert.accessoryView = field

@@ -29,22 +29,55 @@ final class ApprovalCenter: ObservableObject {
         path = ApprovalSocket.path(preview: preview)
     }
 
+    init(path: String) {
+        self.path = path
+    }
+
+    private var ownInode: UInt64?
+    private var watchdog: Timer?
+
     func start() {
+        listen()
+        // The socket file can be replaced under a running app (a second copy that bound the same
+        // path, a cleaned folder): the listener is then alive but unreachable and every hook is
+        // refused, so a prompt never reaches the notch. Check the path every few seconds and listen again.
+        watchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.heal() }
+        }
+        watchdog?.tolerance = 0.5
+    }
+
+    private func listen() {
         guard let fd = ApprovalSocket.listen(at: path) else {
             FileHandle.standardError.write(Data("approvals: cannot listen at \(path)\n".utf8))
             return
         }
         listener = fd
+        ownInode = ApprovalSocket.inode(at: path)
         let thread = Thread { [weak self] in self?.acceptLoop(fd) }
         thread.name = "ai-notch.approvals"
         thread.start()
     }
 
+    /// Listens again when the file at the path is not this app's own socket any more.
+    func heal() {
+        guard listener >= 0, let own = ownInode else { return }
+        if ApprovalSocket.inode(at: path) == own, ApprovalSocket.isAnswering(path) { return }
+        NotchLog.append("approvals: the socket was replaced or removed; listening again")
+        shutdown(listener, SHUT_RDWR)
+        close(listener)
+        listener = -1
+        ownInode = nil
+        listen()
+    }
+
     func stop() {
+        watchdog?.invalidate()
         for fd in connections.values { shutdown(fd, SHUT_RDWR) }
         connections = [:]
         if listener >= 0 { close(listener) }
-        unlink(path)
+        // Only our own file: a newer copy's socket at the same path is not ours to remove.
+        if let own = ownInode, ApprovalSocket.inode(at: path) == own { unlink(path) }
     }
 
     func pending(for session: String) -> [Pending] {
@@ -123,6 +156,9 @@ final class ApprovalCenter: ObservableObject {
         if let fd = connections.removeValue(forKey: id) { shutdown(fd, SHUT_RDWR) }
         pending.removeAll { $0.id == id }
     }
+
+    /// Made-up prompts for a check: no hook behind them, so an answer goes nowhere.
+    func injectForCheck(_ requests: [ApprovalRequest]) { pending = requests.map { Pending(request: $0, shownAt: 0) } }
 
     private func add(_ request: ApprovalRequest, fd: Int32) {
         guard connections[request.id] == nil else {

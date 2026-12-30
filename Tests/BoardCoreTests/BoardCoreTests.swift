@@ -78,38 +78,8 @@ final class TapDetectorTests: XCTestCase {
     }
 }
 
-final class DevClusterTests: XCTestCase {
-    private func date(_ iso: String) -> Date { ISO8601DateFormatter().date(from: iso)! }
-
-    func testOffAtNightOnByDayInIST() {
-        let c = DevClusterConfig(json: ["offFrom": "21:30", "offTo": "08:30", "timeZone": "Asia/Kolkata"])
-        // 22:00 IST = 16:30Z: off, back at 08:30 IST (10 h 30 m).
-        let night = DevClusterSchedule.state(c, at: date("2026-11-30T16:30:00Z"))
-        XCTAssertFalse(night.isOn); XCTAssertEqual(night.minutesLeft, 630)
-        // 08:29 IST = 02:59Z: off, 1 m left. 08:30 IST = 03:00Z: on.
-        XCTAssertFalse(DevClusterSchedule.state(c, at: date("2026-11-30T02:59:00Z")).isOn)
-        XCTAssertTrue(DevClusterSchedule.state(c, at: date("2026-11-30T03:00:00Z")).isOn)
-        // 11:42 IST: on, shuts down 21:30 (9 h 48 m).
-        let day = DevClusterSchedule.state(c, at: date("2026-11-30T06:12:00Z"))
-        XCTAssertTrue(day.isOn); XCTAssertEqual(day.minutesLeft, 588)
-        XCTAssertEqual(DevClusterSchedule.left(588), "9 h 48 m left")
-        // 21:30 IST sharp is off.
-        XCTAssertFalse(DevClusterSchedule.state(c, at: date("2026-11-30T16:00:00Z")).isOn)
-    }
-
-    func testConfigOverridesAndBadValuesFallBack() {
-        let c = DevClusterConfig(json: ["name": "acme-dev", "offFrom": "23:00", "offTo": "06:00", "timeZone": "UTC", "url": "https://x.example"])
-        XCTAssertEqual(c.name, "acme-dev"); XCTAssertEqual(c.url, "https://x.example")
-        XCTAssertFalse(DevClusterSchedule.state(c, at: date("2026-11-30T23:30:00Z")).isOn)
-        XCTAssertTrue(DevClusterSchedule.state(c, at: date("2026-11-30T12:00:00Z")).isOn)
-        let bad = DevClusterConfig(json: ["offFrom": "25:99", "timeZone": "Nowhere/Land"])
-        XCTAssertEqual(bad.offFrom, "21:30"); XCTAssertEqual(bad.timeZone, "UTC")
-        XCTAssertFalse(DevClusterConfig(json: ["enabled": false]).enabled)
-    }
-}
-
 final class ReleaseCheckTests: XCTestCase {
-    func testNativeDependencyNeedsStoreBuild() {
+    func testDependencyChangesInADiff() {
         let diff = """
         --- a/package.json
         +++ b/package.json
@@ -122,28 +92,11 @@ final class ReleaseCheckTests: XCTestCase {
         """
         let names = ReleaseCheck.dependencyChanges(inDiff: diff)
         XCTAssertEqual(names, ["dayjs", "expo-contacts"])
-        let v = ReleaseCheck.verdict(.init(repo: "web-app", kind: .app, tag: "prod-1", ahead: 14, files: ["apps/mobile/src/a.ts", "package.json"], dependencyChanges: names))
-        guard case let .storeBuild(reasons, native, js) = v else { return XCTFail("\(v)") }
-        XCTAssertEqual(reasons.first, "expo-contacts changed"); XCTAssertEqual(native, 0); XCTAssertEqual(js, 2)
-    }
-
-    func testJSOnlyChangesAreOTA() {
-        let v = ReleaseCheck.verdict(.init(repo: "r", kind: .app, tag: "prod-1", ahead: 3, files: ["src/x.tsx", "package.json"], dependencyChanges: ["dayjs", "zod"]))
-        XCTAssertEqual(v, .ota(jsFiles: 2))
     }
 
     func testNativeFilesAndAppConfig() {
-        for path in ["ios/Podfile", "android/app/build.gradle", "app.json", "apps/mobile/app.config.ts", "modules/haptics/index.ts"] {
-            let v = ReleaseCheck.verdict(.init(repo: "r", kind: .app, tag: "t", ahead: 1, files: [path]))
-            guard case .storeBuild = v else { XCTFail(path); continue }
-        }
-    }
-
-    func testBackendAndEdges() {
-        XCTAssertEqual(ReleaseCheck.verdict(.init(repo: "api", kind: .api, tag: "prod-1", ahead: 3, files: ["src/a.js"])), .backend(migrations: []))
-        XCTAssertEqual(ReleaseCheck.verdict(.init(repo: "api", kind: .api, tag: "prod-1", ahead: 3, files: ["db/migrations/001.js"])), .backend(migrations: ["db/migrations/001.js"]))
-        XCTAssertEqual(ReleaseCheck.verdict(.init(repo: "r", kind: .app, tag: nil, ahead: 3, files: [])), .noTag)
-        XCTAssertEqual(ReleaseCheck.verdict(.init(repo: "r", kind: .app, tag: "t", ahead: 0, files: [])), .upToDate)
+        for path in ["ios/Podfile", "android/app/build.gradle", "app.json", "apps/mobile/app.config.ts", "modules/haptics/index.ts"] { XCTAssertTrue(ReleaseCheck.isNativeFile(path), path) }
+        for path in ["src/x.tsx", "package.json", "apps/mobile/src/a.ts"] { XCTAssertFalse(ReleaseCheck.isNativeFile(path), path) }
     }
 
     func testNativeDependencyNames() {
@@ -164,6 +117,11 @@ final class LinearMatchTests: XCTestCase {
         XCTAssertEqual(LinearMatch.pullRequest(for: LinearIssue(identifier: "ENG-824", title: "", url: ""), in: prs)?.key, "ws/app#80")
         XCTAssertEqual(LinearMatch.pullRequest(for: LinearIssue(identifier: "ENG-1", title: "", url: "", branchName: "feature/search-list"), in: prs)?.key, "ws/app#71")
         XCTAssertNil(LinearMatch.pullRequest(for: LinearIssue(identifier: "ENG-937", title: "", url: ""), in: prs))
+        // Two pull requests name the same ticket: the first wins; a matching branch wins over both.
+        let twice = [LinearPRInfo(key: "a", title: "ENG-5 one", branch: "x"), LinearPRInfo(key: "b", title: "", branch: "fix/eng-5"), LinearPRInfo(key: "c", title: "", branch: "Feature/Named")]
+        XCTAssertEqual(LinearPRIndex(twice).pullRequest(for: LinearIssue(identifier: "eng-5", title: "", url: ""))?.key, "a")
+        XCTAssertEqual(LinearPRIndex(twice).pullRequest(for: LinearIssue(identifier: "ENG-5", title: "", url: "", branchName: "feature/named"))?.key, "c")
+        XCTAssertNil(LinearPRIndex([LinearPRInfo(key: "d", title: "", branch: "")]).pullRequest(for: LinearIssue(identifier: "ENG-6", title: "", url: "", branchName: "")))
         XCTAssertNil(LinearMatch.pullRequest(for: LinearIssue(identifier: "ENG-9", title: "", url: ""), in: [LinearPRInfo(key: "k", title: "ENG-93 x", branch: nil)]))
     }
 
@@ -218,6 +176,7 @@ final class EASBoardTests: XCTestCase {
         ]]]]
         let list = EASBoard.parseSubmissions(subs)!
         XCTAssertEqual(list.map(\.id), ["s2", "s1"]); XCTAssertEqual(list[0].error, "bad"); XCTAssertEqual(list[1].version, "1.0.0")
+        XCTAssertEqual(list.map(\.platform), ["android", "ios"])
         let insights: [String: Any] = ["app": ["byId": ["updateChannelByName": ["runtimeInsights": [
             "embeddedUpdateTotalUniqueUsers": 9000,
             "mostPopularUpdates": [["insights": ["totalUniqueUsers": 3000]], ["insights": ["totalUniqueUsers": 400]]],
@@ -225,7 +184,6 @@ final class EASBoardTests: XCTestCase {
         ]]]]]
         let s = EASBoard.parseChannelInsights(insights)!
         XCTAssertEqual(s, EASInsightsSummary(users: 12400, launches: 31200, crashes: 60))
-        XCTAssertEqual(s.crashPercent, 60.0 / 31200 * 100, accuracy: 0.0001)
         XCTAssertNil(EASBoard.parseChannelInsights(["app": ["byId": ["updateChannelByName": NSNull()]]]))
     }
 }
@@ -254,12 +212,6 @@ final class BoardActionsTests: XCTestCase {
         XCTAssertTrue(BoardSearch.matches("  ", in: "x"))
     }
 
-    func testAxisText() {
-        XCTAssertEqual(["0", "0.5", "1", "1.5", "2"].count, 5)
-        XCTAssertEqual([0.0, 0.5, 1.0, 1.5, 2.0].map(AxisText.thousands), ["0", "500", "1k", "1.5k", "2k"])
-        XCTAssertEqual([0.0, 0.5, 3.0].map(AxisText.number), ["0", "0.5", "3"])
-    }
-
     func testBitbucketProductionDeployTime() {
         let envs = #"{"values":[{"uuid":"{e2}","environment_type":{"name":"Production"}}]}"#
         let deps = #"{"values":[{"environment":{"uuid":"{e2}"},"state":{"name":"COMPLETED","completed_on":"2026-11-20T10:00:00.123456+00:00","status":{"name":"SUCCESSFUL"}},"release":{"commit":{"hash":"ccc333"}}}]}"#
@@ -275,15 +227,6 @@ final class BoardActionsTests: XCTestCase {
         XCTAssertNil(BitbucketDeploys.productionCommit(environments: Data(#"{"values":[]}"#.utf8), deployments: Data(deps.utf8)))
     }
 
-    func testUpdateTitle() {
-        XCTAssertEqual(UpdateTitle.parts("PR #47: 230867bff9810635711be782a7337a6728026bfb").text, "PR #47")
-        XCTAssertEqual(UpdateTitle.parts("PR #47: 230867bff9810635711be782a7337a6728026bfb").pr, 47)
-        XCTAssertTrue(UpdateTitle.parts("dev main: 5e6152d184f14b8addf48efb284df151f7520a02").isHash)
-        XCTAssertEqual(UpdateTitle.parts("dev main: 5e6152d184f14b8addf48efb284df151f7520a02").text, "dev main")
-        XCTAssertFalse(UpdateTitle.parts("fix push sound on Android").isHash)
-        XCTAssertEqual(UpdateTitle.parts("fix push sound on Android").text, "fix push sound on Android")
-    }
-
     func testCollapseUpdates() {
         let a = EASUpdateGroup(group: "g1", branch: "production", message: "m", runtimeVersion: "1", platforms: ["ios"], createdAt: 1000, commit: "abc", isRollback: false)
         let b = EASUpdateGroup(group: "g2", branch: "production", message: "m", runtimeVersion: "1", platforms: ["android"], createdAt: 1100, commit: "abc", isRollback: false)
@@ -297,11 +240,10 @@ final class BoardActionsTests: XCTestCase {
     // MARK: App tab
 
     func testAppActiveAndTrend() throws {
-        let json = #"{"results":[[1518,0,2517,2,3681,2,3683,3013]]}"#
+        let json = #"{"results":[[1518,2517,3683,3013]]}"#
         let a = try XCTUnwrap(AppStats.active(Data(json.utf8)))
-        XCTAssertEqual(a.daily, 1518); XCTAssertEqual(a.weeklyNew, 2); XCTAssertEqual(a.monthly, 3683)
+        XCTAssertEqual(a.daily, 1518); XCTAssertEqual(a.weekly, 2517); XCTAssertEqual(a.monthly, 3683)
         XCTAssertEqual(try XCTUnwrap(a.comeBack), 41.2, accuracy: 0.1)
-        XCTAssertEqual(try XCTUnwrap(a.monthlyTrend), 22.2, accuracy: 0.1)
         XCTAssertNil(AppStats.active(Data("{}".utf8)))
     }
 
@@ -310,61 +252,122 @@ final class BoardActionsTests: XCTestCase {
         XCTAssertFalse(AppStats.newer("1.0.9", than: "1.0.52"))
         XCTAssertTrue(AppStats.newer("2.0.0", than: "1.9.9"))
         let usage = [
-            VersionUsage(platform: "Android", version: "1.0.46", isNew: false, users: 1022),
-            VersionUsage(platform: "Android", version: "1.0.45", isNew: false, users: 824),
-            VersionUsage(platform: "Android", version: "1.0.44", isNew: false, users: 6),
-            VersionUsage(platform: "Android", version: "1.0.24", isNew: false, users: 5),
-            VersionUsage(platform: "Android", version: "1.0.99", isNew: false, users: 1),  // one test device: not "latest"
-            VersionUsage(platform: "iOS", version: "2.0.0", isNew: true, users: 2),
+            VersionUsage(platform: "Android", version: "1.0.46", users: 1022),
+            VersionUsage(platform: "Android", version: "1.0.45", users: 824),
+            VersionUsage(platform: "Android", version: "1.0.44", users: 6),
+            VersionUsage(platform: "Android", version: "1.0.24", users: 5),
+            VersionUsage(platform: "Android", version: "1.0.99", users: 1),  // one test device: not "latest"
+            VersionUsage(platform: "iOS", version: "2.0.0", users: 2),
         ]
-        XCTAssertEqual(AppStats.latest(usage, platform: "Android", isNew: false), "1.0.46")
-        let sections = AppStats.buildSections(usage)
-        let android = sections.first { $0.title == "Android · old app" }
-        XCTAssertEqual(android?.rows.map(\.label), ["1.0.99", "1.0.46", "1.0.24–1.0.45"])
-        XCTAssertEqual(android?.rows.last?.tag, .old)
-        XCTAssertEqual(sections.last?.title, "iOS · new app")
-        XCTAssertEqual(try XCTUnwrap(AppStats.onLatest(usage, platform: "Android")), 1022.0 / 1858 * 100, accuracy: 0.01)
+        XCTAssertEqual(AppStats.latest(usage, platform: "Android"), "1.0.46")
     }
 
-    func testPickupCurve() {
-        let per = [(day: "2026-11-01", platform: "iOS", version: "1.0.52", users: 10), (day: "2026-11-02", platform: "iOS", version: "1.0.52", users: 50),
-                   (day: "2026-11-03", platform: "iOS", version: "1.0.52", users: 80)]
-        let totals = [(day: "2026-10-31", platform: "iOS", users: 100), (day: "2026-11-01", platform: "iOS", users: 100),
-                      (day: "2026-11-02", platform: "iOS", users: 100), (day: "2026-11-03", platform: "iOS", users: 100)]
-        let lines = AppStats.pickup(perVersion: per, totals: totals, latest: ["iOS": "1.0.52"])
-        XCTAssertEqual(lines.first?.points, [0.1, 0.5, 0.8])
+    func testQueriesReadOnlyTheNewApp() {
+        let all = [AppQueries.active, AppQueries.daily(days: 7), AppQueries.builds(days: 7)]
+        for q in all {
+            XCTAssertFalse(q.contains("posthog-flutter"), "an old-app query is left")
+            XCTAssertTrue(q.contains("posthog-react-native"))
+        }
     }
 
-    func testHealthAndSpeedVerdicts() {
-        XCTAssertEqual(AppStats.health(crashFree: 99.7, users: 1000), .ok)
-        XCTAssertEqual(AppStats.health(crashFree: 98.9, users: 1000), .watch)
-        XCTAssertEqual(AppStats.health(crashFree: 90, users: 1000), .bad)
-        XCTAssertEqual(AppStats.health(crashFree: 100, users: 2), .fewUsers)
-        XCTAssertEqual(AppStats.speed(p50: 0.29, p90: 0.31, limit: 2), .good)
-        XCTAssertEqual(AppStats.speed(p50: 1.1, p90: 5.4, limit: 2), .slowTail)
-        XCTAssertEqual(AppStats.speed(p50: 4.4, p90: 7, limit: 3), .slow)
-        let version = VersionUsage(platform: "iOS", version: "1", isNew: false, users: 200, crashUsers: 2)
+    func testProductionUpdatesOnly() throws {
+        func update(_ id: String, _ group: String) -> [String: Any] { ["id": id, "group": group, "message": id, "runtimeVersion": "1", "platform": "IOS", "createdAt": "2026-12-01T10:00:00Z", "gitCommitHash": "abcdef1", "isRollBackToEmbedded": false] }
+        let data: [String: Any] = ["app": ["byId": [
+            "updateChannels": [["name": "production", "updateBranches": [["name": "prod-br"]]], ["name": "preview", "updateBranches": [["name": "pre-br"]]],
+                               ["name": "development", "updateBranches": [["name": "dev-br"]]]],
+            "updateBranches": [["name": "dev-br", "updates": [update("d1", "gd")]], ["name": "prod-br", "updates": [update("p1", "gp")]], ["name": "pre-br", "updates": [update("v1", "gv")]]],
+        ]]]
+        let out = try XCTUnwrap(EASBoard.productionUpdates(data))
+        XCTAssertEqual(out.groups.map(\.group), ["gp"])
+        XCTAssertEqual(out.channels, ["production": "prod-br"])
+        XCTAssertNil(EASBoard.productionUpdates([:]))
+    }
+
+    func testCrashFreeShare() {
+        let version = VersionUsage(platform: "iOS", version: "1", users: 200, crashUsers: 2)
         XCTAssertEqual(version.crashFree, 99, accuracy: 0.001)
     }
 
     func testEASObserveParsing() throws {
-        let summary = #"{"versions":[{"appVersion":"2.0.0","platform":"ANDROID","metrics":{"expo.app_startup.cold_launch_time":{"median":0.3,"p90":0.3,"eventCount":2},"expo.app_startup.tti":{"median":4,"p90":7,"eventCount":10}}},{"appVersion":"2.0.0","platform":"IOS","metrics":{"expo.app_startup.tti":{"median":5,"p90":8,"eventCount":10}}}]}"#
-        let rows = try XCTUnwrap(AppStats.speedRows(Data(summary.utf8)))
-        XCTAssertEqual(rows.map(\.metric), ["Cold launch", "Time to interactive"])
-        XCTAssertEqual(rows[1].p50, 4.5, accuracy: 0.001); XCTAssertEqual(rows[1].count, 20); XCTAssertEqual(rows[1].verdict, .slow)
         let routes = #"{"routes":[{"routeName":"/a","platform":"IOS","metrics":{"expo.navigation.cold_ttr":{"median":1,"p90":1.9,"count":10}}},{"routeName":"/b","platform":"IOS","metrics":{"expo.navigation.cold_ttr":{"median":1,"p90":0.2,"count":10}}},{"routeName":"/c","platform":"IOS","metrics":{"expo.navigation.cold_ttr":{"p90":9,"count":1}}}]}"#
         XCTAssertEqual(try XCTUnwrap(AppStats.slowestRoutes(Data(routes.utf8))).map(\.route), ["/a", "/b"])
     }
+}
 
-    func testLifecycleAndFlows() throws {
-        let life = #"{"results":[{"status":"new","data":[2,4]},{"status":"returning","data":[100,200]},{"status":"resurrecting","data":[10,10]},{"status":"dormant","data":[-30,-50]}]}"#
-        let l = try XCTUnwrap(AppStats.lifecycle(Data(life.utf8)))
-        XCTAssertEqual(l, Lifecycle(new: 3, returning: 150, resurrected: 10, goneQuiet: 40))
-        let flows = #"{"results":[["booking_created",53,85],["invite_opened",123,225]]}"#
-        let configured = AppBrand(json: ["flows": [["label": "Invites", "events": ["invite_opened"]], ["label": "Bookings", "events": ["booking_created"]], ["label": "None", "events": ["x"]]]]).flows
-        XCTAssertEqual(configured.count, 3)
-        XCTAssertNil(AppQueries.flowCounts(days: 7, flows: []))
-        let counts = try XCTUnwrap(AppStats.flows(Data(flows.utf8), configured: configured))
-        XCTAssertEqual(counts.map(\.count), [225, 85, 0])
+final class LinearIssuesTests: XCTestCase {
+    private func issue(_ id: String, _ kind: LinearStateKind, p: Int = 0, updated: Double = 0, done: Double? = nil) -> LinearIssue {
+        LinearIssue(identifier: id, title: id, url: "", stateKind: kind, priority: p, completedAt: done, updatedAt: updated)
+    }
+
+    func testGroupsOrderByStatePriorityThenNewest() {
+        let now = 10_000_000.0
+        let g = LinearIssues.groups([
+            issue("A-1", .started, p: 3, updated: 10), issue("A-2", .started, p: 1, updated: 5), issue("A-3", .started, p: 0, updated: 99),
+            issue("A-4", .started, p: 3, updated: 20), issue("T-1", .unstarted, p: 2), issue("B-1", .backlog), issue("B-2", .triage),
+            issue("D-1", .completed, done: now - 86_400), issue("D-2", .completed, done: now - 3 * 86_400), issue("D-old", .completed, done: now - 30 * 86_400),
+            issue("X-1", .canceled),
+        ], now: now)
+        XCTAssertEqual(g.started.map(\.identifier), ["A-2", "A-4", "A-1", "A-3"])
+        XCTAssertEqual(g.todo.map(\.identifier), ["T-1"])
+        XCTAssertEqual(g.backlog.map(\.identifier), ["B-1", "B-2"])
+        XCTAssertEqual(g.done.map(\.identifier), ["D-1", "D-2"])
+        XCTAssertEqual(g.open, 7)
+    }
+
+    func testBothAnswerShapes() throws {
+        let gql = #"{"identifier":"ENG-1","title":"t","url":"u","priority":2,"dueDate":"2026-12-10","completedAt":"2026-12-01T10:00:00.000Z","state":{"name":"Done","type":"completed"},"cycle":{"number":24,"name":null},"attachments":{"nodes":[{"url":"https://bitbucket.org/a/b/pull-requests/71"}]}}"#
+        let a = try XCTUnwrap(LinearIssues.issue(from: try XCTUnwrap(JSONSerialization.jsonObject(with: Data(gql.utf8)) as? [String: Any])))
+        XCTAssertEqual(a.stateKind, .completed); XCTAssertEqual(a.priority, 2); XCTAssertEqual(a.cycle, "Cycle 24")
+        XCTAssertEqual(a.dueDate, "2026-12-10"); XCTAssertNotNil(a.completedAt); XCTAssertEqual(LinearIssues.prNumber(a.linkedPR), 71)
+        let mcp = #"{"id":"ENG-2","title":"t","status":"In Review","priority":{"value":1,"name":"Urgent"},"cycle":"Cycle 7","gitBranchName":"feat/x"}"#
+        let b = try XCTUnwrap(LinearIssues.issue(from: try XCTUnwrap(JSONSerialization.jsonObject(with: Data(mcp.utf8)) as? [String: Any])))
+        XCTAssertEqual(b.stateKind, .started); XCTAssertEqual(b.priority, 1); XCTAssertEqual(b.cycle, "Cycle 7"); XCTAssertEqual(b.branchName, "feat/x")
+    }
+
+    func testStateGuessFromName() {
+        XCTAssertEqual(LinearStateKind.of(type: nil, name: "In Progress"), .started)
+        XCTAssertEqual(LinearStateKind.of(type: nil, name: "Done"), .completed)
+        XCTAssertEqual(LinearStateKind.of(type: nil, name: "Backlog"), .backlog)
+        XCTAssertEqual(LinearStateKind.of(type: "canceled", name: "Whatever"), .canceled)
+    }
+
+    func testDueText() {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+        let now = ISO8601DateFormatter().date(from: "2026-12-07T12:00:00Z")!.timeIntervalSince1970
+        XCTAssertEqual(LinearIssues.due("2026-12-06", now: now, calendar: cal)?.text, "Overdue")
+        XCTAssertEqual(LinearIssues.due("2026-12-10", now: now, calendar: cal)?.text, "Due Thu")
+        XCTAssertEqual(LinearIssues.due("2026-12-10", now: now, calendar: cal)?.soon, true)
+        XCTAssertEqual(LinearIssues.due("2026-12-18", now: now, calendar: cal)?.text, "Due 18 Dec")
+        XCTAssertNil(LinearIssues.due(nil, now: now, calendar: cal))
+    }
+}
+
+final class BuildsBoardTests: XCTestCase {
+    func testUpdateOrBuildPerChange() {
+        typealias C = BuildsBoard.Change
+        XCTAssertEqual(BuildsBoard.need(of: C(sha: "a", subject: "x", files: ["src/orders/List.tsx", "assets/a.png"])), .update)
+        XCTAssertEqual(BuildsBoard.need(of: C(sha: "b", subject: "x", files: ["ios/Podfile"])), .build(why: "ios/Podfile changed"))
+        XCTAssertEqual(BuildsBoard.need(of: C(sha: "c", subject: "x", files: ["package.json"], dependencyChanges: ["lodash", "expo-camera"])), .build(why: "expo-camera changed"))
+        XCTAssertEqual(BuildsBoard.need(of: C(sha: "d", subject: "x", files: ["package.json"], dependencyChanges: ["lodash"])), .update)
+        XCTAssertEqual(BuildsBoard.summary([.update, .update, .build(why: "x")]), "2 can go out as an update. 1 needs a new build because it changes native code.")
+    }
+
+    func testChannelsGroupUpdatesAndPutProductionFirst() {
+        func g(_ id: String, _ branch: String, _ at: Double, _ rt: String) -> EASUpdateGroup { EASUpdateGroup(group: id, branch: branch, message: id, runtimeVersion: rt, platforms: ["ios"], createdAt: at, commit: nil, isRollback: false) }
+        let out = BuildsBoard.channels(updates: [g("p1", "prod-br", 10, "1.0.0"), g("p2", "prod-br", 20, "1.0.0"), g("v1", "preview", 30, "1.1.0"), g("o", "orphan", 5, "0.9")],
+                                       channelBranches: ["production": "prod-br", "preview": "preview"])
+        XCTAssertEqual(out.map(\.channel), ["production", "orphan", "preview"])
+        XCTAssertEqual(out[0].updates.map(\.group), ["p2", "p1"]); XCTAssertEqual(out[0].runtime, "1.0.0")
+        XCTAssertTrue(BuildsBoard.runtimeWords("1.0.0").contains("same runtime"))
+    }
+
+    func testFailureReasonAndHeadline() {
+        XCTAssertEqual(BuildsBoard.failureReason(code: "EAS_BUILD_UNKNOWN_GRADLE_ERROR", message: "Gradle build failed\nmore"), "Gradle build failed")
+        XCTAssertEqual(BuildsBoard.failureReason(code: "EAS_BUILD_INSTALL_ERROR", message: nil), "Eas Build Install Error")
+        XCTAssertNil(BuildsBoard.failureReason(code: nil, message: ""))
+        let h = BuildsBoard.headline(builds: [.init(platform: "ios", version: "1.0.0", buildNumber: "12", at: 100), .init(platform: "android", version: "1.0.0", buildNumber: "9", at: 90), .init(platform: "ios", version: "0.9.0", buildNumber: "8", at: 10)],
+                                     updateTimes: [50, 120, 150], now: 200, ago: { "\(Int(200 - $0)) s ago" })
+        XCTAssertEqual(h.title, "Production is on 1.0.0")
+        XCTAssertEqual(h.detail, "iOS build 12 \u{00B7} Android build 9 \u{00B7} 2 updates since, the latest 50 s ago")
     }
 }

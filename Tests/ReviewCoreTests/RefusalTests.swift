@@ -26,28 +26,20 @@ final class RefusalTests: XCTestCase {
         return r
     }
 
-    func testOneRefusedCallDoesNotLockApproveWhenEveryFileWasRead() {
+    func testARefusedCallIsNamedInTheConfirm() {
         let out = output()
         XCTAssertEqual(out.denied, ["Bash"])
         XCTAssertEqual(out.deniedDetail, ["Bash python3 -I -c"], "the call is named, never its arguments")
-
-        let allRead = record(coverage: #"{"files":12,"read":12,"unread":[]}"#)
-        XCTAssertTrue(ReviewGate.check(.approve, record: allRead, currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertEqual(allRead.refusalText, "Refused: Bash python3 -I -c. No file was left unread.")
-
-        let unread = record(coverage: #"{"files":12,"read":10,"unread":["a.ts","b.ts"]}"#)
-        XCTAssertFalse(ReviewGate.check(.approve, record: unread, currentHead: head, pipeline: .green).isAllowed)
-        XCTAssertEqual(unread.refusalText, "Refused: Bash python3 -I -c. 2 files were not read.")
-
-        // No coverage: the plain approve stays off, but "Approve anyway" is offered and names the refusal.
-        let unknown = record(coverage: nil)
-        XCTAssertFalse(ReviewGate.check(.approve, record: unknown, currentHead: head, pipeline: .green).isAllowed)
-        var replies = RepliesFile()
-        replies.myRoots = []
-        replies.resolvedOnBitbucket = []
-        let override = ReviewGate.checkOverride(cards: [], replies: replies, record: unknown, currentHead: head, pipeline: .green)
-        XCTAssertTrue(override.isAvailable)
-        XCTAssertTrue(override.info?.lines.contains("Refused: Bash python3 -I -c. The run did not say whether every file was read.") == true)
+        let cases: [(String?, String)] = [(#"{"files":12,"read":12,"unread":[]}"#, "Refused: Bash python3 -I -c. No file was left unread."),
+                                          (#"{"files":12,"read":10,"unread":["a.ts","b.ts"]}"#, "Refused: Bash python3 -I -c. 2 files were not read."),
+                                          (nil, "Refused: Bash python3 -I -c. The run did not say whether every file was read.")]
+        for (coverage, text) in cases {
+            let r = record(coverage: coverage)
+            XCTAssertEqual(r.refusalText, text)
+            XCTAssertTrue(ReviewGate.check(.approve, record: r, currentHead: head, pipeline: .green).isAllowed)
+            let facts = ConfirmFacts(action: .approve, record: r, currentHead: head, pipeline: PipelineFacts(state: .passed))
+            XCTAssertTrue(facts.cautions.contains { $0.isWarning && $0.text == text }, text)
+        }
     }
 
     func testARefusedCallNameNeverCarriesAValue() {

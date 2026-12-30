@@ -27,6 +27,8 @@ final class PRReviewRunner: @unchecked Sendable {
         var replyRead: ReplyReadJob? = nil
         /// Dev replay: extra prompt lines, and the worktree made at `head` before the run.
         var replayLines: [String] = []
+        /// What the app read about a failed pipeline, for a full review: written as `ci-facts.json` and named in the prompt.
+        var ciFacts: ReviewCIFacts? = nil
         /// The model the review or follow-up runs on (a read of replies has its own, in `replyRead`).
         var model: ReviewModel = .standard
         /// The engine the pass runs on; on Cursor `cursorModel` is the model id (a read of replies always runs on Claude).
@@ -235,6 +237,7 @@ final class PRReviewRunner: @unchecked Sendable {
         Self.installHelper()
         // An earlier run of this folder is kept in runs/<n>/ and cleared from the top level before the new one writes.
         if job.replyRead == nil { ReviewRuns.begin(job.dir) }
+        let extra = job.replayLines + Self.writeFacts(job)
         let prefix = job.replyRead != nil ? "reply-" : ""
         let out = job.dir.appendingPathComponent(prefix + "out.json"), err = job.dir.appendingPathComponent(prefix + "err.log")
         fm.createFile(atPath: out.path, contents: nil)
@@ -271,7 +274,7 @@ final class PRReviewRunner: @unchecked Sendable {
             guard agents.count == 2 else { return .failed("the \(names.lens) or \(names.verifier) agent is missing (Setup, Pull requests)") }
             if job.branch != nil { _ = PRChatRunner.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.branch!.head) }
             if !job.replayLines.isEmpty { _ = PRChatRunner.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.head) }
-            process.arguments = ReviewCommand.arguments(prNumber: job.ref.id, scratch: job.dir.path, skill: skill, agentsJSON: ReviewAgents.json(files: agents), hookCommand: Self.hookCommand(), skillName: names.skill, branch: job.branch, extra: job.replayLines, model: job.model)
+            process.arguments = ReviewCommand.arguments(prNumber: job.ref.id, scratch: job.dir.path, skill: skill, agentsJSON: ReviewAgents.json(files: agents), hookCommand: Self.hookCommand(), skillName: names.skill, branch: job.branch, extra: extra, model: job.model)
         }
         process.currentDirectoryURL = URL(fileURLWithPath: job.repoPath, isDirectory: true)
         var env = Self.environment(token: job.token, dir: job.dir.path, title: "PR review #\(job.ref.id) · \(job.ref.repo)")
@@ -322,7 +325,7 @@ final class PRReviewRunner: @unchecked Sendable {
     /// For each base commit: is it an ancestor of `head`? Reads git only (a fetch when a commit is missing). A base the clone
     /// still lacks was rewritten away (false); when `head` itself cannot be found nothing is known (no entry).
     nonisolated static func ancestry(repo: String, bases: [String], head: String) -> [String: Bool] {
-        func git(_ args: [String], timeout: Double = 60) -> ProcessResult? { runProcess("/usr/bin/git", ["-C", repo] + args, timeout: timeout) }
+        func git(_ args: [String], timeout: Double = 60) -> ProcessResult? { Git.run(repo, args, timeout: timeout) }
         func has(_ sha: String) -> Bool { git(["cat-file", "-e", sha + "^{commit}"])?.status == 0 }
         if !has(head) || bases.contains(where: { !has($0) }) { _ = git(["fetch", "--quiet", "origin"], timeout: 180) }
         guard has(head) else { return [:] }
@@ -339,7 +342,7 @@ final class PRReviewRunner: @unchecked Sendable {
     /// and its prompt. Reads git only; a diff over 200 KB is split into parts, none cut; merge commits that brought the target in are left out.
     static func prepareFollowUp(_ job: Job, _ followUp: FollowUpJob) -> Result<String, FailText> {
         let repo = job.repoPath
-        func git(_ args: [String], timeout: Double = 60) -> ProcessResult? { runProcess("/usr/bin/git", ["-C", repo] + args, timeout: timeout) }
+        func git(_ args: [String], timeout: Double = 60) -> ProcessResult? { Git.run(repo, args, timeout: timeout) }
         func has(_ sha: String) -> Bool { git(["cat-file", "-e", sha + "^{commit}"])?.status == 0 }
         if !has(followUp.baseHead) || !has(job.head) { _ = git(["fetch", "--quiet", "origin"], timeout: 180) }
         guard has(job.head) else { return .failure(FailText("the new commit is not in the local clone")) }
@@ -403,6 +406,15 @@ final class PRReviewRunner: @unchecked Sendable {
         return env
     }
 
+    /// Writes the pipeline facts of a full review; returns the prompt line that names them (none without facts).
+    static func writeFacts(_ job: Job) -> [String] {
+        guard job.followUp == nil, job.replyRead == nil, let data = job.ciFacts?.json else { return [] }
+        let file = job.dir.appendingPathComponent(ReviewCIFacts.fileName)
+        guard (try? data.write(to: file, options: .atomic)) != nil else { return [] }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return [ReviewCIFacts.promptLine(scratch: job.dir.path)]
+    }
+
     /// The GET-only Bitbucket helper the review (and its chat) reads the API with.
     static func installHelper() {
         let fm = FileManager.default
@@ -417,7 +429,7 @@ final class PRReviewRunner: @unchecked Sendable {
     static func checkout(repo: String, dir: URL, head: String) -> Bool {
         let worktree = dir.appendingPathComponent("wt")
         if FileManager.default.fileExists(atPath: worktree.path) {
-            let at = runProcess("/usr/bin/git", ["-C", worktree.path, "rev-parse", "HEAD"], timeout: 30)
+            let at = Git.run(worktree.path, ["rev-parse", "HEAD"], timeout: 30)
             let sha = String(data: at?.output ?? Data(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if at?.status == 0, !sha.isEmpty, sha.hasPrefix(head) || head.hasPrefix(sha) { return true }
             removeWorktree(repo: repo, dir: dir)
@@ -437,7 +449,7 @@ final class PRReviewRunner: @unchecked Sendable {
     static func removeWorktree(repo: String, dir: URL) {
         let worktree = dir.appendingPathComponent("wt").path
         guard FileManager.default.fileExists(atPath: worktree) else { return }
-        _ = runProcess("/usr/bin/git", ["-C", repo, "worktree", "remove", "--force", worktree], timeout: 30)
-        _ = runProcess("/usr/bin/git", ["-C", repo, "worktree", "prune"], timeout: 30)
+        Git.run(repo, ["worktree", "remove", "--force", worktree], timeout: 30)
+        Git.run(repo, ["worktree", "prune"], timeout: 30)
     }
 }

@@ -53,7 +53,7 @@ extension DatadogSource {
                 await fetchPageAlerts(range: range, hidden: hidden)
             }
             // Watchdog and deploys: the poller's answer for 1 h and 24 h when it has one, else a request.
-            if range != .week, let stash = page.eventsData, now - stash.at < 1200 {
+            if !range.needsOwnEventsRequest, let stash = page.eventsData, now - stash.at < 1200 {
                 if let entries = ProdTimelineEntry.stories(stash.data, hidden: hidden) {
                     page.events[range] = (entries, stash.at)
                     page.notes["events"] = nil

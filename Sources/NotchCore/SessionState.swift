@@ -60,6 +60,8 @@ public struct AgentNow: Codable, Sendable, Equatable {
     /// The other checkout (linked worktree) of the session's repository this subagent works in,
     /// from its own acting signals; nil while it works in the session's start folder.
     public var workDir: String?
+    /// The repository this subagent last acted in, from its own signals (nil: it acts where the session does).
+    public var actingRoot: String?
     /// The folder its last event named, so only a change of it counts as moving.
     public var lastCwd: String?
 
@@ -145,6 +147,12 @@ public struct SessionState: Codable, Sendable, Equatable {
     /// command naming that tree, a change of its working folder) and cleared by one in the start
     /// checkout. A read never sets it. Nil: it works in `cwd`.
     public var workDir: String?
+    /// The repository the agent last acted in (a write, a shell command naming a folder, a change of working
+    /// folder): the top-level folder of that checkout, in any repository. Nil until the first signal.
+    public var actingRoot: String?
+    /// Cursor: every workspace root of the window (`cwd` is the first). More than one and no acting signal yet: the
+    /// label says "multi-repo".
+    public var roots: [String]?
     /// The folder the last main-thread event named: only a change of it is a signal.
     public var lastCwd: String?
     /// The first prompt you typed: the chat's name when nothing better names it.
@@ -162,6 +170,9 @@ public struct SessionState: Codable, Sendable, Equatable {
     public var entrypoint: String?
     /// The Claude Code process, to tell a live session from one that crashed.
     public var pid: Int32?
+    /// The session that started this one (a launcher script run from its shell), when known: the hook
+    /// stores `AI_NOTCH_PARENT_SESSION`; the app fills the rest from the process tree (`ParentLinks`).
+    public var parentId: String?
     public var phase: Phase
     /// What it is waiting for, while `phase` is `waiting`.
     public var waitingFor: String?
@@ -191,6 +202,8 @@ public struct SessionState: Codable, Sendable, Equatable {
     /// The session's transcript, where an interrupt (which raises no hook) is recorded.
     public var transcriptPath: String?
     public var pendingAgents: [PendingAgent]?
+    /// Plain descriptions of the session's Bash calls, matched to processes by a hash (see `CommandPlain`).
+    public var commandNotes: [CommandNote]?
     /// The session sends PreToolUse, which is where calls are counted. A session that never does
     /// (a headless review observes only the post events) is counted from PostToolUse instead.
     public var sawPreToolUse: Bool?
@@ -282,7 +295,44 @@ public struct SessionState: Codable, Sendable, Equatable {
         return [WaitingOn(agent: waitingAgent, tool: waitingTool, reason: reason, since: waitingSince ?? updatedAt)]
     }
 
-    public var project: String { URL(fileURLWithPath: cwd).lastPathComponent }
+    /// An acting signal for the agent `agentId` (nil: the main thread): its repository root becomes the one it acts in. A
+    /// subagent's signals go to that subagent only; one that is not listed is ignored. Last signal wins.
+    public mutating func noteRepo(_ root: String?, agentId: String?) {
+        guard let root else { return }
+        if let agentId {
+            if let index = agents.firstIndex(where: { $0.id == agentId }) { agents[index].actingRoot = root }
+        } else {
+            actingRoot = root
+        }
+    }
+
+    /// A tool call by the main thread or a subagent: a write or a shell command naming a folder moves the agent
+    /// into that repository; a read, a search or a glob never does.
+    public mutating func noteToolCall(tool: String?, input: [String: Any], cwd: String, agentId: String?) {
+        noteRepo(ActingRepo.signal(tool: tool, input: input, cwd: cwd), agentId: agentId)
+    }
+
+    /// The repository chip of a subagent's line: its own repository, only when it differs from the session's label.
+    public static func lineRepo(agent: AgentNow, session: SessionState) -> String? {
+        agent.actingRoot.map { ActingRepo.name(of: $0) }.flatMap { $0 == session.project ? nil : $0 }
+    }
+
+    /// The label of the session everywhere: the repository it acts in, else "multi-repo" (several roots, nothing done
+    /// yet), else the folder it started in.
+    public var project: String {
+        if let actingRoot { return ActingRepo.name(of: actingRoot) }
+        if (roots?.count ?? 0) > 1 { return "multi-repo" }
+        return startFolderName
+    }
+    /// The folder the session started in (a generic worktree folder is named by its repository).
+    public var startFolderName: String { ActingRepo.name(of: cwd) }
+    /// "from <start folder>" when the session acts in another repository than it started in; nil otherwise.
+    public var secondaryProject: String? {
+        let start = startFolderName
+        return actingRoot != nil && project != start ? start : nil
+    }
+    /// Names the window title may carry: the start folder first (the window is titled by it), then the label.
+    public var windowNames: [String] { [startFolderName, project].reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
     /// The turn ended on an API error and nothing has been asked since.
     public var isFailed: Bool { failure != nil && phase == .idle }
     public var failureText: String { FailureReason.text(failure) }

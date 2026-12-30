@@ -83,7 +83,7 @@ extension PRReviewDev {
         var stream = ["{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"\(lead)\"}"]
         for (i, area) in areas.enumerated() {
             let ms = Int((now - 140 + Double(i)) * 1000)
-            stream.append("{\"type\":\"tool_call\",\"subtype\":\"started\",\"call_id\":\"c\(i)\",\"timestamp_ms\":\(ms),\"tool_call\":{\"taskToolCall\":{\"args\":{\"agentId\":\"a\(i)\",\"prompt\":\"REPORT: \(folder.path)/lens-\(area)-1.md\",\"subagentType\":{\"custom\":{\"name\":\"homes-pr-lens\"}}}}}}")
+            stream.append("{\"type\":\"tool_call\",\"subtype\":\"started\",\"call_id\":\"c\(i)\",\"timestamp_ms\":\(ms),\"tool_call\":{\"taskToolCall\":{\"args\":{\"agentId\":\"a\(i)\",\"prompt\":\"REPORT: \(folder.path)/lens-\(area)-1.md\",\"subagentType\":{\"custom\":{\"name\":\"acme-pr-lens\"}}}}}}")
         }
         stream.append("{\"type\":\"tool_call\",\"subtype\":\"started\",\"call_id\":\"r0\",\"timestamp_ms\":\(Int((now - 3) * 1000)),\"tool_call\":{\"readToolCall\":{\"args\":{\"path\":\"\(folder.path)/brief.md\"}}}}")
         var events: [String] = []

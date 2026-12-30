@@ -6,8 +6,6 @@ public struct PasteboardSnapshot {
     struct Item { var entries: [(type: NSPasteboard.PasteboardType, data: Data)] }
     var items: [Item]
 
-    public var itemCount: Int { items.count }
-
     public static func capture(_ pasteboard: NSPasteboard) -> PasteboardSnapshot {
         let items = (pasteboard.pasteboardItems ?? []).map { item in
             Item(entries: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })

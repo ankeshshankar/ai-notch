@@ -256,24 +256,22 @@ enum PullRequestDev {
             expect(PRRowActions.offersApprove(stage: verdictApprove, hasWriteToken: true, gateAllows: true), "hover: Approve offered on an approve verdict with the token")
             expect(!PRRowActions.offersApprove(stage: verdictApprove, hasWriteToken: false, gateAllows: true) && !PRRowActions.offersApprove(stage: verdictApprove, hasWriteToken: true, gateAllows: false)
                    && !PRRowActions.offersApprove(stage: verdictChanges, hasWriteToken: true, gateAllows: true) && !PRRowActions.offersApprove(stage: .asked, hasWriteToken: true, gateAllows: true), "hover: no Approve without the token, an open gate, or an approve verdict")
-            expect(PullRequestsNeedYou.rowLimit(maxRows: 6, pipelineRows: 0, hasPipelines: false) == 5 && PullRequestsNeedYou.rowLimit(maxRows: 6, pipelineRows: 2, hasPipelines: true) == 4
-                   && PullRequestsNeedYou.rowLimit(maxRows: 6, pipelineRows: 6, hasPipelines: true) == 2 && PullRequestsNeedYou.rowLimit(maxRows: 8, pipelineRows: 1, hasPipelines: true) == 5, "rows: up to five, two at least, pipelines first")
         }
 
         // The manual refresh: cooldown, the lane budget, the notch opening (fixture clock, no network).
         do {
             let t: Double = 10_000
-            if case .cooldown(let left) = PRRefresh.plan(now: t, lastManual: t - 20, used: 0, target: 120, cost: 10) {
-                expect(abs(left - 40) < 0.001, "refresh: 20 s after the last, 40 s remain")
+            if case .cooldown(let left) = PRRefresh.plan(now: t, lastManual: t - 5, used: 0, target: 120, cost: 10) {
+                expect(abs(left - (PRRefresh.cooldown - 5)) < 0.001, "refresh: 5 s after the last, the rest of the cooldown remains")
             } else { expect(false, "refresh: inside the cooldown it waits") }
-            expect(PRRefresh.plan(now: t, lastManual: t - 61, used: 0, target: 120, cost: 10) == .all, "refresh: after the cooldown, under budget, reads everything")
+            expect(PRRefresh.plan(now: t, lastManual: t - (PRRefresh.cooldown + 1), used: 0, target: 120, cost: 10) == .all, "refresh: after the cooldown, under budget, reads everything")
             expect(PRRefresh.plan(now: t, lastManual: -.infinity, used: 110, target: 120, cost: 10) == .all, "refresh: exactly at the target still reads everything")
-            expect(PRRefresh.plan(now: t, lastManual: t - 61, used: 111, target: 120, cost: 10) == .limited, "refresh: over the target reads Mine and one repository only")
-            expect(PRRefresh.plan(now: t, lastManual: t - 59.9, used: 500, target: 120, cost: 10) != .all && PRRefresh.plan(now: t, lastManual: t - 59.9, used: 500, target: 120, cost: 10) != .limited, "refresh: the cooldown wins over the budget")
+            expect(PRRefresh.plan(now: t, lastManual: t - (PRRefresh.cooldown + 1), used: 111, target: 120, cost: 10) == .limited, "refresh: over the target reads Mine and one repository only")
+            expect(PRRefresh.plan(now: t, lastManual: t - (PRRefresh.cooldown - 0.1), used: 500, target: 120, cost: 10) != .all && PRRefresh.plan(now: t, lastManual: t - (PRRefresh.cooldown - 0.1), used: 500, target: 120, cost: 10) != .limited, "refresh: the cooldown wins over the budget")
             expect(PRRefresh.readsOnOpen(now: t, oldestReview: t - 301, lastManual: -.infinity), "open: lists older than 5 minutes are read")
             expect(!PRRefresh.readsOnOpen(now: t, oldestReview: t - 299, lastManual: -.infinity), "open: fresher lists are not")
             expect(PRRefresh.readsOnOpen(now: t, oldestReview: 0, lastManual: -.infinity), "open: never-read lists are read")
-            expect(!PRRefresh.readsOnOpen(now: t, oldestReview: t - 900, lastManual: t - 30), "open: the cooldown holds it back")
+            expect(!PRRefresh.readsOnOpen(now: t, oldestReview: t - 900, lastManual: t - (PRRefresh.cooldown - 1)), "open: the cooldown holds it back")
             expect(ReviewKeys.help.contains { $0.keys == "⌘⇧R" }, "refresh: the shortcut is in the keys list")
         }
 
@@ -350,12 +348,15 @@ enum PullRequestDev {
         expect(PRParse.build(statuses)?.state == .failed && PRParse.build(statuses)?.pipeline?.number == 77, "statuses: any failure fails, with its run")
         expect(PRParse.build(["values": [["state": "INPROGRESS", "key": "a"], ["state": "SUCCESSFUL", "key": "b"]]])?.state == .running, "statuses: in progress")
         expect(PRParse.build(["values": []]) == nil, "statuses: none")
+        func status(_ state: String, _ day: Int) -> [String: Any] { ["state": state, "key": "k\(day)", "updated_on": "2026-10-\(day)T10:00:00.000000+00:00"] }
+        expect(PRParse.build(["values": [status("FAILED", 11), status("FAILED", 14), status("SUCCESSFUL", 20)]])?.failedAt == buildTime("2026-10-14T10:00:00.000000+00:00"), "statuses: the time of the newest failure")
+        expect(PRParse.build(["values": [status("SUCCESSFUL", 20)]])?.failedAt == nil && PRParse.build(statuses)?.failedAt == nil && PRParse.statusFields.contains("values.updated_on"), "statuses: no failure or no time is no failure time")
         expect(PRParse.pipelineRef("https://bitbucket.org/ws/app/addon/pipelines/home#!/results/12")?.key == "ws/app#12", "link: old addon form")
         let comments = PRParse.comments(["values": [["id": 1, "user": ["uuid": "{a}", "display_name": "a"], "created_on": "2026-10-15T10:00:00.000000+00:00", "deleted": false],
                                                     ["id": 2, "user": ["uuid": "{a}"], "created_on": "2026-10-15T10:00:00.000000+00:00", "deleted": true]]])
         expect(comments.count == 1 && comments[0].author.uuid == "{a}", "comments: a deleted one is left out")
         let merge = PRParse.mergeability(["values": [["type": "git_mergeability_check", "status": "PASSED", "required": true, "blocking": false],
-                                                     ["type": "standard_merge_check", "status": "FAILED", "required": true, "blocking": true, "check": ["kind": "minimum_approvals"]]]], now: t0)
+                                                     ["type": "standard_merge_check", "status": "FAILED", "required": true, "blocking": true, "check": ["kind": "minimum_approvals"]]]])
         expect(!merge.canMerge && merge.blocking.map(\.name) == ["minimum_approvals"], "merge checks: what blocks")
         let scope = Data(#"{"type":"error","error":{"message":"Your credentials lack one or more required privilege scopes.","detail":{"required":["read:pullrequest:bitbucket"],"granted":["read:pipeline:bitbucket"]}}}"#.utf8)
         expect(PRParse.isScopeError(scope) && !PRParse.isScopeError(Data(#"{"error":{"message":"You may not have access"}}"#.utf8)), "403: a scope error, and a repository one")
@@ -386,10 +387,6 @@ enum PullRequestDev {
         expect(BuildsConfig.setPullRequests(false, in: file) != nil && (try? String(contentsOf: file, encoding: .utf8)) == "{ not json", "switch: a broken file is left alone")
         try? FileManager.default.removeItem(at: file)
 
-        // The collapsed wing: pull-request news after a pipeline failure, before subagents.
-        expect(WingSlot.pick(waiting: 0, justDone: false, prodAlert: false, buildFailure: false, pullRequestNews: 2, subagents: 3) == .pullRequestNews(2)
-               && WingSlot.pick(waiting: 0, justDone: false, prodAlert: false, buildFailure: true, pullRequestNews: 2, subagents: 0) == .buildFailure,
-               "wing: PR news before subagents, after a failure")
         // News parts: comments seen leave no news behind; a new approval is news again.
         var news = mine!
         news.newComments = 1
@@ -454,22 +451,22 @@ enum PullRequestDev {
             change(&pr)
             return PRLine.text(pr)
         }
-        let conflictChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "FAILED", required: true, blocking: true, type: "git_mergeability_check", reason: "conflicts")], fetchedAt: t0)
-        let impossibleChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "FAILED", required: true, blocking: true, type: "git_mergeability_check", reason: "merge_impossible")], fetchedAt: t0)
-        let undecidedChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "PENDING", required: true, blocking: false, type: "git_mergeability_check", reason: "")], fetchedAt: t0)
-        let unknownChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "UNKNOWN", required: true, blocking: false, type: "git_mergeability_check")], fetchedAt: t0)
-        let approvalChecks = PRMergeability(checks: [.init(name: "minimum_approvals", status: "FAILED", required: true, blocking: true, type: "standard_merge_check")], fetchedAt: t0)
-        let passingChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "PASSED", required: true, blocking: false, type: "git_mergeability_check"),
-                                                    .init(name: "minimum_approvals", status: "PASSED", required: true, blocking: false, type: "standard_merge_check")], fetchedAt: t0)
+        let conflictChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "FAILED", blocking: true, type: "git_mergeability_check", reason: "conflicts")])
+        let impossibleChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "FAILED", blocking: true, type: "git_mergeability_check", reason: "merge_impossible")])
+        let undecidedChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "PENDING", blocking: false, type: "git_mergeability_check", reason: "")])
+        let unknownChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "UNKNOWN", blocking: false, type: "git_mergeability_check")])
+        let approvalChecks = PRMergeability(checks: [.init(name: "minimum_approvals", status: "FAILED", blocking: true, type: "standard_merge_check")])
+        let passingChecks = PRMergeability(checks: [.init(name: "git_mergeability_check", status: "PASSED", blocking: false, type: "git_mergeability_check"),
+                                                    .init(name: "minimum_approvals", status: "PASSED", blocking: false, type: "standard_merge_check")])
         let failedBuild = PRBuild(state: .failed, key: "k u", pipeline: PipelineRef(workspace: "ws", repo: "app", number: 45), url: URL(string: "https://bitbucket.org/ws/app/pipelines/results/45"), name: "Pipeline #45")
         expect(conflictChecks.hasConflict && !approvalChecks.hasConflict && !passingChecks.hasConflict && passingChecks.canMerge && !approvalChecks.canMerge, "merge checks: a conflict is told from a missing approval")
         expect(!impossibleChecks.hasConflict && impossibleChecks.cannotMerge && !conflictChecks.cannotMerge && !impossibleChecks.canMerge, "merge checks: merge_impossible is not a conflict, it is \"can't merge\"")
-        let parsedGit = PRParse.mergeability(["values": [["type": "git_mergeability_check", "status": "FAILED", "required": true, "blocking": true, "reason": "conflicts"]]], now: t0)
-        let parsedImpossible = PRParse.mergeability(["values": [["type": "git_mergeability_check", "status": "FAILED", "required": true, "blocking": true, "reason": "merge_impossible"]]], now: t0)
-        let parsedPlain = PRParse.mergeability(["values": [["type": "git_mergeability_check", "status": "FAILED", "required": true, "blocking": true]]], now: t0)
+        let parsedGit = PRParse.mergeability(["values": [["type": "git_mergeability_check", "status": "FAILED", "required": true, "blocking": true, "reason": "conflicts"]]])
+        let parsedImpossible = PRParse.mergeability(["values": [["type": "git_mergeability_check", "status": "FAILED", "required": true, "blocking": true, "reason": "merge_impossible"]]])
+        let parsedPlain = PRParse.mergeability(["values": [["type": "git_mergeability_check", "status": "FAILED", "required": true, "blocking": true]]])
         expect(parsedGit.hasConflict && !parsedImpossible.hasConflict && parsedImpossible.cannotMerge && !parsedPlain.hasConflict && parsedPlain.cannotMerge, "merge checks: the git check's reason is parsed; no reason is not a conflict")
         expect(!undecidedChecks.canMerge && !unknownChecks.canMerge && !undecidedChecks.hasConflict && !undecidedChecks.cannotMerge, "merge checks: a pending or unknown git check is not mergeable, and not a conflict")
-        expect(!PRMergeability(checks: [.init(name: "failed_builds", status: "PASSED", required: true, blocking: false, type: "standard_merge_check")], fetchedAt: t0).hasApprovalCheck && approvalChecks.hasApprovalCheck, "merge checks: whether an approval rule exists")
+        expect(!PRMergeability(checks: [.init(name: "failed_builds", status: "PASSED", blocking: false, type: "standard_merge_check")]).hasApprovalCheck && approvalChecks.hasApprovalCheck, "merge checks: whether an approval rule exists")
         expect(prLine { _ in } == "PR #21 · open", "line: open")
         expect(prLine { $0.build = failedBuild } == "PR #21 · build failed", "line: build failed")
         expect(prLine { $0.merge = conflictChecks } == "PR #21 · merge conflict", "line: merge conflict")
@@ -486,7 +483,7 @@ enum PullRequestDev {
         approvedBlocked.merge = approvalChecks
         expect(PRLine.text(approvedReady) == "PR #21 · approved, can merge" && PRLine.text(approvedPR) == "PR #21 · approved" && PRLine.text(approvedBlocked) == "PR #21 · approved", "line: approved, and can merge once the checks pass")
         var undecidedPR = approvedPR
-        undecidedPR.merge = PRMergeability(checks: passingChecks.checks.map { var c = $0; if c.isGit { c.status = "PENDING" }; return c }, fetchedAt: t0)
+        undecidedPR.merge = PRMergeability(checks: passingChecks.checks.map { var c = $0; if c.isGit { c.status = "PENDING" }; return c })
         expect(undecidedPR.isReadyToMerge == false && PRLine.text(undecidedPR) == "PR #21 · approved", "ready: a git check still pending is not ready")
         approvedReady.build = PRBuild(state: .running, key: "r", pipeline: nil, url: nil)
         expect(PRLine.text(approvedReady) == "PR #21 · approved" && approvedReady.isReadyToMerge == false, "line: a running build is not ready")
@@ -577,9 +574,9 @@ enum PullRequestDev {
         (readyEvents, readyEntry) = PREvents.derive(ready, entry: readyEntry, me: me, now: t0 + 60, silent: false)
         expect(readyEvents.map(\.tag) == ["ready"] && readyEvents.first?.text == "Approved and all merge checks pass" && readyEntry.readyHead == "h1", "ready: blocked then passing is announced, naming the approval rule that exists")
         var noRuleBefore = blocked
-        noRuleBefore.merge = PRMergeability(checks: [.init(name: "failed_builds", status: "FAILED", required: true, blocking: true, type: "standard_merge_check")], fetchedAt: t0)
+        noRuleBefore.merge = PRMergeability(checks: [.init(name: "failed_builds", status: "FAILED", blocking: true, type: "standard_merge_check")])
         var noRuleAfter = noRuleBefore
-        noRuleAfter.merge = PRMergeability(checks: [.init(name: "failed_builds", status: "PASSED", required: true, blocking: false, type: "standard_merge_check")], fetchedAt: t0)
+        noRuleAfter.merge = PRMergeability(checks: [.init(name: "failed_builds", status: "PASSED", blocking: false, type: "standard_merge_check")])
         let noRule = PREvents.derive(noRuleAfter, entry: PREvents.derive(noRuleBefore, entry: nil, me: me, now: t0, silent: false).entry, me: me, now: t0 + 60, silent: false)
         expect(noRule.events.first?.text == "All merge checks pass", "ready: no approval is claimed when there is no approval rule")
         (readyEvents, readyEntry) = PREvents.derive(ready, entry: readyEntry, me: me, now: t0 + 120, silent: false)
@@ -673,8 +670,8 @@ enum PullRequestDev {
 
         // The budget split.
         expect(BitbucketLane.pipelines.hourlyTarget == 360 && BitbucketLane.pipelines.hourlyCap == 390, "budget: Pipelines 360, cap 390 (unchanged)")
-        expect(BitbucketLane.pullRequests.hourlyTarget == 120 && BitbucketLane.pullRequests.hourlyCap == 150, "budget: pull requests 120, cap 150")
-        expect(BitbucketLane.allCases.reduce(0) { $0 + $1.hourlyCap } <= 1000 * 6 / 10, "budget: both caps together within 60% of Bitbucket's 1,000 an hour")
+        expect(BitbucketLane.pullRequests.hourlyTarget == 300 && BitbucketLane.pullRequests.hourlyCap == 330, "budget: pull requests 300, cap 330 (launch week)")
+        expect(BitbucketLane.allCases.reduce(0) { $0 + $1.hourlyCap } <= 1000 * 75 / 100, "budget: both caps together within 75% of Bitbucket's 1,000 an hour")
         var worst = 0.0
         for repos in 1...40 {
             for workspaces in 1...4 {
@@ -683,7 +680,7 @@ enum PullRequestDev {
                         let planned = PRBudget.plannedPerHour(repos: repos, mineWorkspaces: workspaces, pipelineRunning: running, locked: locked)
                         worst = max(worst, planned)
                         let interval = PRBudget.reviewInterval(repos: repos, mineWorkspaces: workspaces, pipelineRunning: running, locked: locked)
-                        if interval < (running || locked ? 1200 : 600) { expect(false, "budget: review interval \(interval) below its base") }
+                        if interval < (running || locked ? 300 : 120) { expect(false, "budget: review interval \(interval) below its base") }
                         if planned > BitbucketLane.pullRequests.hourlyTarget - PRBudget.detailsReserve + 0.001 {
                             expect(false, "budget: \(repos) repos, \(workspaces) workspaces planned \(planned)")
                         }
@@ -692,11 +689,11 @@ enum PullRequestDev {
             }
         }
         checks += 1
-        expect(PRBudget.reviewInterval(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) == 600, "budget: 7 repositories every 10 minutes")
-        expect(PRBudget.reviewInterval(repos: 7, mineWorkspaces: 1, pipelineRunning: true, locked: false) == 1200, "budget: every 20 minutes while my pipeline runs")
-        expect(PRBudget.plannedPerHour(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) == 72, "budget: 7 repositories plan 72 an hour (mine 30, review 42)")
+        expect(PRBudget.reviewInterval(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) == 120, "budget: 7 repositories every 2 minutes")
+        expect(PRBudget.reviewInterval(repos: 7, mineWorkspaces: 1, pipelineRunning: true, locked: false) == 300, "budget: every 5 minutes while my pipeline runs")
+        expect(PRBudget.plannedPerHour(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) == 240, "budget: 7 repositories plan 240 an hour (mine 30, review 210)")
         expect(Double(PRBudget.mergeMaxPRs) * 3600 / PRBudget.mergeEvery <= Double(PRBudget.mergePerHour), "budget: the merge-check schedule (4 pull requests every 15 minutes = 16) fits its 18 an hour")
-        expect(PRBudget.plannedPerHour(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) + PRBudget.detailsReserve + Double(PRBudget.mergePerHour) <= BitbucketLane.pullRequests.hourlyTarget, "budget: 7 repositories, details and merge checks together stay within 120 an hour")
+        expect(PRBudget.plannedPerHour(repos: 7, mineWorkspaces: 1, pipelineRunning: false, locked: false) + PRBudget.detailsReserve + Double(PRBudget.mergePerHour) <= BitbucketLane.pullRequests.hourlyTarget, "budget: 7 repositories, details and merge checks together stay within 300 an hour")
         // One review vocabulary (pr-review-states-legend.png): the same words on every surface.
         let vocab: [(ReviewPhase?, MergeGate?, Bool, Bool, String, String?)] = [
             (nil, nil, false, false, "Not reviewed", nil), (.queued, nil, false, false, "Queued", nil),
@@ -715,15 +712,13 @@ enum PullRequestDev {
         var done = ReviewRecord(key: "acme/web#1", head: "a1b2c3d4e5f6", phase: .done, auto: true, queuedAt: 0)
         done.verdict = .approve
         checks += 1
-        expect(PRReviewBadge.short(done, outdated: false, own: true).text == "Reviewed", "vocabulary: my own pull request reads Reviewed")
+        expect(ReviewStateVocabulary.line(record: done, outdated: false, own: true).text == "Reviewed", "vocabulary: my own pull request reads Reviewed")
         var failed = done; failed.phase = .failed
         var cancelled = done; cancelled.phase = .cancelled
         checks += 1
-        expect(PRReviewBadge.short(failed, outdated: false).text == "Review failed" && PRReviewBadge.short(cancelled, outdated: false).text == "Review cancelled", "vocabulary: failed and cancelled")
+        expect(ReviewStateVocabulary.line(record: failed, outdated: false).text == "Review failed" && ReviewStateVocabulary.line(record: cancelled, outdated: false).text == "Review cancelled", "vocabulary: failed and cancelled")
         checks += 1
-        expect(PRReviewChip.describe(failed, outdated: false).0 == "Review failed" && PRReviewChip.describe(ReviewRecord(key: "k", head: "h", phase: .queued, auto: true, queuedAt: 0), outdated: false).0 == "Queued", "vocabulary: the notch chip uses the same words")
-        checks += 1
-        expect(!ReviewGate.checkCombined(.approveWithComments, pending: [], record: done, currentHead: done.head, pipeline: .green).isAllowed, "6.4: a combined action with no comments is refused, so the post step always has comments")
+        expect(!ReviewGate.checkCombined(.postAndApprove, pending: [], record: done, currentHead: done.head, pipeline: .green).isAllowed, "6.4: a combined action with no comments is refused, so the post step always has comments")
         // PRListGroup.build: pinned first, then needs-decision, reviewing, failed, not reviewed; mine and branches after; empty groups left out.
         func listPR(_ id: Int, role: PRRole = .reviewing) -> PullRequest {
             PullRequest(ref: PullRequestRef(workspace: "acme", repo: "web", id: id), title: "t\(id)", isDraft: false, author: PRPerson(uuid: nil, name: "a"), source: "s", destination: "main", role: role,

@@ -73,6 +73,8 @@ struct PRBuild: Equatable, Sendable {
     var url: URL?
     /// The status's own name ("Pipeline #45"), when it has one.
     var name: String? = nil
+    /// When it failed (the newest failed status); nil when it did not, or Bitbucket did not say.
+    var failedAt: Double? = nil
 }
 
 /// Why a pull request shows as its own row; in this order of urgency.
@@ -107,6 +109,8 @@ struct PullRequest: Equatable, Sendable, Identifiable {
     var commentCount: Int
     var updatedOn: String
     var updatedAt: Double
+    /// When it was opened, when the list gave it.
+    var openedAt: Double? = nil
     var url: URL?
     /// From /statuses, once read.
     var build: PRBuild?
@@ -168,7 +172,6 @@ struct PRMergeability: Equatable, Sendable {
         var name: String
         /// PASSED, FAILED or PENDING.
         var status: String
-        var required: Bool
         var blocking: Bool
         /// Bitbucket's type of the check ("git_mergeability_check" is the conflict check).
         var type = ""
@@ -191,7 +194,6 @@ struct PRMergeability: Equatable, Sendable {
     }
 
     var checks: [Check]
-    var fetchedAt: Double
 
     /// The branch no longer merges cleanly.
     var hasConflict: Bool { checks.contains(where: \.isConflict) }
@@ -275,7 +277,7 @@ enum PRParse {
                       "participants.role", "participants.state", "participants.approved",
                       "participants.user.uuid", "participants.user.display_name",
                       "reviewers.uuid", "reviewers.display_name",
-                      "task_count", "comment_count", "updated_on", "links.html.href"]
+                      "task_count", "comment_count", "created_on", "updated_on", "links.html.href"]
         if withSource { fields.insert(contentsOf: ["source.branch.name", "source.commit.hash"], at: 6) }
         return "size,next," + fields.map { "values." + $0 }.joined(separator: ",")
     }
@@ -341,7 +343,7 @@ enum PRParse {
             role: role, participants: participants,
             myReview: participants.first { $0.person.uuid == me }?.review ?? .none,
             taskCount: object["task_count"] as? Int ?? 0, commentCount: object["comment_count"] as? Int ?? 0,
-            updatedOn: updatedOn, updatedAt: buildTime(updatedOn) ?? 0,
+            updatedOn: updatedOn, updatedAt: buildTime(updatedOn) ?? 0, openedAt: buildTime(object["created_on"]),
             url: link.flatMap(URL.init(string:)) ?? URL(string: "https://bitbucket.org/\(ref.workspace)/\(ref.repo)/pull-requests/\(id)"),
             head: (((object["source"] as? [String: Any])?["commit"] as? [String: Any])?["hash"] as? String))
     }
@@ -367,8 +369,9 @@ enum PRParse {
         else { chosen = (.succeeded, values[0]) }
         let link = chosen.1["url"] as? String
         let key = "\(chosen.1["key"] as? String ?? "?") \(link ?? "")"
+        let failedAt = values.filter { ($0["state"] as? String)?.uppercased() == "FAILED" }.compactMap { buildTime($0["updated_on"]) }.max()
         return PRBuild(state: chosen.0, key: key, pipeline: link.flatMap(pipelineRef), url: link.flatMap(URL.init(string:)),
-                       name: (chosen.1["name"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+                       name: (chosen.1["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }, failedAt: failedAt)
     }
 
     /// A Pipelines run from a status link: `…/pipelines/results/<n>` (what Bitbucket writes
@@ -390,16 +393,16 @@ enum PRParse {
         }
     }
 
-    static func mergeability(_ page: [String: Any], now: Double) -> PRMergeability {
+    static func mergeability(_ page: [String: Any]) -> PRMergeability {
         let checks: [PRMergeability.Check] = (page["values"] as? [[String: Any]] ?? []).map { item in
             let check = item["check"] as? [String: Any]
             let name = (check?["name"] as? String) ?? (check?["kind"] as? String) ?? (item["type"] as? String) ?? "check"
             return PRMergeability.Check(name: name, status: (item["status"] as? String ?? "").uppercased(),
-                                        required: item["required"] as? Bool ?? false, blocking: item["blocking"] as? Bool ?? false,
+                                        blocking: item["blocking"] as? Bool ?? false,
                                         type: item["type"] as? String ?? "",
                                         reason: (item["reason"] as? String) ?? (check?["reason"] as? String) ?? "")
         }
-        return PRMergeability(checks: checks, fetchedAt: now)
+        return PRMergeability(checks: checks)
     }
 
     /// A 403 that is about the token's scopes (Bitbucket says "…lack one or more required
@@ -609,8 +612,8 @@ enum PRBudget {
     static let mineEveryLocked: Double = 300
     /// Opening the notch reads mine when it is older than this.
     static let openRefresh: Double = 60
-    static let reviewEvery: Double = 600
-    static let reviewEveryStretched: Double = 1200
+    static let reviewEvery: Double = 120
+    static let reviewEveryStretched: Double = 300
     /// Room kept each hour for details (statuses and comments of pull requests that changed).
     static let detailsReserve: Double = 30
     /// A build in progress on one of mine is read again this often (a status does not move
@@ -653,7 +656,8 @@ enum PRBudget {
 /// The manual refresh's rule: a minute between two, and the whole read only while the lane has room
 /// for it under its hourly target; else Mine and one repository.
 enum PRRefresh {
-    static let cooldown: Double = 60
+    /// A manual read waits this long after the last (launch.json `polling.refreshCooldownSeconds`).
+    nonisolated(unsafe) static var cooldown: Double = 15
     /// The notch opening reads the review lists when the oldest is older than this.
     static let openStale: Double = 300
 

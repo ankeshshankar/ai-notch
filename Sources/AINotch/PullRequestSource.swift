@@ -123,14 +123,9 @@ actor PullRequestSource {
         loop = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(2), tolerance: .milliseconds(200))
             }
         }
-    }
-
-    func stop() {
-        loop?.cancel()
-        loop = nil
     }
 
     /// The notch opened: mine is read if older than a minute, and a missing token looked for.
@@ -451,7 +446,7 @@ actor PullRequestSource {
         let base = "\(BitbucketConfig.apiBase)/repositories/\(pr.ref.workspace)/\(pr.ref.repo)/pullrequests/\(pr.ref.id)/mergeability/checks"
         guard let url = URL(string: base), let (data, response) = await get(url, kind: "merge"), response.statusCode == 200,
               let page = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        return PRParse.mergeability(page, now: now)
+        return PRParse.mergeability(page)
     }
 
     private static func signature(_ pr: PullRequest) -> String { pr.updatedOn + "|" + (pr.build?.state.rawValue ?? "") }
@@ -508,6 +503,14 @@ actor PullRequestSource {
         }
         saveSeen()
         if !events.isEmpty { onEvents(events) }
+    }
+
+    /// Whether a pull request is merged or declined, read once by its id for a reminder about it; nil when it did not say.
+    func isClosed(_ ref: PullRequestRef) async -> Bool? {
+        guard await room(1), let url = BuildHTTP.url("\(BitbucketConfig.apiBase)/repositories/\(ref.workspace)/\(ref.repo)/pullrequests/\(ref.id)", [("fields", "state")]),
+              let (data, response) = await get(url, kind: "closed", scopeIsLaneWide: false, useCache: false), response.statusCode == 200,
+              let state = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["state"] as? String else { return nil }
+        return ["MERGED", "DECLINED", "SUPERSEDED"].contains(state)
     }
 
     // MARK: Feedback for an agent
@@ -629,7 +632,7 @@ actor PullRequestSource {
             status = SourceStatus(text: "offline", help: "Bitbucket did not answer; it is tried again on the next poll.")
             return nil
         case .unauthorized:
-            status = SourceStatus(text: "token rejected", help: "Bitbucket refused the token in \(BitbucketConfig.tokenService). Pipelines says more.", isSetup: true)
+            status = SourceStatus(text: "token rejected", help: "Bitbucket refused the token in \(BitbucketConfig.tokenService). Setup says more under Builds.", isSetup: true)
             noteBuildLog("bitbucket prs: 401")
             return nil
         case .rateLimited(let wait):

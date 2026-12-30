@@ -164,6 +164,7 @@ enum DatadogAuthDev {
     }
 
     private static func keychainSelfTest() -> String {
+        guard !KeychainGuard.blocked else { return "keychain: skipped: dev build" }
         let service = "ai-notch.datadog-selftest", account = "probe"
         let first = Data(("{\"a\":\"" + String(repeating: "x", count: 6000) + "\"}").utf8)
         let second = Data("{\"b\":2}".utf8)

@@ -1,3 +1,4 @@
+import NotchCore
 import Foundation
 
 // Dev check of Cursor's usage parsing and totals, never the app: `AINotch --cursor-usage-selfcheck`.

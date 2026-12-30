@@ -1,3 +1,4 @@
+import DashCore
 import Foundation
 import NotchCore
 import ReviewCore
@@ -29,9 +30,9 @@ enum BoardFixtures {
         pr.newComments = comments
         if let checks {
             // Merge checks read: the git check passes, or fails by conflict; an approval rule passes or blocks.
-            var list = [PRMergeability.Check(name: "git", status: conflict ? "FAILED" : "PASSED", required: true, blocking: conflict, type: "git_mergeability_check", reason: conflict ? "conflicts" : "")]
-            list.append(PRMergeability.Check(name: "minimum_approvals", status: checks ? "PASSED" : "FAILED", required: true, blocking: !checks, type: "approvals_check"))
-            pr.merge = PRMergeability(checks: list, fetchedAt: 0)
+            var list = [PRMergeability.Check(name: "git", status: conflict ? "FAILED" : "PASSED", blocking: conflict, type: "git_mergeability_check", reason: conflict ? "conflicts" : "")]
+            list.append(PRMergeability.Check(name: "minimum_approvals", status: checks ? "PASSED" : "FAILED", blocking: !checks, type: "approvals_check"))
+            pr.merge = PRMergeability(checks: list)
         }
         return pr
     }
@@ -92,6 +93,17 @@ enum BoardFixtures {
         reviewing(3533, "feat(profile): let users remove their photo", by: "Kim Lee", ageMinutes: 15),
         reviewing(3534, "docs: update the setup guide", by: "Sam Roe", comments: 3, ageMinutes: 600),
     ]
+
+    /// Requests outside the ready-to-review rule: red and old, a draft, old, and one with no test result.
+    static let notReady: [PullRequest] = [
+        opened(80, reviewing(3440, "feat(calendar): sync with other calendars", by: "Alex Doe", ageMinutes: 60 * 24 * 40, build: .failed)),
+        opened(3, reviewing(3520, "wip: new empty screens", by: "Jo Park", ageMinutes: 200, draft: true)),
+        opened(45, reviewing(3470, "chore: rename the helpers", by: "Kim Lee", ageMinutes: 60)),
+        opened(1, reviewing(3536, "docs: contributor notes", by: "Sam Roe", ageMinutes: 50, build: nil)),
+    ]
+    static func opened(_ daysAgo: Double, _ pr: PullRequest) -> PullRequest {
+        var p = pr; p.openedAt = Date().timeIntervalSince1970 - daysAgo * 86_400; return p
+    }
 
     /// The review ledger that goes with `toReview` (heads from `head(_:)`).
     static var ledger: ReviewLedger {
@@ -193,6 +205,14 @@ enum BoardDev {
         expect(BoardModel.detail(F.session("a", .working), now: now) == "Thinking…", "detail: working with no tool")
         expect(BoardModel.detail(F.session("a", .idle), now: now) == "Done 16m40s ago", "detail: idle after a turn")
 
+        // The shared counts: the rows and the number come from one function.
+        MainActor.assumeIsolated {
+            let store = ReviewStore(); store.loadFixtures(adding: F.notReady)
+            let t = Date().timeIntervalSince1970
+            let counts = WorkCounts.live(sessions: nil, reviews: store, builds: nil, issues: [], now: t)
+            expect(counts.notReady.map(\.text) == ["tests failed, opened 80 days ago", "opened 45 days ago", "draft", "no test result"], "counts: old, red, draft and untested requests are not ready: \(counts.notReady.map(\.text))")
+        }
+        expect(PRParse.listFields(withSource: false).contains("values.created_on"), "counts: the opening date is read")
         print(failures == 0 ? "board-selfcheck: \(checks)/\(checks) ok" : "board-selfcheck: \(failures) of \(checks) failed")
         return failures == 0 ? 0 : 1
     }

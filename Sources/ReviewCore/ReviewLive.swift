@@ -1,4 +1,5 @@
 import Foundation
+import NotchCore
 
 // Live work of a running review, read from the run's own session files: the main session's transcript and, in the
 // `subagents` folder beside it, one file per reviewer. Only what a tool call is (its name, the file it opens, a
@@ -257,16 +258,7 @@ public final class ReviewLiveTracker: @unchecked Sendable {
         return live
     }
 
-    private static let stamp: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private static let plainStamp = ISO8601DateFormatter()
-
-    static func time(_ text: String) -> Double? {
-        (stamp.date(from: text) ?? plainStamp.date(from: text))?.timeIntervalSince1970
-    }
+    static func time(_ text: String) -> Double? { ISODate.seconds(text) }
 
     private func fold(lines: [Data], into state: inout FileState, timesKey: String) {
         let assistant = Data(#""type":"assistant""#.utf8), user = Data(#""type":"user""#.utf8)

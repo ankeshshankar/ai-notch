@@ -138,9 +138,6 @@ final class ReviewProgressCenter: ObservableObject {
         }
     }
 
-    var isPolling: Bool { poller.isRunning }
-    var watchedKeys: Set<String> { poller.watchedKeys }
-
     private func apply(_ result: [String: ReviewProgress]) {
         var next = progress
         for (key, value) in result where next[key] != value { next[key] = value }
@@ -157,8 +154,6 @@ final class ReviewProgressCenter: ObservableObject {
     func readOnce(key: String, folder: URL, kind: ReviewRunKind, title: String = "", since: Double = 0) {
         poller.readOnce(key: key, .init(folder: folder, kind: kind, title: title, since: since))
     }
-
-    func forget(key: String) { progress[key] = nil }
 
     /// Seconds of silence of a running review, from ten minutes on; nil otherwise. One answer for the page, the list, the
     /// dashboard badge and the notch.

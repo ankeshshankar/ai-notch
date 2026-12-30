@@ -1,9 +1,14 @@
 import AppKit
 import Combine
 
+// `--studio-bench` is a preview that opens and closes: its other flags are filled in before anything reads them.
+StudioBench.prepare()
+
 /// A preview window for screenshots, never the app: it skips the one-copy check and the first-launch setup.
-let isPreviewRun = CommandLine.arguments.contains("--preview") || CommandLine.arguments.contains("--setup-preview") || CommandLine.arguments.contains("--review-window-preview") || CommandLine.arguments.contains("--progress-replay") || CommandLine.arguments.contains("--release-board-preview") || CommandLine.arguments.contains("--app-tab-render") || CommandLine.arguments.contains("--board-bench")
+let isPreviewRun = CommandLine.arguments.contains("--preview") || CommandLine.arguments.contains("--setup-preview") || CommandLine.arguments.contains("--review-window-preview") || CommandLine.arguments.contains("--progress-replay") || CommandLine.arguments.contains("--release-board-preview") || CommandLine.arguments.contains("--board-bench") || CommandLine.arguments.contains("--studio-render") || CommandLine.arguments.contains("--studio-film")
 let showSetupNotification = Notification.Name("info.ankeshshiv.notch.show-setup")
+/// `AINotch --show-dashboard [pane]` asks the running copy to open the dashboard (a way in that needs no keys).
+let showDashboardNotification = Notification.Name("info.ankeshshiv.notch.show-dashboard")
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -45,9 +50,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ReleaseBoardDev.preview(args)
             return
         }
-        // `--app-tab-render fixture|real out.png`: the App tab drawn offscreen to a PNG (dev only).
-        if args.contains("--app-tab-render") {
-            ReleaseBoardDev.renderAppTab(args)
+        // `--studio-render <folder>`: the studio notch with made-up agents, drawn offscreen to PNGs (dev only).
+        if args.contains(StudioRender.flag) {
+            StudioRender.run(args)
+            return
+        }
+        // `--studio-film <folder>`: the same notch opened, answered and closed by a made-up pointer, a picture for every frame.
+        if args.contains(StudioFilm.flag) {
+            StudioFilm.run(args)
             return
         }
         // `--board-bench`: board timings offscreen on sample data (dev only).
@@ -59,9 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // CLAUDE_NOTCH_SETUP_HOME it reads and writes a copy of a home folder.
         if args.contains("--setup-preview") {
             setup.quitsOnClose = true
-            // `--focus prod|vpn`: opened at a section, as the grey Prod chip's click does.
+            // `--focus production|vpn|…`: opened at a page (SetupPage's names).
             let focus = args.firstIndex(of: "--focus").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
-            setup.show(focus: focus == "prod" ? .prod : focus == "vpn" ? .vpn : focus == "sounds" ? .sounds : focus == "dictation" ? .dictation : focus == "effects" ? .effects : nil)
+            setup.show(page: focus.flatMap { SetupPage(flag: $0) })
             // Its number and frame once SwiftUI has laid it out, for `screencapture -l` and clicks.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let info = setup.windowInfo else { return }
@@ -92,6 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reviews.onEvents = { [weak reviews] events in reviews?.post(events) }
         reviews.pipelineNotified = { [weak builds] ref in builds?.hasNotified(ref) ?? false }
         reviews.pipelineUUID = { [weak builds] ref in builds?.runUUID(ref) }
+        PullRequestRunReader.shared.snapshot = { [weak builds] ref in builds?.bitbucket.runs.first { $0.ref == ref } }
+        PullRequestRunReader.shared.branchRun = { [weak builds] pr in
+            builds?.bitbucket.runs.filter { $0.ref.workspace == pr.ref.workspace && $0.ref.repo == pr.ref.repo && $0.pullRequest == nil && $0.branch != nil && $0.branch == pr.destination && $0.state.isFinished }.max { $0.createdAt < $1.createdAt }
+        }
         builds.onMyPipelineRunning = { [weak reviews] running in reviews?.setMyPipelineRunning(running) }
         reviews.start()
         // A session's folder is matched to one of my pull requests for the line under its row.
@@ -104,13 +118,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SetupWindowController.shared.vpn = vpn
         SetupWindowController.shared.reviews = reviews
         PRReviewWindowController.shared.reviews = reviews
+        // A reminder tells the user only; all it asks Bitbucket is whether its pull request is still open.
+        let reminders = Reminders.shared
+        reminders.isClosed = { [weak reviews] id in await reviews?.isClosed(id) }
+        reminders.describe = { [weak store, weak reviews] in ReminderLines.due($0, sessions: store, reviews: reviews, now: Date().timeIntervalSince1970).line }
+        reminders.onOpen = { [weak store] r in
+            switch r.kind {
+            case .pullRequest: PRReviewWindowController.shared.openPullRequest(id: r.key)
+            case .agent: if let s = store?.sessions.first(where: { $0.id == r.key }) { Jump.to(s) } else { DashboardController.shared.show(pane: .agents) }
+            }
+        }
         Notifier.shared.onReviewOpen = { id in PRReviewWindowController.shared.openPullRequest(id: id) }
+        Notifier.shared.onChecks = { DashboardController.shared.show(pane: .health) }
+        Notifier.shared.onLimit = { DashboardController.shared.show(pane: .usage) }
         releaseBoard.easBuilds = { [weak builds] in MainActor.assumeIsolated { builds?.eas.builds ?? [] } }
         releaseBoard.start()
         let boardModel = ReleaseBoardModel(board: releaseBoard, sessions: store, builds: builds, reviews: reviews, prod: prod)
-        boardModel.app.startSweep()
+        boardModel.launch.start()
         ReleaseBoardController.shared.configure(model: boardModel)
         controller = NotchController(store: store, builds: builds, prod: prod, machine: machine, vpn: vpn, reviews: reviews)
+        if let controller { StudioBench.runIfAsked(controller) }
         if let controller, !args.contains("--preview") { Hotkeys.shared.start(controller: controller, store: store) }
         if !args.contains("--preview") { Dictation.shared.start() }
         if !args.contains("--preview") {
@@ -119,6 +146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Another copy opened while this one runs asks this one to show the window (see below).
         DistributedNotificationCenter.default().addObserver(forName: showSetupNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { SetupWindowController.shared.show() }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: showDashboardNotification, object: nil, queue: .main) { note in
+            let pane = (note.object as? String).flatMap { DashPane(rawValue: $0) }
+            MainActor.assumeIsolated { ReleaseBoardController.shared.show(pane: pane) }
         }
         if firstLaunch { setup.show() } else if !args.contains("--preview") { setup.checkHookAtLaunch() }
     }
@@ -187,6 +218,9 @@ if let index = CommandLine.arguments.firstIndex(of: "--chat-title") {
     exit(0)
 }
 
+// Pictures, previews and checks never show or keep the user's own reminders.
+if CommandLine.arguments.contains(where: { $0.hasPrefix("--") && ["check", "render", "preview"].contains(where: $0.hasSuffix) }) { MainActor.assumeIsolated { Reminders.shared = Reminders(defaults: nil) } }
+
 // Dev checks of the pull-request data layer, never the app: `--pr-selfcheck`, `--pr-watch <s>`.
 PullRequestDev.runIfAsked(CommandLine.arguments)
 
@@ -200,6 +234,15 @@ if CommandLine.arguments.contains("--eas-updates-check") {
     for g in read.groups ?? [] { perBranch[g.branch, default: []].append(g.createdAt) }
     print("groups: \(read.groups?.count.description ?? "none read")")
     for (branch, list) in perBranch.sorted(by: { $0.key < $1.key }) { print("branch \(branch): \(list.count) groups, newest \(Int((Date().timeIntervalSince1970 - (list.max() ?? 0)) / 3600)) h ago") }
+    // Store submissions: counts per version, production builds only, and whether the read reached far enough.
+    let auth: EASGraphQL.Auth? = EASConfig.readToken().map { .token($0) } ?? EASConfig.cliSession().map { .session($0.secret) }
+    if let auth, case .success(let list) = EASGraphQL.list(auth: auth, limit: 20) {
+        let built = ReleaseBoardStore.builtVersions(EASBuild.production(list))
+        print("newest production builds: \(built.map { "\($0.platform) \($0.version)" }.joined(separator: ", "))")
+        let subs = ReleaseBoardStore.readEAS(ReleaseBoardStore.config(), built: built).submissions
+        print("production submissions: \(subs.map { "\($0.items.count), \($0.complete ? "complete" : "not complete")" } ?? "not read")")
+        for (v, n) in Dictionary(grouping: subs?.items ?? [], by: { "\($0.platform) \($0.version ?? "?") \($0.status)" }).sorted(by: { $0.key < $1.key }) { print("  \(v): \(n.count)") }
+    }
     if let eas = EASConfig.settings, let auth: EASGraphQL.Auth = EASConfig.readToken().map({ .token($0) }) ?? EASConfig.cliSession().map({ .session($0.secret) }) {
         let q = "query P($appId: String!) { app { byId(appId: $appId) { id updateBranchByName(name: \"production\") { id updates(offset: 0, limit: 5) { id group createdAt platform } } } } }"
         switch EASGraphQL.post(auth: auth, query: q, variables: ["appId": eas.projectId]) {
@@ -220,21 +263,37 @@ PRReviewDev.runIfAsked(CommandLine.arguments)
 
 // Dev check of Cursor's usage parsing and totals, never the app: `--cursor-usage-selfcheck`.
 CursorUsageSelfCheck.runIfAsked(CommandLine.arguments)
+CommandsTasksDump.runIfAsked(CommandLine.arguments)
 
 // Dev check of the Board's sorting, never the app: `--board-selfcheck`.
 BoardDev.runIfAsked(CommandLine.arguments)
 
 // Dev checks of the Datadog sign-in, never the app: `--datadog-auth <command>` (stub or probe).
 DatadogAuthDev.runIfAsked(CommandLine.arguments)
+// Dev check of the Linear sign-in and read against a stub, never the app: `--linear-auth <command>`.
+LinearAuthDev.runIfAsked(CommandLine.arguments)
+// Dev check of a renewal that ends after a sign-out or a new sign-in, against a stub, never the app: `--renewal-race`.
+RenewalRaceDev.runIfAsked(CommandLine.arguments)
 
 // Dev check of Prod's alerts (snapshot diffing, grouping, flapping), never the app: `--prod-alerts-selfcheck`.
 ProdAlertsCheck.runIfAsked(CommandLine.arguments)
 
-// Dev check of the collapsed strip's dots, words, widths, pet and calm gating, never the app: `--strip-selfcheck`.
-CollapsedStripSelfCheck.runIfAsked(CommandLine.arguments)
+// Dev check of the notch's rules (what needs you, hide, paging, words), never the app: `--notch-selfcheck`.
+NotchNowSelfCheck.runIfAsked(CommandLine.arguments)
+
+// Dev check of the alerts for agents that stand still, never the app: `--stop-watch-check`; `--stop-watch-bench` measures it.
+StopWatcherCheck.runIfAsked(CommandLine.arguments)
+RemindersCheck.runIfAsked(CommandLine.arguments)
+
+// Dev check of the notch's room (closed states, items, words, room for them, menu), never the app: `--studio-selfcheck`.
+StudioSelfCheck.runIfAsked(CommandLine.arguments)
 
 // Dev check of the dashboard window's full-screen flags, never shown: `--dashboard-window-check`.
 DashboardWindowCheck.runIfAsked(CommandLine.arguments)
+AgentsPageCheck.runIfAsked(CommandLine.arguments)
+BranchesPageCheck.runIfAsked(CommandLine.arguments)
+BranchesLive.runIfAsked(CommandLine.arguments)
+ReleasesPageCheck.runIfAsked(CommandLine.arguments)
 
 // Dev check of the Prod page (timeline, series, history, plan, links), never the app: `--prodpage-selfcheck`.
 ProdPageSelfCheck.runIfAsked(CommandLine.arguments)
@@ -242,11 +301,18 @@ ProdPageSelfCheck.runIfAsked(CommandLine.arguments)
 // Dev check of the per-session row features (context, failure, git, CI), never the app: `--session-selfcheck`.
 SessionFeaturesSelfCheck.runIfAsked(CommandLine.arguments)
 
+// Dev check of each chat's day (log, transcript, steps, waits, titles), never the app: `--day-history-selfcheck`;
+// `--day-history-bench` times this Mac's own day and prints counts only.
+DayHistorySelfCheck.runIfAsked(CommandLine.arguments)
+
 // Dev check of the link rule (schemes, hosts, encoded ids), never the app: `--link-selfcheck`.
 SafeLink.runIfAsked(CommandLine.arguments)
 
-// Dev check of which two status chips show, never the app: `--chips-selfcheck`.
-ChipPicker.runIfAsked(CommandLine.arguments)
+// Dev check that the Commands list masks secrets and its plain line holds none, never the app: `--commands-selfcheck`.
+CommandsSelfCheck.runIfAsked(CommandLine.arguments)
+
+// Dev check of the approval socket (prompt in, click out, replaced file healed), never the app: `--approvals-selfcheck`.
+ApprovalsSelfCheck.runIfAsked(CommandLine.arguments)
 
 // Dev check that a preview never reaches the Keychain, never the app: `--keychain-selfcheck`.
 KeychainGuard.runIfAsked(CommandLine.arguments)
@@ -382,6 +448,13 @@ if let index = CommandLine.arguments.firstIndex(of: "--setup-cli") {
 // Dictation's dev entry points (see DictationDebug.swift).
 DictationDebug.runIfAsked(CommandLine.arguments)
 
+// `--show-dashboard [pane]`: the running copy opens the dashboard on that pane; this process leaves.
+if let index = CommandLine.arguments.firstIndex(of: "--show-dashboard") {
+    let pane = index + 1 < CommandLine.arguments.count ? CommandLine.arguments[index + 1] : "overview"
+    DistributedNotificationCenter.default().postNotificationName(showDashboardNotification, object: pane, userInfo: nil, deliverImmediately: true)
+    exit(0)
+}
+
 // One copy at a time: a second launch (from a disk image, another folder, or a login item beside
 // a copy started by hand) asks the running one to show its setup window, then leaves. A clean
 // exit, so the login item does not restart it.
@@ -389,6 +462,20 @@ if !isPreviewRun, let bundleId = Bundle.main.bundleIdentifier,
    NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).contains(where: { $0.processIdentifier != getpid() }) {
     DistributedNotificationCenter.default().postNotificationName(showSetupNotification, object: nil, userInfo: nil, deliverImmediately: true)
     exit(0)
+}
+
+// The bundle check above sees only copies registered as apps: a bare binary run from a build folder has no
+// bundle id, passes it, and used to start a second app that took over the approvals socket (2026-12-12: every
+// prompt was then refused). A lock the running copy holds for its whole life stops that too. A dev run with a
+// socket of its own (CLAUDE_NOTCH_SOCKET) may run beside it.
+var singleCopyLock: Int32 = -1
+if !isPreviewRun, ProcessInfo.processInfo.environment["CLAUDE_NOTCH_SOCKET"] == nil {
+    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/notch").path
+    singleCopyLock = open(dir + "/ai-notch.lock", O_CREAT | O_RDWR, 0o600)
+    if singleCopyLock >= 0, flock(singleCopyLock, LOCK_EX | LOCK_NB) != 0 {
+        FileHandle.standardError.write(Data("AI Notch is already running; this copy leaves.\n".utf8))
+        exit(0)
+    }
 }
 
 MainActor.assumeIsolated {

@@ -147,10 +147,11 @@ enum PRBrief {
     static let lineLimit = 240
     static let commentLimit = 600
 
-    static func compose(_ pr: PullRequest, feedback: PRFeedbackData) -> String {
+    /// `kinds`: only these; nil for all the pull request has.
+    static func compose(_ pr: PullRequest, feedback: PRFeedbackData, kinds: [PRFeedbackKind]? = nil) -> String {
         var out = ["Pull request #\(pr.ref.id) \"\(pr.title)\" (\(pr.ref.repoKey)) needs your attention."]
         if let url = pr.url { out.append(url.absoluteString) }
-        for kind in pr.feedbackKinds {
+        for kind in kinds ?? pr.feedbackKinds {
             out.append("")
             switch kind {
             case .buildFailed:
@@ -202,6 +203,13 @@ enum PRDelivery: Equatable {
     static let copied = "Copied — paste it to the agent"
 }
 
+/// Where a failure stands that the notch's card can hand to its chat.
+enum HandOver: Equatable {
+    case ready, sending, sent
+    /// The chat's request ended first: the text is on the clipboard.
+    case copied
+}
+
 // MARK: Folder to branch and remote
 
 /// A session folder's Bitbucket repository ("workspace/repo"), checked-out branch and where its
@@ -221,8 +229,6 @@ struct SessionGit: Equatable, Sendable {
     var isDetached = false
     /// Whether git answered at all: a folder that is no repository has nothing to show.
     var isRepo = false
-    /// The folder is a linked git worktree, not the repository's main checkout.
-    var isLinkedWorktree = false
 
     /// The upstream is unknown only for a named branch that tracks nothing.
     var hasNoUpstream: Bool { isRepo && branch != nil && upstream == nil }
@@ -336,35 +342,15 @@ actor SessionGitSource {
         for folder in folders {
             if let hit = cache[folder], now - hit.at < Self.ttl { result[folder] = hit.git; continue }
             // One status call gives the branch, its upstream, ahead/behind and the changed files.
-            let status = await Self.git(folder, ["status", "--porcelain=v2", "--branch"])
-            let remotes = await Self.git(folder, ["config", "--get-regexp", #"^remote\..*\.url$"#])
+            let status = await Git.text(folder, ["status", "--porcelain=v2", "--branch"], timeout: 3)
+            let remotes = await Git.text(folder, ["config", "--get-regexp", #"^remote\..*\.url$"#], timeout: 3)
             var git = status.map(GitStatusParse.parse) ?? SessionGit()
             git.repo = remotes.flatMap(GitRemote.repo(fromConfig:))
-            git.isLinkedWorktree = WorkTree.info(of: folder)?.isLinked ?? false
             cache[folder] = (git, now)
             result[folder] = git
         }
         for key in cache.keys where !folders.contains(key) { cache[key] = nil }
         return result
-    }
-
-    private static func git(_ folder: String, _ arguments: [String]) async -> String? {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                process.arguments = ["-C", folder] + arguments
-                process.environment = ["GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin"]
-                let pipe = Pipe()
-                process.standardOutput = pipe
-                process.standardError = FileHandle.nullDevice
-                guard FileManager.default.fileExists(atPath: folder), (try? process.run()) != nil else { return continuation.resume(returning: nil) }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if process.isRunning { process.terminate() } }
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                continuation.resume(returning: process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil)
-            }
-        }
     }
 }
 
@@ -407,6 +393,8 @@ final class SessionPRStore: ObservableObject {
     @Published private(set) var notices: [String: String] = [:]
     /// Sessions whose brief is being read.
     @Published private(set) var sending: Set<String> = []
+    /// The failures handed over from the notch's card, by `FailedWork.mark`, with the chat that got each.
+    @Published private(set) var handed: [String: (state: HandOver, session: String)] = [:]
 
     /// Pull requests are on (builds.json); off clears every link. Git is asked either way: the
     /// row's branch, changes and CI mark need it too.
@@ -420,6 +408,9 @@ final class SessionPRStore: ObservableObject {
     var onWatched: ((Set<String>) -> Void)?
     /// Reads what the brief needs (the failed step's log, the new comments' text).
     var feedback: ((PullRequest, _ build: Bool, _ comments: Int) async -> PRFeedbackData)?
+
+    /// The self-check copies to one of its own.
+    var pasteboard = NSPasteboard.general
 
     private let source = SessionGitSource()
     private var sessions: [String: SessionState] = [:]
@@ -465,6 +456,13 @@ final class SessionPRStore: ObservableObject {
             out[agent.id] = SessionWork(dir: dir, git: git, start: gits[session.cwd])
         }
         return out
+    }
+
+    /// The self-check: chats on made-up branches, with git not asked.
+    func injectForCheck(_ list: [SessionState], gits: [String: SessionGit], mine: [PullRequest]) {
+        sessions = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        self.gits = gits; self.mine = mine; refreshing = true
+        enabled = true; relink(); takeBackUndelivered()
     }
 
     func setMine(_ prs: [PullRequest]) {
@@ -517,10 +515,27 @@ final class SessionPRStore: ObservableObject {
 
     // MARK: Send to agent
 
-    func send(_ session: SessionState) {
+    /// What the card of a failure offers: nil when no chat can take it now. Its chat must be Claude Code in the middle of a
+    /// request (the queue is read at its next step) and work on the pull request that failed.
+    func handOver(_ mark: String, pullRequest: String?, session id: String?) -> HandOver? {
+        if let was = handed[mark], was.session == id { return was.state }
+        guard let id, let session = sessions[id], let pr = linked[id], pr.id == pullRequest, pr.feedbackKinds.contains(.buildFailed), feedback != nil,
+              PRDelivery.route(isClaudeCode: AgentControls.kind(of: session) == .hooked, phase: session.phase) == .note else { return nil }
+        return .ready
+    }
+
+    /// The card's button: the failure and its log's end alone, through the same queue. A second click sends nothing.
+    func handOver(_ mark: String, to id: String) {
+        guard handed[mark]?.session != id, let session = sessions[id], !sending.contains(id) else { return }
+        send(session, failure: mark)
+    }
+
+    /// `failure`: only the failed build, for the card that names it.
+    func send(_ session: SessionState, failure: String? = nil) {
         guard let pr = linked[session.id], !sending.contains(session.id), let feedback else { return }
-        let kinds = pr.feedbackKinds
+        let kinds = failure == nil ? pr.feedbackKinds : pr.feedbackKinds.filter { $0 == .buildFailed }
         guard !kinds.isEmpty else { return }
+        if let failure { handed[failure] = (.sending, session.id) }
         var wantBuild = false
         var comments = 0
         for kind in kinds {
@@ -530,29 +545,32 @@ final class SessionPRStore: ObservableObject {
         sending.insert(session.id)
         Task {
             let data = await feedback(pr, wantBuild, comments)
-            let text = PRBrief.compose(linked[session.id] ?? pr, feedback: data)
+            // The card's words are about the pull request as it was clicked: a new run may have started since.
+            let text = PRBrief.compose(failure == nil ? linked[session.id] ?? pr : pr, feedback: data, kinds: failure == nil ? nil : kinds)
             sending.remove(session.id)
-            deliver(text, pullRequest: pr.ref.id, to: sessions[session.id] ?? session)
+            let queued = deliver(text, pullRequest: pr.ref.id, to: sessions[session.id] ?? session)
+            if let failure { handed[failure] = (queued ? .sent : .copied, session.id) }
         }
     }
 
-    private func deliver(_ text: String, pullRequest: Int, to session: SessionState) {
+    /// True when it waits for the agent's next step, false when it went to the clipboard.
+    private func deliver(_ text: String, pullRequest: Int, to session: SessionState) -> Bool {
         let route = PRDelivery.route(isClaudeCode: AgentControls.kind(of: session) == .hooked, phase: session.phase)
         switch route {
         case .note:
             if AgentControls.shared.queueFeedback(session, pullRequest: pullRequest, text) {
                 show(PRDelivery.sentNote, for: session.id)
-            } else {
-                copyAndJump(text, to: session)
+                return true
             }
-        case .clipboard:
-            copyAndJump(text, to: session)
+        case .clipboard: break
         }
+        copyAndJump(text, to: session)
+        return false
     }
 
     private func copyAndJump(_ text: String, to session: SessionState) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
         Jump.to(session)
         show(PRDelivery.copied, for: session.id)
     }
@@ -562,8 +580,9 @@ final class SessionPRStore: ObservableObject {
     private func takeBackUndelivered() {
         for session in sessions.values where session.phase == .idle && AgentControls.shared.hasFeedback(session) {
             guard let text = AgentControls.shared.takeFeedback(session) else { continue }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            for (mark, was) in handed where was.session == session.id && was.state == .sent { handed[mark] = (.copied, session.id) }
             show(PRDelivery.finishedFirst, for: session.id)
         }
     }

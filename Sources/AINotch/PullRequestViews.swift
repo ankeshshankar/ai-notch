@@ -7,14 +7,6 @@ import SwiftUI
 // review (plus the Board, in BoardViews). The PRs chip and its hover card open it, and a
 // session's link jumps to its row. The data is ReviewStore's.
 
-/// "2 mine · 1 to review · 3 quiet".
-@MainActor
-private func countsText(_ reviews: ReviewStore) -> String {
-    var parts = ["\(reviews.mine.count) mine", "\(reviews.toReview.count) to review"]
-    if reviews.quietCount > 0 { parts.append("\(reviews.quietCount) quiet") }
-    return parts.joined(separator: " · ")
-}
-
 /// A row's state at a glance: review requested (and by whom), approvals x/y, changes requested,
 /// new comments, the build as a dot, draft.
 struct PRStatusGlyphs: View {
@@ -37,14 +29,14 @@ struct PRStatusGlyphs: View {
                     .help("Changes requested by " + pr.changesRequestedBy.joined(separator: ", "))
             }
             if pr.newComments > 0 {
-                glyph("bubble.left.fill", "\(pr.newComments) new", compact ? Palette.ink3 : Palette.bitbucket)
+                glyph("bubble.left.fill", "\(pr.newComments) new", compact ? Palette.ink3 : Palette.ink2)
                     .help("\(pr.newComments) new comment\(pr.newComments == 1 ? "" : "s") since you last looked")
             }
             if let build = pr.build {
                 HStack(spacing: 3) {
                     Circle().fill(Self.color(build.state)).frame(width: 6, height: 6)
                     if build.state == .failed {
-                        Text("build failed").font(Typo.label(.medium)).foregroundStyle(Palette.failed)
+                        Text("build failed").font(Typo.body(.medium)).foregroundStyle(Palette.failed)
                     }
                 }
                 .fixedSize()
@@ -53,7 +45,7 @@ struct PRStatusGlyphs: View {
                 .accessibilityLabel("Build \(build.state.rawValue)")
             }
             if pr.isDraft {
-                Text("Draft").font(Typo.label(.medium)).foregroundStyle(Palette.ink3)
+                Text("Draft").font(Typo.body(.medium)).foregroundStyle(Palette.ink3)
             }
         }
         .lineLimit(1)
@@ -61,8 +53,8 @@ struct PRStatusGlyphs: View {
 
     private func glyph(_ icon: String, _ text: String, _ color: Color) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon).font(Typo.micro(.bold)).decorative()
-            Text(text).font(Typo.label(.medium).monospacedDigit())
+            Image(systemName: icon).font(Typo.label(.semibold)).decorative()
+            Text(text).font(Typo.body(.medium, digits: true))
         }
         .foregroundStyle(color)
         .fixedSize()
@@ -71,7 +63,7 @@ struct PRStatusGlyphs: View {
     static func color(_ state: BuildState) -> Color {
         switch state {
         case .failed: return Palette.failed
-        case .running, .queued: return Palette.claude
+        case .running, .queued: return Palette.running
         case .succeeded: return Palette.done
         default: return Palette.ink3
         }
@@ -85,7 +77,7 @@ struct PRMenu: View {
     var open: () -> Void
 
     var body: some View {
-        Button(reviews.isMuted(pr) ? "Unmute this PR" : "Mute this PR") { reviews.toggleMute(pr) }
+        Button(reviews.isMuted(pr) ? "Unmute this pull request" : "Mute this pull request") { reviews.toggleMute(pr) }
         Button("Mark seen") { reviews.markRowSeen(pr) }
         if PRReviewStore.supports(pr) {
             Divider()
@@ -106,218 +98,12 @@ struct PRMenu: View {
     }
 }
 
-/// The footer's PRs chip: opens the PRs panel; hover shows the counts, or why nothing is read
-/// (grey, never red).
-struct PRsChip: View {
-    @ObservedObject var reviews: ReviewStore
-    @ObservedObject var controller: NotchController
-    @ObservedObject var hover: HoverHub
-    static let zone = "prs-chip"
-    /// `--preview --prs-hover`: the card stays open, for a screenshot.
-    static let cardPinned = CommandLine.arguments.contains("--preview") && CommandLine.arguments.contains("--prs-hover")
-    @State private var chipHeight: CGFloat = 18
-
-    var body: some View {
-        let isOpen = controller.openPanel == NotchController.pullRequestsPanel
-        let quiet = reviews.isQuietSetup
-        let isHovered = hover.hovered == Self.zone || PRsChip.cardPinned
-        Button {
-            withAnimation(Motion.slide) {
-                controller.openPanel = isOpen ? nil : NotchController.pullRequestsPanel
-            }
-        } label: {
-            ViewThatFits(in: .horizontal) {
-                label(full: true, isOpen: isOpen, quiet: quiet)
-                label(full: false, isOpen: isOpen, quiet: quiet)
-            }
-            .foregroundStyle(isOpen ? Palette.onDone : quiet ? Palette.ink3 : Palette.ink2)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(isOpen ? Palette.done : Palette.chip))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .ax("Pull requests", value: quiet || reviews.attention.isEmpty ? "none need you" : PRCounts.text(need: reviews.attention.count, ready: reviews.waitingCount), selected: isOpen)
-        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
-            hover.zones[Self.zone] = frame
-            if chipHeight != frame.height { chipHeight = frame.height }
-        }
-        .onDisappear { hover.zones[Self.zone] = nil }
-        // The card floats above the chip, over the rows, without moving the layout.
-        .overlay(alignment: .bottomLeading) {
-            if isHovered {
-                VStack(alignment: .leading, spacing: 0) {
-                    PRsCard(reviews: reviews)
-                    Color.clear.frame(width: 1, height: chipHeight + 6)
-                }
-                .fixedSize()
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-        }
-        .animation(Motion.ease(0.12), value: isHovered)
-    }
-}
-
-extension PRsChip {
-    /// Compact: the mark and how many need you. Full: and "PRs".
-    fileprivate func label(full: Bool, isOpen: Bool, quiet: Bool) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "arrow.triangle.pull").font(Typo.caption(.semibold)).decorative()
-            if full { Text("PRs").font(Typo.label(.semibold)) }
-            if !quiet, !reviews.attention.isEmpty {
-                Text("\(reviews.attention.count)").font(Typo.caption(.bold).monospacedDigit())
-                    .foregroundStyle(isOpen ? Palette.done : Palette.onDone)
-                    .padding(.horizontal, 4).padding(.vertical, 0.5)
-                    .background(Capsule().fill(isOpen ? Palette.onDone : Palette.bitbucket))
-            }
-            if !quiet, reviews.waitingCount > 0 {
-                HStack(spacing: 2) {
-                    Image(systemName: "checkmark").font(Typo.micro(.bold)).decorative()
-                    Text("\(reviews.waitingCount)").font(Typo.caption(.bold).monospacedDigit())
-                }
-                .foregroundStyle(isOpen ? Palette.done : Palette.onDone)
-                .padding(.horizontal, 4).padding(.vertical, 0.5)
-                .background(Capsule().fill(isOpen ? Palette.onDone : Palette.done))
-                .help("\(reviews.waitingCount) with a finished review, ready for your decision")
-                .accessibilityHidden(true)
-            }
-        }
-        .lineLimit(1).fixedSize()
-        .help(quiet ? "" : PRCounts.text(need: reviews.attention.count, ready: reviews.waitingCount))
-    }
-}
-
-/// How the counts read: "25 need you, 3 ready for your decision".
+/// How the counts read: "25 pull requests to look at, 3 ready for your decision". Not "need you": that is the one
+/// shared number (`WorkCounts`), and this one also has the user's own with comments or conflicts in it.
 enum PRCounts {
+    static func look(_ count: Int) -> String { "\(count) pull request\(count == 1 ? "" : "s") to look at" }
     static func text(need: Int, ready: Int) -> String {
-        "\(need) need\(need == 1 ? "s" : "") you" + (ready > 0 ? ", \(ready) ready for your decision" : "")
-    }
-}
-
-/// What the PRs chip's hover shows.
-private struct PRsCard: View {
-    @ObservedObject var reviews: ReviewStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if let status = reviews.status {
-                Text("Pull requests · \(status.text)").font(Typo.body(.semibold)).foregroundStyle(Palette.ink2)
-                Text(status.help).font(Typo.label()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-                if !status.isSetup {
-                    Text(reviews.updatedAt > 0 ? "Last read \(ago(Date().timeIntervalSince1970 - reviews.updatedAt))" : "Not read yet")
-                        .font(Typo.label()).foregroundStyle(Palette.ink3)
-                }
-                if status.isSetup {
-                    Text("Setup → Builds has the steps; a new token is picked up on Check Again or when the notch opens.")
-                        .font(Typo.label()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-                }
-                if !reviews.requestSummary.isEmpty {
-                    Text("Requests: \(reviews.requestSummary)").font(Typo.label()).foregroundStyle(Palette.ink3)
-                }
-            } else {
-                Text("Pull requests · \(countsText(reviews))").font(Typo.body(.semibold)).foregroundStyle(Palette.ink)
-                Text(reviews.attention.isEmpty ? "Nothing needs you now." : PRCounts.text(need: reviews.attention.count, ready: reviews.waitingCount) + ".")
-                    .font(Typo.label()).foregroundStyle(Palette.ink2)
-                if reviews.updatedAt > 0 {
-                    Text("Read \(ago(Date().timeIntervalSince1970 - reviews.updatedAt)) · \(reviews.requestSummary)")
-                        .font(Typo.label()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-                }
-                Text("Click for all of them.").font(Typo.label()).foregroundStyle(Palette.ink3)
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .frame(width: 290, alignment: .leading)
-        .floatingCard(radius: 10)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.track, lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
-    }
-}
-
-/// The main view's right column: the pull requests that need you, as a short slice of the same
-/// rows the PRs panel lists (one row component); the rest is behind "+N more", which opens the panel.
-struct PullRequestsNeedYou: View {
-    @ObservedObject var reviews: ReviewStore
-    var controller: NotchController
-    var now: Double
-    var limit: Int
-    /// Its own title line, when pipelines share the column.
-    var header: Bool
-
-    /// How many rows the column shows: up to five, fewer when pipelines or sessions already fill it.
-    static func rowLimit(maxRows: Int, pipelineRows: Int, hasPipelines: Bool) -> Int {
-        guard hasPipelines else { return min(5, max(2, maxRows)) }
-        return min(5, max(2, maxRows - pipelineRows))
-    }
-
-    var body: some View {
-        let shown = Array(reviews.attention.prefix(max(1, limit)))
-        VStack(alignment: .leading, spacing: 8) {
-            if header {
-                HStack(spacing: 6) {
-                    Text("Pull requests").font(Typo.title(.semibold)).foregroundStyle(Palette.ink)
-                    Spacer(minLength: 4)
-                    Text("\(reviews.attention.count) need\(reviews.attention.count == 1 ? "s" : "") you")
-                        .font(Typo.label(.medium)).foregroundStyle(Palette.waiting).lineLimit(1)
-                        .help(PRCounts.text(need: reviews.attention.count, ready: reviews.waitingCount))
-                    PRRefreshButton(state: reviews.refresh, updatedAt: reviews.updatedAt, now: now) { reviews.refreshNow(repoKey: nil) }
-                }
-                .padding(.top, 4)
-            }
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, pr in
-                PRNeedRow(pr: pr, reviews: reviews, controller: controller, now: now, pinnedHover: index == 0 && PRRowActions.pinned)
-                    .transition(Motion.listRow)
-            }
-            .animation(Motion.spring(0.35, 0.85), value: shown.map(\.id))
-            if reviews.attention.count > shown.count {
-                Button {
-                    withAnimation(Motion.slide) { controller.openPanel = NotchController.pullRequestsPanel }
-                } label: {
-                    Text("+\(reviews.attention.count - shown.count) more").font(Typo.label()).foregroundStyle(Palette.ink3).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .ax("\(reviews.attention.count - shown.count) more pull requests", hint: "Opens the pull requests list")
-            }
-        }
-    }
-}
-
-/// One row of the main view's column: the click, the context menu and the hover actions.
-private struct PRNeedRow: View {
-    var pr: PullRequest
-    @ObservedObject var reviews: ReviewStore
-    var controller: NotchController
-    var now: Double
-    var pinnedHover: Bool
-
-    var body: some View {
-        let open = {
-            guard let url = pr.url else { return }
-            controller.collapse()
-            SafeLink.open(url, for: .bitbucket)
-        }
-        let key = "pr-need-" + pr.id
-        PRRowHover(key: key) { hovered in
-            ZStack(alignment: .bottomTrailing) {
-                Button {
-                    if PRReviewStore.supports(pr) {
-                        controller.collapse()
-                        PRReviewWindowController.shared.openPullRequest(id: pr.id)
-                    } else {
-                        open()
-                    }
-                } label: {
-                    PRPanelRowView(pr: pr, now: now, isMuted: reviews.isMuted(pr), isDetailed: false, merge: nil, stage: reviews.stages[pr.id], review: reviews.autoReview)
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(RowButtonStyle(hoverKey: key))
-                .help(PRReviewStore.supports(pr) ? "Open the review" : "Open on bitbucket.org")
-                .contextMenu { PRMenu(pr: pr, reviews: reviews, open: open) }
-
-                if hovered || pinnedHover {
-                    PRRowActions(pr: pr, reviews: reviews, stage: reviews.stages[pr.id], controller: controller).padding(6)
-                }
-            }
-        }
+        look(need) + (ready > 0 ? ", \(ready) ready for your decision" : "")
     }
 }
 
@@ -327,7 +113,6 @@ struct PullRequestsPanel: View {
     @ObservedObject var reviews: ReviewStore
     @ObservedObject var controller: NotchController
     var now: Double
-    var isWide: Bool
     @State private var detailId: String?
     @State private var merge: [String: MergeState] = [:]
     /// The row a session's link asked for: ringed for a moment.
@@ -348,42 +133,28 @@ struct PullRequestsPanel: View {
         guard let id = controller.focusedPullRequest else { return }
         controller.focusedPullRequest = nil
         guard let pr = (reviews.mine + reviews.toReview).first(where: { $0.id == id }) else { return }
-        withAnimation(Motion.slide) { detailId = id; highlighted = id }
+        withAnimation(Motion.reshape) { detailId = id; highlighted = id }
         if merge[id] == nil || merge[id] == .unknown { loadMerge(pr) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { withAnimation(Motion.slide) { proxy.scrollTo(id, anchor: .center) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { withAnimation(Motion.reshape) { proxy.scrollTo(id, anchor: .center) } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { if highlighted == id { withAnimation(Motion.ease(0.3)) { highlighted = nil } } }
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: NotchSize.section) {
             HStack(spacing: 6) {
-                Text("Pull requests").font(Typo.label(.semibold)).foregroundStyle(Palette.bitbucket)
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(Palette.bitbucketHue.opacity(0.16)))
-                InfoMark(text: about)
                 if let status = reviews.status {
-                    Text(status.text).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1)
+                    Text(status.text).font(Typo.subtitle()).foregroundStyle(Palette.ink3).lineLimit(1)
                     InfoMark(text: status.help)
+                } else if !reviews.attention.isEmpty {
+                    Text(PRCounts.look(reviews.attention.count)).font(Typo.subtitle(.medium)).foregroundStyle(Palette.waiting)
                 }
+                InfoMark(text: about)
                 Spacer()
                 PRRefreshButton(state: reviews.refresh, updatedAt: reviews.updatedAt, now: now, showsLabel: true) { reviews.refreshNow(repoKey: nil) }
-                if reviews.status == nil, !reviews.attention.isEmpty {
-                    Text("\(reviews.attention.count) need\(reviews.attention.count == 1 ? "s" : "") you")
-                        .font(Typo.label(.medium)).foregroundStyle(Palette.waiting)
-                }
             }
-            if isWide {
-                HStack(alignment: .top, spacing: 12) {
-                    group("Mine", reviews.mine)
-                    group("To review", reviews.toReviewSorted)
-                }
-            } else {
-                group("Mine", reviews.mine)
-                group("To review", reviews.toReviewSorted)
-            }
+            group("Mine", reviews.mine)
+            group("To review", reviews.toReviewSorted)
         }
-        .padding(10)
-        .panelCard()
     }
 
     private var about: String {
@@ -391,14 +162,19 @@ struct PullRequestsPanel: View {
     }
 
     private func group(_ title: String, _ prs: [PullRequest]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("\(title) · \(prs.count)").font(Typo.caption(.semibold)).foregroundStyle(Palette.ink3)
-            if prs.isEmpty {
-                Text(reviews.status == nil ? "None open" : "—").font(Typo.body()).foregroundStyle(Palette.ink3)
-                    .padding(.vertical, 2)
+        VStack(alignment: .leading, spacing: 4) {
+            PanelTitle(text: title, count: prs.count)
+            if prs.isEmpty { Text(reviews.status == nil ? "None open" : "—").font(Typo.title()).foregroundStyle(Palette.ink3).frame(height: 28) }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(prs) { pr in
+                    VStack(alignment: .leading, spacing: 0) {
+                        if pr.id != prs.first?.id { PanelLine() }
+                        row(pr)
+                    }
+                    .transition(Motion.listRow)
+                }
             }
-            ForEach(prs) { pr in row(pr).transition(Motion.listRow) }
-                .animation(Motion.spring(0.35, 0.85), value: prs.map(\.id))
+            .animation(Motion.reshape, value: prs.map(\.id))
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -425,7 +201,7 @@ struct PullRequestsPanel: View {
         ZStack(alignment: .bottomTrailing) {
             Button(action: click) {
                 PRPanelRowView(pr: pr, now: now, isMuted: reviews.isMuted(pr), isDetailed: isOpen, merge: merge[pr.id], stage: reviews.stages[pr.id], review: reviews.autoReview)
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(RowButtonStyle(hoverKey: key))
             .help(PRReviewStore.supports(pr) ? "Open the review" : "Open on bitbucket.org")
@@ -434,24 +210,17 @@ struct PullRequestsPanel: View {
             HStack(spacing: 6) {
             if hovered || (PRRowActions.pinned && reviews.toReviewSorted.first?.id == pr.id), !isOpen { PRRowActions(pr: pr, reviews: reviews, stage: reviews.stages[pr.id], controller: controller) }
             Button {
-                withAnimation(Motion.slide) { detailId = isOpen ? nil : pr.id }
+                withAnimation(Motion.reshape) { detailId = isOpen ? nil : pr.id }
                 if !isOpen, merge[pr.id] == nil || merge[pr.id] == .unknown { loadMerge(pr) }
             } label: {
-                HStack(spacing: 3) {
-                    Text(isOpen ? "Less" : "Details").font(Typo.label(.medium))
-                    Image(systemName: isOpen ? "chevron.up" : "chevron.down").font(Typo.micro(.bold)).decorative()
-                }
-                .foregroundStyle(Palette.ink2)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Palette.chip))
-                .contentShape(Capsule())
+                MoreWords(text: isOpen ? "Less" : "Details", open: isOpen)
             }
             .buttonStyle(.plain)
             .ax(isOpen ? "Hide details" : "Show details", value: pr.title)
             }
-            .padding(6)
+            .padding(.bottom, 2)
         }
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.bitbucket, lineWidth: highlighted == pr.id ? 2 : 0).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: NotchSize.control, style: .continuous).strokeBorder(Palette.ink, lineWidth: highlighted == pr.id ? 1.5 : 0).padding(.horizontal, -8).allowsHitTesting(false))
         }
         }
         .id(pr.id)
@@ -468,14 +237,13 @@ struct PullRequestsPanel: View {
     }
 }
 
-/// A row of the PRs panel: repo #id and one status badge, the full title (two lines), then who and
-/// what at a glance (author, approvals, new comments, build, age); with Details, the rest.
+/// A row of the pull requests panel, two lines: the title and one status badge, then which one it is and what is on it
+/// at a glance (repository and number, author, approvals, new comments, build, age); with Details, the rest.
 struct PRPanelRowView: View {
     var pr: PullRequest
     var now: Double
     var isMuted: Bool
     var isDetailed: Bool
-    @Environment(\.notchGlass) private var glass
     var merge: PullRequestsPanel.MergeState?
     /// Where a pull request I review stands (nil on mine).
     var stage: PRStage? = nil
@@ -488,24 +256,24 @@ struct PRPanelRowView: View {
         let queue = record?.phase == .queued ? (review?.queueView(for: pr) ?? .plain) : .plain
         let badge = PRBadge.make(pr: pr, stage: stage, record: record, now: now, progress: record?.phase == .reviewing ? progress.progress[pr.ref.key] : nil, queue: queue)
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(verbatim: pr.ref.label).font(Typo.label(.semibold)).foregroundStyle(Palette.ink2)
-                    .lineLimit(1).truncationMode(.tail)
-                if isMuted {
-                    Image(systemName: "bell.slash").font(Typo.caption()).foregroundStyle(Palette.ink3).help("Muted").accessibilityLabel("Muted")
-                }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // Nothing waits on you there: a step quieter. Details shows the whole title.
+                Text(pr.title).font(Typo.title(.medium)).foregroundStyle(waits && !isMuted ? Palette.ink : Palette.ink2)
+                    .lineLimit(isDetailed ? nil : 1).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 if let badge { PRBadgeView(badge: badge).layoutPriority(1) }
             }
-            Text(pr.title).font(Typo.subtitle(.medium)).foregroundStyle(Palette.ink)
-                .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
+                Text(verbatim: pr.ref.label).font(Typo.body(digits: true)).foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
+                if isMuted {
+                    Image(systemName: "bell.slash").font(Typo.label()).foregroundStyle(Palette.ink3).help("Muted").accessibilityLabel("Muted")
+                }
                 if pr.role == .reviewing {
-                    Text(pr.author.name).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.tail)
+                    Text(pr.author.name).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.tail)
                 }
                 PRStatusGlyphs(pr: pr, compact: pr.role == .reviewing).layoutPriority(1)
                 if pr.updatedAt > 0 {
-                    Text(ago(now - pr.updatedAt)).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1).fixedSize()
+                    Text(ago(now - pr.updatedAt)).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1).fixedSize()
                         .layoutPriority(1)
                 }
                 Spacer(minLength: 0)
@@ -513,12 +281,10 @@ struct PRPanelRowView: View {
             .padding(.trailing, 64)
             if isDetailed {
                 details
-                Color.clear.frame(height: 16)
+                Color.clear.frame(height: 20)
             }
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(waits && !isMuted ? glass.color(Palette.card) : glass.color(Palette.card).opacity(0.6)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(glass.color(Palette.hairline), lineWidth: 1))
+        .padding(.vertical, 8)
         .reviewProgress(record: record, folder: record.flatMap { review?.folder(for: $0) })
     }
 
@@ -558,15 +324,15 @@ struct PRPanelRowView: View {
         return VStack(alignment: .leading, spacing: 3) {
             ForEach(rows, id: \.0) { row in
                 HStack(alignment: .top, spacing: 8) {
-                    Text(row.0).font(Typo.label(.semibold)).foregroundStyle(Palette.ink3).frame(width: 52, alignment: .leading)
-                    Text(row.1).font(Typo.label()).foregroundStyle(row.2).fixedSize(horizontal: false, vertical: true)
+                    Text(row.0).font(Typo.body()).foregroundStyle(Palette.ink3).frame(width: 56, alignment: .leading)
+                    Text(row.1).font(Typo.body()).foregroundStyle(row.2).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-        .padding(7)
+        .padding(.horizontal, 12).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
-        .padding(.top, 3)
+        .background(NotchInk().raised, in: .rect(cornerRadius: NotchSize.control, style: .continuous))
+        .padding(.top, 4)
     }
 
     /// "minimum_approvals" → "minimum approvals".
@@ -587,44 +353,34 @@ struct SessionPRLine: View {
     var body: some View {
         let tone = PRLine.tone(pr)
         let color: Color = tone == .bad ? Palette.failed : tone == .attention ? Palette.waiting : tone == .good ? Palette.done : Palette.ink3
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Button {
                 // Jumps to the pull request's row in the PRs section; the row opens it on the web.
-                withAnimation(Motion.slide) {
+                withAnimation(Motion.reshape) {
                     controller.focusedPullRequest = pr.id
                     controller.openPanel = NotchController.pullRequestsPanel
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.pull").font(Typo.micro(.semibold)).decorative()
-                    Text(PRLine.text(pr)).font(Typo.label(.medium)).lineLimit(1).truncationMode(.tail)
+                    Image(systemName: "arrow.triangle.pull").font(Typo.label(.semibold)).decorative()
+                    Text(PRLine.text(pr)).font(Typo.body(.medium)).lineLimit(1).truncationMode(.tail)
                 }
-                .foregroundStyle(color)
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(Capsule().fill(Palette.chip))
-                .contentShape(Capsule())
+                .foregroundStyle(color).frame(height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("\(pr.title). Shows it in the pull requests list.")
             .ax("Pull request \(pr.ref.id)", value: PRLine.text(pr), hint: "Shows it in the pull requests list")
             if let notice = links.notices[session.id] {
-                Text(notice).font(Typo.label(.medium)).foregroundStyle(Palette.done).lineLimit(1).truncationMode(.tail)
+                Text(notice).font(Typo.body(.medium)).foregroundStyle(Palette.done).lineLimit(1).truncationMode(.tail)
             } else if !pr.feedbackKinds.isEmpty {
                 Button { links.send(session) } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: links.sending.contains(session.id) ? "ellipsis" : "paperplane").font(Typo.micro(.semibold)).decorative()
-                        Text("Send to agent").font(Typo.label(.medium)).lineLimit(1)
-                    }
-                    .foregroundStyle(Palette.ink2)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Capsule().fill(Palette.chip))
-                    .contentShape(Capsule())
+                    Label("Send to agent", systemImage: links.sending.contains(session.id) ? "ellipsis" : "paperplane")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchGlass()).controlSize(.small)
                 .disabled(links.sending.contains(session.id))
                 .help(session.phase != .idle && AgentControls.kind(of: session) == .hooked
                       ? "Reads the failed build's log and the new comments and hands them to Claude as a note for its next step."
-                      : "Reads the failed build's log and the new comments and copies them as a short brief; the session's window comes forward to paste it into.")
+                      : "Reads the failed build's log and the new comments and copies them as a short brief; the chat's window comes forward to paste it into.")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -665,12 +421,12 @@ struct PRBadge: Equatable {
                 text = comments > 0 ? "Ready · \(comments) comment\(comments == 1 ? "" : "s")" : "Ready · Approve"
             }
             let what = verdict == .approve ? "Claude would approve" : "Claude would request changes"
-            return PRBadge(text: text, symbol: verdict == .approve ? "checkmark.seal" : "xmark.seal", color: followUp ? Palette.bitbucket : tone,
+            return PRBadge(text: text, symbol: verdict == .approve ? "checkmark.seal" : "xmark.seal", color: followUp ? Palette.running : tone,
                            help: "\(followUp ? "The follow-up review is done" : "The review is done"): \(what)" + (comments > 0 ? ", \(findings.text)" : "") + ". Nothing is posted until you decide.")
         case .reviewing(let followUp, let since):
             if record?.phase == .queued {
                 if case .previousRunning(_, let restarts) = queue, let text = queue.previousCommitText {
-                    return PRBadge(text: text, symbol: "ellipsis", color: Palette.claude, help: ReviewQueueRules.newCommitLine(newHead: record?.head ?? "", restarts: restarts))
+                    return PRBadge(text: text, symbol: "ellipsis", color: Palette.running, help: ReviewQueueRules.newCommitLine(newHead: record?.head ?? "", restarts: restarts))
                 }
                 return PRBadge(text: "Queued", symbol: "clock", color: Palette.ink3, help: queue.behindText ?? "Waits for the review in progress; one runs at a time.")
             }
@@ -684,10 +440,10 @@ struct PRBadge: Equatable {
                 let suffix = progress.suffix(elapsed: since.map { max(0, now - $0) })
                 if !suffix.isEmpty { age = " · " + suffix }
             }
-            return PRBadge(text: (followUp ? "Follow-up" : "Reviewing") + age, symbol: "ellipsis", color: Palette.claude,
+            return PRBadge(text: (followUp ? "Follow-up" : "Reviewing") + age, symbol: "ellipsis", color: Palette.running,
                            help: followUp ? "Claude is checking the new commits against the earlier findings." : "Claude is reviewing this pull request (read only).")
         case .newCommits:
-            return PRBadge(text: "Follow-up · new commits", symbol: "arrow.triangle.2.circlepath", color: Palette.bitbucket,
+            return PRBadge(text: "Follow-up · new commits", symbol: "arrow.triangle.2.circlepath", color: Palette.running,
                            help: "New commits since your decision. Open it to run a follow-up review.")
         case .asked:
             if record?.phase == .failed { return PRBadge(text: "Review failed", symbol: "exclamationmark.triangle", color: Palette.failed, help: record?.error ?? "The review did not finish.") }
@@ -709,12 +465,10 @@ struct PRBadgeView: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: badge.symbol).font(Typo.micro(.bold)).decorative()
-            Text(badge.text).font(Typo.label(.semibold)).lineLimit(1)
+            Image(systemName: badge.symbol).font(Typo.label(.semibold)).decorative()
+            Text(badge.text).font(Typo.body(.medium, digits: true)).lineLimit(1)
         }
         .foregroundStyle(badge.color)
-        .padding(.horizontal, 6).padding(.vertical, 1.5)
-        .background(Capsule().fill(badge.color.opacity(0.14)))
         .fixedSize()
         .help(badge.help)
         .accessibilityElement(children: .ignore)
@@ -788,20 +542,20 @@ struct PRRowActions: View {
                 }
             }
         }
-        .padding(.horizontal, 4).padding(.vertical, 2)
-        .background(Capsule().fill(Palette.card))
-        .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+        .background(Color(nsColor: Palette.graphiteNS), in: .rect(cornerRadius: 6, style: .continuous))
         .onAppear { if supports { auto.refreshWriteToken() } }
     }
 
     private func button(_ symbol: String, _ label: String, _ help: String, tint: Color = Palette.ink2, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(Typo.caption(.bold)).foregroundStyle(tint)
-                .frame(width: 22, height: 20)
-                .background(Capsule().fill(Palette.chip))
-                .contentShape(Capsule())
+        NotchHover(key: "pr:\(label):\(pr.id)") { over in
+            Button(action: action) {
+                Image(systemName: symbol).font(Typo.body(.medium)).foregroundStyle(tint)
+                    .frame(width: 24, height: 24)
+                    .background(over ? NotchInk().pressed : NotchInk().hover, in: .rect(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .help(help)
         .ax(label, value: "\(pr.ref.repo) \(pr.ref.id)", hint: help)
     }
@@ -826,19 +580,19 @@ struct PRRefreshButton: View {
         let help = [state.help(cooldown: state.cooling), state.refreshing || state.note != nil ? nil : updated].compactMap { $0 }.joined(separator: " · ")
         HStack(spacing: 4) {
             if showsLabel, let updated, state.note == nil {
-                Text(updated).font(Typo.label()).foregroundStyle(Palette.ink3).lineLimit(1)
+                Text(updated).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1)
             } else if showsLabel, let note = state.note {
-                Text(note).font(Typo.label()).foregroundStyle(Palette.waiting).lineLimit(1)
+                Text(note).font(Typo.body()).foregroundStyle(Palette.waiting).lineLimit(1)
             }
             Button(action: action) {
                 ZStack {
                     if state.spinning {
-                        Spinner(color: adaptiveNS(light: gray(0, 0.58), dark: gray(1, 0.5)), size: 10)
+                        Spinner(color: adaptiveNS(light: gray(0, 0.58), dark: gray(1, 0.5)), size: 11)
                     } else {
-                        Image(systemName: "arrow.clockwise").font(Typo.micro(.bold)).foregroundStyle(state.cooling ? Palette.ink3.opacity(0.5) : Palette.ink3)
+                        Image(systemName: "arrow.clockwise").font(Typo.label(.semibold)).foregroundStyle(state.cooling ? Palette.ink3.opacity(0.5) : Palette.ink3)
                     }
                 }
-                .frame(width: 18, height: 18).contentShape(Rectangle())
+                .frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(state.spinning || state.cooling)

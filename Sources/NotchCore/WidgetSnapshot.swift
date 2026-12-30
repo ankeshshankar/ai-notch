@@ -31,9 +31,12 @@ public struct WidgetSnapshot: Codable, Sendable {
         public var context: Int?
         /// The last turn ended on an API error (absent from an older app).
         public var failed: Bool?
+        /// The folder the session started in, when it acts in another repository than `project` (absent from an older app).
+        public var startedIn: String?
 
         public init(id: String, project: String, title: String? = nil, phase: String, detail: String, model: String?, isCursor: Bool, turnStartedAt: Double?, agents: Int,
-                    context: Int? = nil, failed: Bool? = nil) {
+                    context: Int? = nil, failed: Bool? = nil, startedIn: String? = nil) {
+            self.startedIn = startedIn
             self.id = id
             self.project = project
             self.title = title

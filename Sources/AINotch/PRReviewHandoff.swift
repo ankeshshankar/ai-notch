@@ -102,7 +102,7 @@ final class PRHandoff: ObservableObject {
     }
 }
 
-/// The "Copy for chat" button and its notice.
+/// The "Copy" button and its notice.
 struct PRCopyForChat: View {
     @ObservedObject var handoff: PRHandoff
     @ObservedObject var store: PRReviewStore
@@ -114,7 +114,7 @@ struct PRCopyForChat: View {
     var body: some View {
         let enabled = ReviewHandoff.canCopy(cards: cards, others: handoff.others) && !handoff.loading
         HStack(spacing: 8) {
-            Button(handoff.loading ? "Copying\u{2026}" : "Copy for chat", systemImage: "doc.on.clipboard") { copy() }
+            Button(handoff.loading ? "Copying\u{2026}" : "Copy", systemImage: "doc.on.clipboard") { copy() }
                 .disabled(!enabled)
                 .help("Writes the findings still to fix and the open comments of others to one file, and copies one line that points at it. Paste it in the chat where you build this. \u{2318}\u{21E7}C")
             if let notice = handoff.notice {
@@ -138,7 +138,7 @@ struct PROthersSection: View {
             HStack(spacing: 8) {
                 Text("Comments from others").font(.headline)
                 if handoff.loaded && !handoff.others.open.isEmpty { Text("\(handoff.others.open.count) open").foregroundStyle(.secondary) }
-                InfoMark(text: "Open comments on this pull request from other people and bots, with their replies. They go into the file Copy for chat writes. View only: nothing is posted or resolved from here.")
+                InfoMark(text: "Open comments on this pull request from other people and bots, with their replies. They go into the file Copy writes. View only: nothing is posted or resolved from here.")
                 Spacer(minLength: 0)
                 Button(handoff.loading ? "Reading\u{2026}" : "Refresh", systemImage: "arrow.clockwise") { handoff.load(folder: folder) }
                     .disabled(handoff.loading)

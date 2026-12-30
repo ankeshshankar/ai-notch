@@ -93,15 +93,13 @@ public struct ReviewerRowInfo: Sendable, Equatable {
 /// What the headless run is doing right now, from the session state the notch's hook keeps.
 public struct ReviewActivity: Sendable, Equatable {
     public var tool: String?
-    public var agentTool: String?
     public var agentsRunning: Int
-    public var toolCount: Int
     public var updatedAt: Double
     /// The run's transcript, where its reviewers' own files are found beside it.
     public var transcript: String?
 
-    public init(tool: String? = nil, agentTool: String? = nil, agentsRunning: Int = 0, toolCount: Int = 0, updatedAt: Double = 0, transcript: String? = nil) {
-        self.tool = tool; self.agentTool = agentTool; self.agentsRunning = agentsRunning; self.toolCount = toolCount; self.updatedAt = updatedAt; self.transcript = transcript
+    public init(tool: String? = nil, agentsRunning: Int = 0, updatedAt: Double = 0, transcript: String? = nil) {
+        self.tool = tool; self.agentsRunning = agentsRunning; self.updatedAt = updatedAt; self.transcript = transcript
     }
 
     /// A tool's name in plain words.
@@ -129,8 +127,7 @@ public struct ReviewActivity: Sendable, Equatable {
             let name = ((object["current"] as? [String: Any])?["name"] as? String)
                 ?? running.compactMap { ($0["current"] as? [String: Any])?["name"] as? String }.first
                 ?? ((object["lastTool"] as? [String: Any])?["name"] as? String)
-            let found = ReviewActivity(tool: name, agentTool: running.compactMap { ($0["current"] as? [String: Any])?["name"] as? String }.first,
-                                       agentsRunning: running.count, toolCount: object["toolCount"] as? Int ?? 0,
+            let found = ReviewActivity(tool: name, agentsRunning: running.count,
                                        updatedAt: object["updatedAt"] as? Double ?? 0,
                                        transcript: object["transcriptPath"] as? String)
             if best == nil || found.updatedAt > best!.updatedAt { best = found }

@@ -1,20 +1,32 @@
 # AI Notch
 
-A macOS app that shows your coding agents' sessions in the MacBook notch, and lets you answer their
-permission prompts from there.
+A macOS app that shows your coding agents at work in the MacBook notch. When one needs you, you answer
+from there.
 
 [![AI Notch promo video](docs/media/ai-notch-promo.gif)](docs/media/ai-notch-promo.mp4)
 
-Click the preview to play the full video.
+Click the preview to play the full video (35 seconds, no sound). Everything on this page is shown with made-up data.
+
+| The notch, when an agent asks | Today |
+| --- | --- |
+| ![The open notch with a question from an agent](docs/media/notch.jpg) | ![Today: a street with a house for each agent](docs/media/today.jpg) |
+| **Branches** | **Usage** |
+| ![Branches: how a chat split its work](docs/media/branches.jpg) | ![Usage: tokens by day, chat, repository and model](docs/media/usage.jpg) |
 
 ## What it does
 
-- **Sessions and approvals.** Hover the notch to see every open session in VS Code, Cursor and the
-  terminal: title, model, state, current tool and subagents. Click a row to jump to its window.
-  Answer Claude Code's permission prompts and questions from the notch.
+- **Sessions and approvals.** Hover the notch and it opens into a small room: each agent is a character at its own lamp,
+  and the one that needs you comes to the front with its question. Answer Claude Code's permission prompts and
+  questions there. The Agents list has every open session in VS Code, Cursor and the terminal, with its title, model,
+  state, current tool and subagents; a click jumps to its window.
   [Details](docs/GUIDE.md#permission-prompts-and-questions)
-- **Tokens, cost and limits.** Tokens and cost per day and model, your plan limits and burn rate,
-  and the lines of code Claude Code wrote. [Details](docs/GUIDE.md#tokens-and-cost)
+- **Stuck-agent alerts.** An agent that has waited for your answer, or has been quiet with nothing running, for 10
+  minutes is told once: the notch opens with one sentence, or a notification comes while the screen is locked. Setup →
+  Alerts and sounds turns it off and sets the minutes. [Details](docs/GUIDE.md#stuck-agent-alerts)
+- **Remind me.** Point at a pull request or an agent and pick 30 minutes, 2 hours or tomorrow morning. At that time it
+  is in the notch and on Today with **Done**. It tells only you. [Details](docs/GUIDE.md#remind-me)
+- **Tokens, cost and limits.** Tokens or cost, with one switch, by day, chat, repository, model and tool; your plan
+  limits and burn rate; and the lines of code Claude Code wrote. [Details](docs/GUIDE.md#tokens-and-cost)
   ([limits](docs/GUIDE.md#limits-burn-rate-and-the-prompt-cache))
 - **Builds and pipelines.** EAS builds and Bitbucket Pipelines runs as they queue, run and finish.
   [Details](docs/GUIDE.md#builds-and-pipelines)
@@ -24,20 +36,21 @@ Click the preview to play the full video.
   - *Runs.* Each run of a head is kept in `runs/<n>/`; cards are rebuilt from the latest full run and keep your on/off choices.
   - *Lessons.* A card you switch off, a reply you agree with, or a comment from someone else we missed becomes a proposal; only one you approve is added to the skill's `lessons.md`.
   [Details](docs/GUIDE.md#pull-requests)
-- **Dashboard.** A full-screen window with a sidebar: Prod (overview, alerts, ship, app, release) and Work
-  (overview, pull requests, agents, usage). Pull request review is inside Work › Pull requests; there is no
+- **Dashboard.** A window with seven pages: Today, Agents, Pull requests, Releases, Production (with alerts and
+  app), Issues and Usage. Pull request review is inside Pull requests; there is no
   separate review window. A running review shows its live progress there (steps, reviewer tiles, file map,
-  one lane per agent), and the notch lists it under "Reviewing" with a "Review 6/18" chip on the closed strip.
+  one lane per agent), and the open notch says "Review 6/18" at its top.
   Shortcuts: ⌘/ lists them, ⌘K switches pull request, ⌘⇧B reviews a branch.
   [Details](docs/GUIDE.md#dashboard)
-- **Prod health and the Prod page.** Datadog monitors and incidents in a footer chip, with a Prod
-  page and a deploy check. [Health](docs/GUIDE.md#prod-health-datadog),
-  [Prod page](docs/GUIDE.md#prod-page)
+- **Production.** Datadog monitors and incidents in the open notch's window, with a page, a red name beside the notch for new alerts and a
+  deploy check. [Health](docs/GUIDE.md#production-health-datadog),
+  [Production panel](docs/GUIDE.md#production-panel)
 - **Machine guard.** Free memory and the dev processes holding it, with a button to close idle
   ones. [Details](docs/GUIDE.md#machine-guard)
-- **VPN.** Connect your OpenVPN profiles from the notch, with nothing else to install.
+- **VPN.** Connect your OpenVPN profiles from the notch, with nothing else to install. It can send only the hosts you
+  list through the VPN and leave the rest on your normal network.
   [Details](docs/GUIDE.md#vpn-openvpn)
-- **Dictation (new in 0.9.0).** Hold a key, talk, let go: the words are typed into the app you are
+- **Dictation.** Hold a key, talk, let go: the words are typed into the app you are
   in. Off until you turn it on. [Details](docs/GUIDE.md#dictation)
 - **Keep awake.** The Mac stays awake while a session works.
   [Details](docs/GUIDE.md#keeping-the-mac-awake)
@@ -50,38 +63,22 @@ The full guide, with every setting and limit, is [docs/GUIDE.md](docs/GUIDE.md).
 
 ### Dashboard
 
-The **App** pane (Prod) shows how your app is doing, the old app (events from `posthog-flutter`) and the new app
-(events from `posthog-react-native`) side by side: daily,
-weekly and monthly active users, DAU/MAU, crash-free users, share on the latest version, active users per day
-with the lifecycle split, users by build (long tail lumped), new build pickup by day, health by version, speed
-of the new app (EAS observe through `npx eas-cli@27.11.0`, the global eas-cli is too old) and key flows.
-PostHog is read with "Sign in with PostHog" (Setup, Effects, PostHog row: OAuth in the browser with dynamic
-client registration, PKCE S256 and a loopback redirect, scopes `feature_flag:read openid project:read
-query:read`; tokens and the client in Keychain `ai-notch.posthog`, account `oauth`, renewed automatically; logic
-in `Sources/BoardCore/PostHogOAuth.swift`, tested) or, as a fallback, a pasted personal key (same service,
-account `api-key`). HogQL and lifecycle queries, aggregates only; neither shows "Sign in". Crashes: the old app's fatal `app_crash` reports (severity critical); the new app's crash
-rate from EAS update insights. API errors per version are not shown: backend logs carry no app version. It polls
-only while the tab is open plus one refresh every 30 minutes, and caches the last answers in
-`~/.claude/notch/app-tab-cache.json`.
+A normal window with its pages in a bar at the top (⌘1 to ⌘7), opened with **⌃⌥B** or a quick **four-finger tap** on
+the trackpad (Setup → General switches the tap off; it uses the private MultitouchSupport framework through
+`dlopen` and falls back to the shortcut alone if it cannot load; a four-finger swipe or pinch never counts).
+The same trigger or ⌘W closes it. It opens on Today:
 
-A full-screen dashboard over the active screen (dark glass over a dimmed, blurred desktop), opened with
-**⌃⌥B** or a quick **four-finger tap** on the trackpad (Setup → Effects switches the tap off; it uses
-the private MultitouchSupport framework through `dlopen` and falls back to the shortcut alone if it
-cannot load; a four-finger swipe or pinch never counts). Esc, the same trigger or a click outside closes it.
+- **Today**: a street with a house for each agent, what needs you, what is to review, and your old issues.
+- **Agents**: every chat, its helpers and background tasks, what it asks, and the files it changed. **Branches** draws
+  how a chat split its work and plays it again.
+- **Pull requests**: what needs you and what waits on others; a click opens the full review.
+- **Releases**: what the next version still needs, what is on Dev, Stage and Production, and what is in it. Its "…"
+  menu has the lists behind the page and All checks: the app and its services, worst first, with their limits.
+- **Production**: healthy or not, open and past alerts, server errors, sign-in steps, monitors and app versions.
+- **Issues**: your Linear issues with the agent and the pull request of each.
+- **Usage**: the plan limits, and tokens or cost by day, chat, repository, model and tool.
 
-It shows, from the notch's own stores: coding agents (click to jump), AI usage today with the weekly
-limit (amber from 90%), prod health, EAS builds, pull requests, pipelines with step bars and deploys.
-Its own sources poll only while it is open, plus a sweep every 15 minutes: EAS update groups,
-store submissions and live-update numbers (GraphQL at api.expo.dev), Linear in-progress tickets ("Sign in with Linear" in Setup: OAuth with DCR and PKCE against
-mcp.linear.app, scope `read`, read through MCP `list_issues`, tokens in Keychain `ai-notch.linear` account
-`oauth`; or a pasted key, account `api-key`, read through GraphQL), PostHog flag rollout (flags starting with `app.flagPrefix`), dev and prod (sign-in or key,
-`ai-notch.posthog`), the release check (local git: how far main is ahead of the newest `prod-*` tag, native
-or JS changes, so OTA or store build) and the dev cluster (its night schedule, when `devCluster` is set).
-Optional `~/.claude/notch/builds.json` keys: `app` (`name`, `flagPrefix`, `flows`: a list of `{label, events}` counted in
-PostHog), `devCluster` (`name`, `offFrom`, `offTo`, `timeZone`, `url`), `linear.workspace`, `posthog` (`host`, `dev` and
-`prod` project ids), `eas.channel`, `release.repos`. Two actions, each behind a confirm sheet naming the exact target:
-**Re-run** a pipeline (Bitbucket, the write token) and **Roll back** an update (`eas update:republish`).
-Code: `Sources/BoardCore` (tested logic), `ReleaseBoard*.swift`, `Multitouch.swift`.
+Where each page reads its data, and what it keeps: [the guide](docs/GUIDE.md#where-the-dashboard-reads-its-data).
 
 ## Install
 
@@ -101,7 +98,7 @@ The app is signed ad hoc and not notarized, so macOS blocks it the first time:
 2. Open System Settings, Privacy & Security, and click **Open Anyway** next to the message about
    AI Notch. Confirm with your login password.
 3. If the setup window says **macOS is blocking AI Notch's helper**, run this in Terminal and
-   click **Check Again**:
+   click **Check again**:
 
    ```sh
    xattr -dr com.apple.quarantine "/Applications/AINotch.app"
@@ -118,7 +115,7 @@ The first launch shows a setup window. Nothing is written until you click **Set 
 - It adds a login item so the app starts at login.
 - It may ask for notifications and Accessibility.
 
-Reopen it from the panel's footer (**Setup**). See [Set Up](docs/GUIDE.md#set-up).
+Reopen it from the notch's menu (**Setup**). See [Set Up](docs/GUIDE.md#set-up).
 
 ## Uninstall
 

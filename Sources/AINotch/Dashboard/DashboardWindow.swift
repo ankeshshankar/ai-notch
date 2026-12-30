@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The dashboard: a normal titled window with a sidebar, opened by the four-finger tap and the
-/// board shortcut (Control-Option-B), always on Prod > Overview. Closing it (the button, Esc is
+/// The dashboard: a normal window with its pages in a sidebar, opened by the four-finger tap and the
+/// board shortcut (Control-Option-B), always on Today. It follows the system's light or dark look. Closing it (the button, Esc is
 /// the search field's) hands focus back to the app that was in front.
 @MainActor
 final class DashboardController: NSObject, NSWindowDelegate {
@@ -17,14 +17,16 @@ final class DashboardController: NSObject, NSWindowDelegate {
     func configure(model: ReleaseBoardModel) {
         self.model = model
         model.close = { [weak self] in self?.hide() }
-        state.onRefresh = { [weak model] in model?.refreshAll() }
+        state.onRefresh = { [weak model] in model?.launch.refreshAll() }
+        // While the window is closed the page is only being set up; `show` counts the one it opens on.
+        state.onPane = { [weak self] in if self?.isOpen == true { OpenCounter.page($0) } }
         DashboardMenu.install(controller: self)
         installPaneKeys()
     }
 
     private var paneKeys: Any?
 
-    /// Command-1 to Command-9 switch panes from every pane. The Pull requests pane has focusable
+    /// Command-1 to Command-7 switch tabs from every page. The Pull requests pane has focusable
     /// views of its own that can take a key before the menu sees it, so the dashboard window
     /// checks these keys first; the menu items stay for the menu and the shortcut list.
     private func installPaneKeys() {
@@ -33,8 +35,8 @@ final class DashboardController: NSObject, NSWindowDelegate {
             guard let self, self.isOpen, event.window === self.window,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   let key = event.charactersIgnoringModifiers, key.count == 1, let n = Int(key), n >= 1,
-                  n <= DashPane.allCases.count else { return event }
-            self.state.pane = DashPane.allCases[n - 1]
+                  n <= DashTab.allCases.count else { return event }
+            self.state.tab = DashTab.allCases[n - 1]
             return nil
         }
     }
@@ -55,8 +57,10 @@ final class DashboardController: NSObject, NSWindowDelegate {
         let window = self.window ?? makeWindow(model)
         if !window.styleMask.contains(.fullScreen) { center(window) }
         model.open()
+        state.visible = true
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+        OpenCounter.page(state.pane)
     }
 
     func hide() {
@@ -66,11 +70,20 @@ final class DashboardController: NSObject, NSWindowDelegate {
             window.toggleFullScreen(nil)
             return
         }
+        state.visible = false
         window.orderOut(nil)
+        model?.launch.markSeen()
         model?.closed()
         // Focus goes back to the app that was in front, if it is still running.
         if let app = previous, !app.isTerminated, app != NSRunningApplication.current { app.activate() }
         previous = nil
+    }
+
+    /// Covered, minimised or on another Space: the page stops its clock until it can be seen again.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window, isOpen || window.isMiniaturized else { return }
+        let seen = window.occlusionState.contains(.visible) && isOpen
+        if state.visible != seen { state.visible = seen }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -87,10 +100,8 @@ final class DashboardController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow(_ model: ReleaseBoardModel) -> NSWindow {
-        let host = NSHostingController(rootView: DashboardRoot(model: model, board: model.board, state: state))
+        let host = Self.host(DashboardRoot(model: model, board: model.board, state: state))
         let window = NSWindow(contentViewController: host)
-        window.toolbarStyle = .unified
-        window.appearance = NSAppearance(named: .darkAqua)
         window.title = "AI Notch"
         window.minSize = NSSize(width: 980, height: 620)
         Self.configure(window)
@@ -101,11 +112,29 @@ final class DashboardController: NSObject, NSWindowDelegate {
         return window
     }
 
+    /// The page under the title bar: it fills the whole window, and the window's own minimum size is the only one (the
+    /// page's would add the title bar's height to it).
+    static func host(_ root: DashboardRoot) -> NSHostingController<DashboardRoot> {
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        return host
+    }
+
     /// The window's behaviour: a real full-screen window (the green button opens its own Space, as Setup's does), which
     /// `show()` still brings forward from another Space. Checked by `--dashboard-window-check`.
     static func configure(_ window: NSWindow) {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
+        // The page draws its own top bar. An empty toolbar gives the title bar that bar's height, so the three window
+        // buttons stand in its middle.
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        let bar = NSToolbar(identifier: "dashboard")
+        bar.allowsUserCustomization = false
+        window.toolbar = bar
+        window.toolbarStyle = .unified
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {

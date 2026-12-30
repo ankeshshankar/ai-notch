@@ -55,8 +55,6 @@ final class LiveTyper {
         startBundle = app?.bundleIdentifier
     }
 
-    var hasText: Bool { !typed.isEmpty || !rest.isEmpty }
-
     /// A phrase Apple marked final.
     func accept(_ raw: String) {
         guard stopped != .cancelled else { return }

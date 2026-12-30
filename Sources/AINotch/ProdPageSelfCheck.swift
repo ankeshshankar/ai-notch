@@ -1,3 +1,4 @@
+import NotchCore
 import Foundation
 
 // `AINotch --prodpage-selfcheck`: the Prod page's pure parts on made-up answers: the range, the
@@ -25,9 +26,9 @@ enum ProdPageSelfCheck {
         }
 
         // Ranges.
-        expect(ProdRange.allCases.map(\.seconds) == [3600, 86_400, 604_800], "ranges: 1 h, 24 h, 7 d")
+        expect(ProdRange.allCases.map(\.seconds) == [3600, 21_600, 86_400, 604_800, 2_592_000], "ranges: 1 h, 6 h, 24 h, 7 d, 30 d")
         expect(ProdRange.allCases.allSatisfy { $0.seconds * 1000 / Double($0.intervalMs) <= 70 }, "ranges: at most 70 points each")
-        expect(ProdRange(rawValue: "bogus") == nil && ProdRange.allCases.map(\.label) == ["1 h", "24 h", "7 d"], "ranges: labels")
+        expect(ProdRange(rawValue: "bogus") == nil && ProdRange.allCases.map(\.label) == ["1 h", "6 h", "24 h", "7 d", "30 d"], "ranges: labels")
 
         // Series parse.
         func timeseries(_ times: [Int], _ values: [Any]) -> Data {
@@ -124,11 +125,11 @@ enum ProdPageSelfCheck {
         let many = (0..<250).map { entry(.alert, Double($0 + 1), "m:\($0)") }
         expect(ProdTimeline.merge(remote: many, local: [], now: now, range: .day).count == ProdTimeline.showMost, "merge: at most \(ProdTimeline.showMost) listed")
 
-        // The local history: bounded to 7 days and 300 entries.
-        let old = entry(.alert, 8 * 86_400, "m:old")
-        let big = (0..<400).map { entry(.alert, Double($0 * 400), "m:\($0)") }
+        // The local history: bounded to 30 days and 1000 entries.
+        let old = entry(.alert, 31 * 86_400, "m:old")
+        let big = (0..<1200).map { entry(.alert, Double($0 * 400), "m:\($0)") }
         let bounded = ProdTimeline.bounded(big + [old], now: now)
-        expect(bounded.count == ProdTimeline.keepMost && !bounded.contains { $0.key == "m:old" } && bounded.first?.key == "m:0", "history: 300 newest, nothing older than a week")
+        expect(bounded.count == ProdTimeline.keepMost && !bounded.contains { $0.key == "m:old" } && bounded.first?.key == "m:0", "history: 1000 newest, nothing older than 30 days")
         expect(ProdTimeline.bounded([entry(.alert, 10)], adding: entry(.alert, 12), now: now).count == 1, "history: the same sighting twice is one")
         expect(ProdTimeline.bounded([entry(.alert, 10)], adding: entry(.alert, 1000), now: now).count == 2, "history: a later one is kept")
 
@@ -139,7 +140,7 @@ enum ProdPageSelfCheck {
         let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
         expect((attributes?[.posixPermissions] as? NSNumber)?.intValue == 0o600, "history file: only the user can read it")
         expect(ProdHistoryFile.load(file, now: now) == bounded, "history file: written and read back")
-        expect(ProdHistoryFile.load(file, now: now + 8 * 86_400).isEmpty, "history file: a week on, it is empty")
+        expect(ProdHistoryFile.load(file, now: now + 31 * 86_400).isEmpty, "history file: 31 days on, it is empty")
         try? Data("not json".utf8).write(to: file)
         expect(ProdHistoryFile.load(file, now: now).isEmpty && ProdHistoryFile.load(nil, now: now).isEmpty, "history file: damaged or absent reads as empty")
 
@@ -160,8 +161,8 @@ enum ProdPageSelfCheck {
         // Time text.
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
-        expect(ProdTimeline.timeText(now - 60, now: now, calendar: calendar).count == 5, "time: today is HH:mm")
-        expect(ProdTimeline.timeText(now - 2 * 86_400, now: now, calendar: calendar).count == 9, "time: another day adds the weekday")
+        expect(ProdTimeline.timeText(now - 60, now: now, calendar: calendar) == ClockTime.at(now - 60, calendar: calendar), "time: today is the clock, with AM or PM")
+        expect(ProdTimeline.timeText(now - 2 * 86_400, now: now, calendar: calendar).hasSuffix("\u{00A0}" + ClockTime.at(now, calendar: calendar)), "time: another day adds the weekday")
 
         // The page's model: range switch, visibility, local history.
         MainActor.assumeIsolated {

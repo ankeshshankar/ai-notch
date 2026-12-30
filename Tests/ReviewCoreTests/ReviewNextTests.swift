@@ -128,39 +128,26 @@ final class FollowUpTests: XCTestCase {
 }
 
 final class CombinedActionTests: XCTestCase {
-    func testPostAndRequestChangesFollowsPlainGate() {
-        let r = rec(findings: ReviewFindings(blocking: 1, shouldFix: 0, nits: 0))
-        let pending = [card("c1", .blocking)]
-        XCTAssertEqual(ReviewGate.checkCombined(.postAndRequestChanges, pending: pending, record: r, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .allowed)
-        XCTAssertEqual(ReviewGate.checkCombined(.postAndRequestChanges, pending: [], record: r, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .blocked("no comments switched on"))
-        XCTAssertNotEqual(ReviewGate.checkCombined(.postAndRequestChanges, pending: pending, record: r, currentHead: "zzzzzzzzzzzz9", pipeline: .green), .allowed)
-    }
-
-    func testPostAndApproveRefusesBlockingCardAndRedPipeline() {
-        let r = rec(verdict: .approve)
-        XCTAssertEqual(ReviewGate.checkCombined(.postAndApprove, pending: [card("c1", .nit)], record: r, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .allowed)
-        XCTAssertNotEqual(ReviewGate.checkCombined(.postAndApprove, pending: [card("c1", .blocking)], record: r, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .allowed)
-        XCTAssertNotEqual(ReviewGate.checkCombined(.postAndApprove, pending: [card("c1", .nit)], record: r, currentHead: "aaaaaaaaaaaa1", pipeline: .notGreen), .allowed)
-    }
-
-    func testApproveWithCommentsWhenOnlyNitsRemain() {
-        let nits = rec(verdict: .requestChanges, findings: ReviewFindings(blocking: 0, shouldFix: 0, nits: 2))
-        let pending = [card("c1", .nit)]
-        XCTAssertEqual(ReviewGate.checkCombined(.approveWithComments, pending: pending, record: nits, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .allowed)
-        XCTAssertNotEqual(ReviewGate.checkCombined(.approveWithComments, pending: pending, record: nits, currentHead: "aaaaaaaaaaaa1", pipeline: .unknown), .allowed)
-        let blocking = rec(findings: ReviewFindings(blocking: 1, shouldFix: 0, nits: 0))
-        XCTAssertNotEqual(ReviewGate.checkCombined(.approveWithComments, pending: pending, record: blocking, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .allowed)
-        let should = rec(findings: ReviewFindings(blocking: 0, shouldFix: 1, nits: 0))
-        XCTAssertNotEqual(ReviewGate.checkCombined(.approveWithComments, pending: pending, record: should, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .allowed)
-        var own = nits
-        own.own = true
-        XCTAssertNotEqual(ReviewGate.checkCombined(.approveWithComments, pending: pending, record: own, currentHead: "aaaaaaaaaaaa1", pipeline: .green), .allowed)
+    func testCombinedFollowsThePlainRuleForItsLastStep() {
+        let r = rec(findings: ReviewFindings(blocking: 1, shouldFix: 0, nits: 0)), head = "aaaaaaaaaaaa1"
+        for action in CombinedAction.allCases {
+            for severity in [CommentSeverity.blocking, .shouldFix, .nit] {
+                for pipeline in PipelineState.allCases {
+                    XCTAssertEqual(ReviewGate.checkCombined(action, pending: [card("c1", severity)], record: r, currentHead: head, pipeline: pipeline), .allowed, "\(action) \(severity) \(pipeline)")
+                }
+            }
+            XCTAssertEqual(ReviewGate.checkCombined(action, pending: [], record: r, currentHead: head, pipeline: .green), .blocked("no comments switched on"))
+            XCTAssertEqual(ReviewGate.checkCombined(action, pending: [card("c1", .nit)], record: r, currentHead: "zzzzzzzzzzzz9", pipeline: .green), .blocked(ReviewGate.staleText))
+            XCTAssertEqual(ReviewGate.checkCombined(action, pending: [card("c1", .nit)], record: r, currentHead: head, pipeline: .notGreen, confirmed: .init(head: head, pipeline: .green)), .blocked(ReviewGate.pipelineText))
+            var own = r; own.own = true
+            XCTAssertEqual(ReviewGate.checkCombined(action, pending: [card("c1", .nit)], record: own, currentHead: head, pipeline: .green), .blocked("your own work"))
+        }
     }
 
     func testOptionsAndTitles() {
         let nits = rec(findings: ReviewFindings(blocking: 0, shouldFix: 0, nits: 1))
         let options = ReviewGate.combinedOptions(pending: [card("c1", .nit)], record: nits, currentHead: "aaaaaaaaaaaa1", pipeline: .green)
-        XCTAssertEqual(options.map { $0.action }, [CombinedAction.postAndRequestChanges, CombinedAction.approveWithComments])
+        XCTAssertEqual(options.map { $0.action }, [CombinedAction.postAndRequestChanges, CombinedAction.postAndApprove])
         XCTAssertEqual(CombinedAction.postAndRequestChanges.title(count: 3), "Post 3 + Request changes")
         XCTAssertEqual(CombinedAction.postAndApprove.final, .approve)
         XCTAssertTrue(ReviewGate.combinedOptions(pending: [], record: nil, currentHead: nil, pipeline: .green).isEmpty)

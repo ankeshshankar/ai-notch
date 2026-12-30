@@ -42,7 +42,6 @@ struct ReviewProgressPanel: View {
     var since: Double?
     /// The run ended without a result (failed, stopped, timed out): the step it reached is marked.
     var stopped: Bool = false
-    var compact = false
     /// A branch review: no pull request to read, so the steps use the branch wording.
     var branch = false
     /// Dev replay of a finished run: the moment it is read at.

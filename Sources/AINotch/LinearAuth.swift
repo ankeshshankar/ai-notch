@@ -12,28 +12,57 @@ import Security
 // `oauth`. The pasted personal key is the same service, account `api-key`, and stays as the
 // fallback. No token, code, verifier or secret ever reaches a log.
 
+/// Where Linear is: the real server, or (tests only) scripts/dev/linear-stub.py on this Mac.
+enum LinearEndpoint {
+    private static var env: [String: String] { ProcessInfo.processInfo.environment }
+    /// CLAUDE_NOTCH_LINEAR_STUB: a server on 127.0.0.1, nothing else.
+    static let stub: String? = StubAddress.read("CLAUDE_NOTCH_LINEAR_STUB")
+    static var host: String { stub ?? LinearOAuth.host }
+    /// With a stub, the sign-in and the last list are files in this folder; the Keychain is never used.
+    static var testDir: URL? { stub == nil ? nil : env["CLAUDE_NOTCH_LINEAR_DIR"]?.nonEmpty.map { URL(fileURLWithPath: $0) } }
+    /// With a stub, the sign-in page's address is appended to this file; no browser opens.
+    static var testBrowser: String? { stub == nil ? nil : env["CLAUDE_NOTCH_LINEAR_TEST_BROWSER"]?.nonEmpty }
+
+    /// The last list Linear gave. Only the installed app (or a test, in its own folder) keeps one.
+    static var lastGoodFile: URL? {
+        if stub != nil { return testDir?.appendingPathComponent("linear-last.json") }
+        return KeychainGuard.blocked ? nil : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/notch/linear-last.json")
+    }
+}
+
 enum LinearStore {
     static let service = "ai-notch.linear"
     static let account = "oauth"
     static let keyAccount = "api-key"
 
+    private static var testFile: URL? { LinearEndpoint.testDir?.appendingPathComponent("token.json") }
+
     static func load() -> PostHogOAuth.Token? {
-        KeychainBlob.read(service: service, account: account).flatMap { try? JSONDecoder().decode(PostHogOAuth.Token.self, from: $0) }
+        if LinearEndpoint.stub != nil { return testFile.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(PostHogOAuth.Token.self, from: $0) } }
+        return KeychainBlob.read(service: service, account: account).flatMap { try? JSONDecoder().decode(PostHogOAuth.Token.self, from: $0) }
     }
 
     @discardableResult
     static func save(_ token: PostHogOAuth.Token) -> Bool {
         guard let data = try? JSONEncoder().encode(token) else { return false }
+        if LinearEndpoint.stub != nil { return testFile.map { (try? data.write(to: $0, options: .atomic)) != nil } ?? false }
         let status = KeychainBlob.write(data, service: service, account: account, label: "AI Notch: Linear sign-in")
         if status != errSecSuccess { noteBuildLog("linear: could not save the sign-in to the Keychain (OSStatus \(status))") }
         return status == errSecSuccess
     }
 
-    static func delete() { KeychainBlob.delete(service: service, account: account) }
+    static func delete() {
+        if LinearEndpoint.stub != nil { testFile.map { try? FileManager.default.removeItem(at: $0) }; return }
+        KeychainBlob.delete(service: service, account: account)
+    }
 
     /// The pasted key: account `api-key`, else an item of the service that is not the sign-in.
+    /// The any-account lookup runs only when there is no sign-in item: it goes through
+    /// /usr/bin/security, which the app-made sign-in item does not trust, so it would prompt.
     nonisolated static func personalKey() -> String? {
+        if LinearEndpoint.stub != nil { return nil }
         if let found = KeychainItem.read(service: service, account: keyAccount) { return found.secret }
+        guard KeychainBlob.read(service: service, account: account) == nil else { return nil }
         if let found = KeychainItem.read(service: service), found.account != account { return found.secret }
         return nil
     }
@@ -81,6 +110,8 @@ actor LinearAuth {
     private var refreshTask: Task<String?, Never>?
     private var issuedAt: Double = 0
     private var refreshFailedAt: Double = -.infinity
+    /// The last reason logged for a read this version does not understand.
+    private var lastChange: String?
 
     private var now: Double { Date().timeIntervalSince1970 }
 
@@ -144,41 +175,42 @@ actor LinearAuth {
         return LinearReply(data: data, status: http.statusCode, session: http.value(forHTTPHeaderField: "Mcp-Session-Id"))
     }
 
-    /// True when a sign-in (not ended) is stored for Linear's MCP server.
-    func hasSignIn() -> Bool {
+    /// My issues through MCP over Streamable HTTP; nil when nothing was ever signed in (the board then
+    /// uses the pasted key). An ended sign-in is said as such, not read as "no sign-in".
+    func readIssues() async -> LinearReadResult? {
         ensureLoaded()
-        guard let token else { return false }
-        return token.ended == nil && token.host == LinearOAuth.host
+        guard let token, token.host == LinearEndpoint.host, let url = LinearOAuth.mcpURL(LinearEndpoint.host) else { return nil }
+        if let ended = token.ended { return .signInEnded(ended) }
+        var shape = LinearShape()
+        let result = await LinearReader.read(shape: &shape) { body, session in
+            let reply = await self.send(Self.request(url, body, session), host: LinearEndpoint.host)
+            return Self.answer(reply, ended: await self.signInEnded())
+        }
+        // Why this version cannot read Linear: once for each way it fails, not at every refresh.
+        if case .changed(let why) = result {
+            let line = "linear: \(why); \(shape.line)"
+            if line != lastChange { lastChange = line; noteBuildLog(line) }
+        } else if case .issues = result { lastChange = nil }
+        return result
     }
 
-    /// The in-progress issues through MCP over Streamable HTTP; nil when there is no sign-in (the
-    /// board then uses the pasted key).
-    func readIssues() async -> (issues: [LinearIssue]?, state: BoardSource)? {
-        guard hasSignIn(), let url = LinearOAuth.mcpURL else { return nil }
-        func post(_ body: Data?, session: String?) async -> LinearReply {
-            var request = URLRequest(url: url, timeoutInterval: 30)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-            request.setValue(LinearOAuth.protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
-            if let session { request.setValue(session, forHTTPHeaderField: "Mcp-Session-Id") }
-            request.httpBody = body
-            return await send(request, host: LinearOAuth.host)
-        }
-        func failed(_ reply: LinearReply) -> (issues: [LinearIssue]?, state: BoardSource) {
-            reply.needsSignIn ? (nil, .needsKey) : (nil, .failed(reply.problem ?? "no answer"))
-        }
-        let initialized = await post(LinearOAuth.initializeBody, session: nil)
-        guard initialized.data != nil else { return failed(initialized) }
-        let session = initialized.session
-        _ = await post(LinearOAuth.initializedBody, session: session)
-        let tools = await post(LinearOAuth.toolsListBody, session: session)
-        guard let toolsData = tools.data else { return failed(tools) }
-        guard let arguments = LinearOAuth.arguments(toolsList: toolsData) else { return (nil, .failed("Linear's list_issues changed")) }
-        let call = await post(LinearOAuth.callBody(arguments: arguments), session: session)
-        guard let callData = call.data else { return failed(call) }
-        guard let issues = LinearOAuth.parseIssues(callAnswer: callData) else { return (nil, .failed("unreadable answer")) }
-        return (issues, .ok)
+    private func signInEnded() -> Bool { token.map { $0.ended != nil } ?? true }
+
+    private static func request(_ url: URL, _ body: Data?, _ session: String?) -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue(LinearOAuth.protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
+        if let session { request.setValue(session, forHTTPHeaderField: "Mcp-Session-Id") }
+        request.httpBody = body
+        return request
+    }
+
+    /// A reply as the reader takes it. A 401 counts as an ended sign-in only when the sign-in really ended:
+    /// a renewal that failed for now may pass on its own.
+    private static func answer(_ reply: LinearReply, ended: Bool) -> LinearAnswer {
+        LinearAnswer(data: reply.data, problem: reply.problem, signInEnded: reply.needsSignIn || (reply.status == 401 && ended), session: reply.session)
     }
 
     /// The current access token, renewed first when it ends within five minutes.
@@ -219,11 +251,14 @@ actor LinearAuth {
             end("Linear gave no refresh token, so the sign-in lasted an hour.")
             return nil
         }
-        guard let url = LinearOAuth.tokenURL else { return nil }
-        switch await tokenRequest(url, PostHogOAuth.refreshForm(clientId: current.clientId, refresh: current.refresh)) {
+        guard let url = LinearOAuth.tokenURL(LinearEndpoint.host) else { return nil }
+        let answer = await tokenRequest(url, PostHogOAuth.refreshForm(clientId: current.clientId, refresh: current.refresh))
+        // A new sign-in (or a sign-out) while this renewal was on its way wins: the old one's answer is dropped.
+        guard let token, token.signedInAt == current.signedInAt else { return self.token?.access }
+        switch answer {
         case .success(let issued):
             let next = PostHogOAuth.renewed(current, with: issued, now: now)
-            token = next
+            self.token = next
             issuedAt = now
             LinearStore.save(next)
             noteBuildLog("linear: sign-in renewed (\(Int(issued.expiresIn / 60)) min)")
@@ -275,6 +310,8 @@ actor LinearAuth {
     func signOut() {
         cancelSignIn()
         LinearStore.delete()
+        LinearEndpoint.lastGoodFile.map { try? FileManager.default.removeItem(at: $0) }
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .linearSignedOut, object: nil) }
         token = nil
         note = "Signed out on this Mac. To revoke it in Linear too: Settings → User → Authorized apps."
         noteBuildLog("linear: signed out")
@@ -314,7 +351,7 @@ actor LinearAuth {
                     return
                 }
             }
-            guard let client, let url = LinearOAuth.authorizeURL(clientId: client.clientId, redirect: redirect, state: state, challenge: PostHogOAuth.challenge(verifier)) else { listener.cancel(); return }
+            guard let client, let url = LinearOAuth.authorizeURL(host: host, clientId: client.clientId, redirect: redirect, state: state, challenge: PostHogOAuth.challenge(verifier)) else { listener.cancel(); return }
             authorizeURL = url
             noteBuildLog("linear: sign-in waiting for the browser on 127.0.0.1:\(listener.port)")
             await Self.open(url)
@@ -343,7 +380,7 @@ actor LinearAuth {
                     noteBuildLog("linear: sign-in refused in the browser: \(error)")
                     return
                 }
-                guard let code = answer.code, let tokenURL = LinearOAuth.tokenURL else { return }
+                guard let code = answer.code, let tokenURL = LinearOAuth.tokenURL(LinearEndpoint.host) else { return }
                 publish(.working("Finishing…"))
                 switch await tokenRequest(tokenURL, PostHogOAuth.codeForm(clientId: client.clientId, code: code, redirect: redirect, verifier: verifier)) {
                 case .success(let issued):
@@ -373,13 +410,14 @@ actor LinearAuth {
     }
 
     private static func open(_ url: URL) async {
+        if LinearEndpoint.stub != nil { return StubAddress.browse(url, file: LinearEndpoint.testBrowser) }
         await MainActor.run { _ = SafeLink.open(url, for: .linear) }
     }
 
     // MARK: Network
 
     private func register(host: String, redirects: [String]) async -> Result<PostHogOAuth.Client, PostHogOAuth.Failure> {
-        guard let url = LinearOAuth.registerURL, let body = LinearOAuth.registrationBody(redirects: redirects) else { return .failure(.refused("no registration URL")) }
+        guard let url = LinearOAuth.registerURL(host), let body = LinearOAuth.registrationBody(redirects: redirects) else { return .failure(.refused("no registration URL")) }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -418,7 +456,10 @@ actor LinearAuth {
     var isSigningIn: Bool { signInTask != nil }
 }
 
-extension Notification.Name { static let linearSignedIn = Notification.Name("ai-notch.linear-signed-in") }
+extension Notification.Name {
+    static let linearSignedIn = Notification.Name("ai-notch.linear-signed-in")
+    static let linearSignedOut = Notification.Name("ai-notch.linear-signed-out")
+}
 
 /// The sign-in on the main thread, for Setup.
 @MainActor
@@ -429,7 +470,10 @@ final class LinearAuthModel: ObservableObject {
 
     func take(_ status: LinearSignIn, note: String?) { self.status = status; self.note = note }
 
-    func signIn() { let host = LinearOAuth.host; Task { await LinearAuth.shared.signIn(host: host) } }
+    /// `--linear offer` in a preview: shows the one-time offer.
+    nonisolated(unsafe) static var previewOffer = false
+
+    func signIn() { let host = LinearEndpoint.host; Task { await LinearAuth.shared.signIn(host: host) } }
     func cancel() { Task { await LinearAuth.shared.cancelSignIn() } }
     func reopen() { Task { await LinearAuth.shared.reopen() } }
     func signOut() { Task { await LinearAuth.shared.signOut() } }

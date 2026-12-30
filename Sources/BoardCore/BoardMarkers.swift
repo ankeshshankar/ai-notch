@@ -1,4 +1,5 @@
 import Foundation
+import NotchCore
 
 /// Which commit is live on production, from Bitbucket's deployments API.
 public enum BitbucketDeploys {
@@ -32,14 +33,7 @@ public enum BitbucketDeploys {
     }
 }
 
-private func time(_ text: String?) -> Double? {
-    guard let text else { return nil }
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = f.date(from: text) { return d.timeIntervalSince1970 }
-    f.formatOptions = [.withInternetDateTime]
-    return f.date(from: text)?.timeIntervalSince1970
-}
+private func time(_ text: String?) -> Double? { ISODate.seconds(text) }
 
 /// What the app's production marker is: the newest of the latest production build's commit and the
 /// latest update on the production channel's commit.
@@ -51,21 +45,4 @@ public enum AppMarker {
         public init(commit: String, at: Double, label: String) { self.commit = commit; self.at = at; self.label = label }
     }
     public static func newest(_ candidates: [Candidate]) -> Candidate? { candidates.max { $0.at < $1.at } }
-}
-
-/// Plain words for an update's row.
-public enum UpdateTitle {
-    /// "PR #47: 230867bff98…" gives ("PR #47", 47); "dev main: 5e6152d…" gives ("dev main", nil); a real message gives itself.
-    public static func parts(_ message: String) -> (text: String, pr: Int?, isHash: Bool) {
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        let range = trimmed.range(of: #"[:\s]*[0-9a-f]{7,40}$"#, options: .regularExpression)
-        let isBare = trimmed.range(of: #"^[0-9a-f]{7,40}$"#, options: .regularExpression) != nil
-        guard let range, trimmed.distance(from: trimmed.startIndex, to: range.lowerBound) > 0 || isBare else { return (trimmed, nil, isBare) }
-        let prefix = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-        var pr: Int?
-        if let m = prefix.range(of: #"PR\s*#(\d+)"#, options: .regularExpression) {
-            pr = Int(prefix[m].filter(\.isNumber))
-        }
-        return (prefix, pr, true)
-    }
 }

@@ -60,6 +60,19 @@ final class ChatTitles: @unchecked Sendable {
         }
     }
 
+    /// The names of Claude Code chats that are not open any more, by id, from their transcripts.
+    func names(in paths: [String: String], done: @escaping @Sendable ([String: String]) -> Void) {
+        queue.async { [self] in
+            guard !isBusy else { return }
+            isBusy = true
+            defer { isBusy = false }
+            let found = paths.compactMapValues { path in let scan = scanned(path); return scan.custom ?? scan.ai }
+            let asked = Set(paths.values)
+            scans = scans.filter { asked.contains($0.key) }
+            DispatchQueue.main.async { done(found) }
+        }
+    }
+
     /// The titles in one transcript, read from where the last read stopped.
     private func scanned(_ path: String) -> Scan {
         var scan = scans[path] ?? Scan()

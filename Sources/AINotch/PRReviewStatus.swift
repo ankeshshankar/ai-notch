@@ -39,7 +39,7 @@ extension PRReviewDetail {
                                 PROwnOthersPanel(handoff: model.handoff(for: pr), store: store, pr: pr)
                             }
                             if record?.phase == nil || record?.phase == .cancelled || record?.phase == .queued {
-                                PRChangesView(changes: model.changes[pr.id])
+                                PRChangesView(changes: model.changes[pr.id]) { model.loadChanges(pr, again: true) }
                             }
                         }
                         .padding(.horizontal, 28).padding(.vertical, 20)
@@ -49,7 +49,7 @@ extension PRReviewDetail {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Nothing to post yet").foregroundStyle(.secondary)
                             HStack {
-                                TextField("No session to continue. Start a review first.", text: .constant("")).textFieldStyle(.roundedBorder).disabled(true)
+                                TextField("No chat to continue. Start a review first.", text: .constant("")).textFieldStyle(.roundedBorder).disabled(true)
                                 Button("Send", systemImage: "arrow.up") {}.disabled(true)
                             }
                             Text("Chat is read only: it can reword comments but never posts.").font(.caption).foregroundStyle(.secondary)

@@ -1,4 +1,5 @@
 import Foundation
+import NotchCore
 
 /// An EAS Update group: what one publish put on a branch (iOS and Android share its group id).
 public struct EASUpdateGroup: Equatable, Sendable, Identifiable {
@@ -26,32 +27,51 @@ public struct EASSubmissionInfo: Equatable, Sendable, Identifiable {
     public var status: String
     public var version: String?
     public var buildNumber: String?
+    /// The build profile of the build that was sent; nil when EAS names no build (an uploaded file).
+    public var profile: String?
     public var createdAt: Double
     public var error: String?
-    public init(id: String, platform: String, status: String, version: String? = nil, buildNumber: String? = nil, createdAt: Double, error: String? = nil) {
+    public var isProduction: Bool { profile == EASBoard.productionProfile }
+    public var isFinished: Bool { status.uppercased() == "FINISHED" }
+    public init(id: String, platform: String, status: String, version: String? = nil, buildNumber: String? = nil, profile: String? = nil, createdAt: Double, error: String? = nil) {
         self.id = id; self.platform = platform; self.status = status; self.version = version
-        self.buildNumber = buildNumber; self.createdAt = createdAt; self.error = error
+        self.buildNumber = buildNumber; self.profile = profile; self.createdAt = createdAt; self.error = error
     }
 }
 
-/// Users, launches and crashes of one channel and runtime, with the CLI's own wording of labels.
+/// One page of submissions as EAS answered it; `count` is what came, unreadable entries included, so a page
+/// with one bad entry is not taken for the last page.
+public struct EASSubmissionPage: Equatable, Sendable {
+    public var items: [EASSubmissionInfo], count: Int
+    public init(items: [EASSubmissionInfo], count: Int) { self.items = items; self.count = count }
+}
+
+/// The production submissions of one read. Not `complete`: the pages ran out before the wanted versions
+/// were settled, so a missing one is unknown, not absent.
+public struct EASSubmissionList: Equatable, Sendable {
+    public var items: [EASSubmissionInfo], complete: Bool
+    public init(items: [EASSubmissionInfo], complete: Bool) { self.items = items; self.complete = complete }
+}
+
+/// A production build whose submission the read looks for. It cannot have been sent before `builtAt`.
+public struct EASBuiltVersion: Equatable, Sendable {
+    public var platform: String, version: String, builtAt: Double
+    public init(platform: String, version: String, builtAt: Double) { self.platform = platform; self.version = version; self.builtAt = builtAt }
+}
+
+/// Users, launches and crashes of one channel and runtime.
 public struct EASInsightsSummary: Equatable, Sendable {
     public var users: Int
     public var launches: Int
     public var crashes: Int
-    public var crashPercent: Double { launches > 0 ? Double(crashes) / Double(launches) * 100 : 0 }
     public init(users: Int, launches: Int, crashes: Int) { self.users = users; self.launches = launches; self.crashes = crashes }
 }
 
 public enum EASBoard {
-    static func seconds(_ iso: String?) -> Double? {
-        guard let iso else { return nil }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: iso) { return d.timeIntervalSince1970 }
-        f.formatOptions = [.withInternetDateTime]
-        return f.date(from: iso)?.timeIntervalSince1970
-    }
+    public static let productionProfile = "production"
+    public static let submissionPage = 50
+
+    static func seconds(_ iso: String?) -> Double? { ISODate.seconds(iso) }
 
     public static let updatesQuery = """
     query BoardUpdates($appId: String!, $branches: Int!, $updates: Int!) { app { byId(appId: $appId) { id
@@ -60,8 +80,8 @@ public enum EASBoard {
     """
 
     public static let submissionsQuery = """
-    query BoardSubmissions($appId: String!, $limit: Int!) { app { byId(appId: $appId) { id
-      submissions(filter: {}, offset: 0, limit: $limit) { id status platform createdAt error { errorCode message } submittedBuild { appVersion appBuildVersion } } } } }
+    query BoardSubmissions($appId: String!, $offset: Int!, $limit: Int!) { app { byId(appId: $appId) { id
+      submissions(filter: {}, offset: $offset, limit: $limit) { id status platform createdAt error { errorCode message } submittedBuild { id buildProfile appVersion appBuildVersion } } } } }
     """
 
     public static let channelInsightsQuery = """
@@ -95,6 +115,14 @@ public enum EASBoard {
         return groups.values.sorted { $0.createdAt > $1.createdAt }
     }
 
+    /// The production channel's own updates, and the channel map cut to it: development and preview
+    /// branches are dropped here, so nothing downstream ever shows or rolls back one.
+    public static func productionUpdates(_ data: [String: Any], channel: String = "production") -> (groups: [EASUpdateGroup], channels: [String: String])? {
+        guard let all = parseUpdateGroups(data) else { return nil }
+        let branch = channelBranches(data)[channel] ?? channel
+        return (collapse(all.filter { $0.branch == branch }), [channel: branch])
+    }
+
     /// One row per publish: groups on the same branch with the same message and commit, made within ten minutes
     /// of each other, are one (iOS and Android published apart); their platforms add up.
     public static func collapse(_ groups: [EASUpdateGroup]) -> [EASUpdateGroup] {
@@ -121,15 +149,37 @@ public enum EASBoard {
         return out
     }
 
-    public static func parseSubmissions(_ data: [String: Any]) -> [EASSubmissionInfo]? {
+    public static func parseSubmissions(_ data: [String: Any]) -> [EASSubmissionInfo]? { parseSubmissionPage(data)?.items }
+
+    /// Production submissions, newest first, page by page: until every wanted version has a finished one or the
+    /// page is older than its build (so none exists), and one finished submission or the first build is reached.
+    /// A failed page is a failed read (nil), never a shorter list.
+    public static func readSubmissions(wanted: [EASBuiltVersion], maxPages: Int = 10, page: (_ offset: Int, _ limit: Int) -> EASSubmissionPage?) -> EASSubmissionList? {
+        var all: [EASSubmissionInfo] = []
+        let firstBuild = wanted.map(\.builtAt).min()
+        for n in 0..<maxPages {
+            guard let got = page(n * submissionPage, submissionPage) else { return nil }
+            for item in got.items where !all.contains(where: { $0.id == item.id }) { all.append(item) }
+            let production = all.filter(\.isProduction).sorted { $0.createdAt > $1.createdAt }
+            if got.count < submissionPage { return EASSubmissionList(items: production, complete: true) }
+            guard let firstBuild else { return EASSubmissionList(items: production, complete: false) }
+            let oldest = all.map(\.createdAt).min() ?? .infinity
+            let settled = wanted.allSatisfy { w in oldest < w.builtAt || production.contains { $0.platform == w.platform && $0.version == w.version && $0.isFinished } }
+            if settled, oldest < firstBuild || production.contains(where: \.isFinished) { return EASSubmissionList(items: production, complete: true) }
+        }
+        return EASSubmissionList(items: all.filter(\.isProduction).sorted { $0.createdAt > $1.createdAt }, complete: false)
+    }
+
+    public static func parseSubmissionPage(_ data: [String: Any]) -> EASSubmissionPage? {
         guard let list = ((data["app"] as? [String: Any])?["byId"] as? [String: Any])?["submissions"] as? [[String: Any]] else { return nil }
-        return list.compactMap { item in
+        let items: [EASSubmissionInfo] = list.compactMap { item in
             guard let id = item["id"] as? String, let status = item["status"] as? String, let platform = item["platform"] as? String else { return nil }
             let build = item["submittedBuild"] as? [String: Any]
-            return EASSubmissionInfo(id: id, platform: platform, status: status, version: build?["appVersion"] as? String,
-                                     buildNumber: build?["appBuildVersion"] as? String, createdAt: seconds(item["createdAt"] as? String) ?? 0,
-                                     error: (item["error"] as? [String: Any])?["message"] as? String)
+            return EASSubmissionInfo(id: id, platform: platform.lowercased(), status: status, version: build?["appVersion"] as? String,
+                                     buildNumber: build?["appBuildVersion"] as? String, profile: build?["buildProfile"] as? String,
+                                     createdAt: seconds(item["createdAt"] as? String) ?? 0, error: (item["error"] as? [String: Any])?["message"] as? String)
         }.sorted { $0.createdAt > $1.createdAt }
+        return EASSubmissionPage(items: items, count: list.count)
     }
 
     /// Users, launches and crashes from a channel-insights answer; labels are matched by word

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What the Prod hover card adds for deploys: each linked service's verdict on its new version, the
+/// What the Production panel says about deploys: each linked service's verdict on its new version, the
 /// errors only the new version has, the recent deploys, and Watchdog's stories. Read-only text.
 struct DeployCardSections: View {
     @ObservedObject var prod: ProdStore
@@ -9,34 +9,44 @@ struct DeployCardSections: View {
     var body: some View {
         let snapshot = prod.snapshot
         let now = prod.now
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(snapshot.deploys, id: \.service) { report in
                 DeployReportView(report: report, now: now)
             }
             if !snapshot.watchdog.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    header(icon: "eye.fill", color: Palette.waiting, text: snapshot.watchdog.count == 1 ? "Watchdog · 1 story" : "Watchdog · \(snapshot.watchdog.count) stories")
+                MarkedLines(icon: "eye.fill", color: Palette.waiting, title: snapshot.watchdog.count == 1 ? "Watchdog · 1 story" : "Watchdog · \(snapshot.watchdog.count) stories") {
                     ForEach(snapshot.watchdog.prefix(Self.maxStories), id: \.id) { story in
                         Text([story.title, story.service.flatMap { name in story.title.localizedCaseInsensitiveContains(name) ? nil : name }, story.at > 0 ? ago(max(0, now - story.at)) : nil].compactMap { $0 }.joined(separator: " · "))
-                            .font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            .font(Typo.body()).foregroundStyle(Palette.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                     let more = snapshot.watchdog.count - Self.maxStories
-                    if more > 0 { Text("+\(more) more").font(Typo.label()).foregroundStyle(Palette.ink3) }
+                    if more > 0 { Text("+\(more) more").font(Typo.body()).foregroundStyle(Palette.ink3) }
                 }
             }
             if let note = snapshot.deployNote {
-                Text("Deploy checks: \(note)").font(Typo.label()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                Text("Deploy checks: \(note)").font(Typo.body()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
             if let note = snapshot.watchdogNote {
-                Text("Watchdog: \(note)").font(Typo.label()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                Text("Watchdog: \(note)").font(Typo.body()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
+}
 
-    private func header(icon: String, color: Color, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(Typo.caption()).foregroundStyle(color).frame(width: 12).decorative()
-            Text(text).font(Typo.label(.semibold)).foregroundStyle(Palette.ink)
+/// A mark in the panel's column of marks, and beside it a title with its lines.
+private struct MarkedLines<Content: View>: View {
+    var icon: String
+    var color: Color
+    var title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).font(Typo.body()).foregroundStyle(color).frame(width: NotchSize.mark).decorative()
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(Typo.body(.semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                content
+            }
         }
     }
 }
@@ -47,34 +57,30 @@ private struct DeployReportView: View {
     var now: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Image(systemName: "shippingbox.fill").font(Typo.caption()).foregroundStyle(color).frame(width: 12).decorative()
-                Text(title).font(Typo.label(.semibold)).foregroundStyle(Palette.ink).lineLimit(1)
-            }
+        MarkedLines(icon: "shippingbox.fill", color: color, title: title) {
             if let verdict = report.verdict {
                 if verdict.comparesNumbers {
                     numbers(verdict)
                 } else {
-                    Text(verdict.line).font(Typo.label()).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+                    Text(verdict.line).font(Typo.body()).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
                 }
             } else if let note = report.note {
-                Text(note).font(Typo.label()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                Text(note).font(Typo.body()).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
             if !report.newErrors.isEmpty {
                 Text(report.sincePushAt != nil ? "New since the push:" : "New on \(DeployVerdict.name(report.version ?? "")):")
-                    .font(Typo.label()).foregroundStyle(Palette.ink3)
+                    .font(Typo.body()).foregroundStyle(Palette.ink3)
                 ForEach(report.newErrors, id: \.line) { error in
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Image(systemName: "exclamationmark.circle.fill").font(Typo.micro()).foregroundStyle(Palette.waiting).frame(width: 12).decorative()
-                        Text(error.line).font(Typo.label()).foregroundStyle(Palette.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "exclamationmark.circle.fill").font(Typo.label()).foregroundStyle(Palette.waiting).frame(width: 12).decorative()
+                        Text(error.line).font(Typo.body()).foregroundStyle(Palette.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
             if !report.deploys.isEmpty {
-                Text("Deploys").font(Typo.label()).foregroundStyle(Palette.ink3)
+                Text("Deploys").font(Typo.body()).foregroundStyle(Palette.ink3)
                 ForEach(report.deploys.prefix(3), id: \.at) { entry in
-                    Text(report.deployLine(entry, now: now)).font(Typo.label()).foregroundStyle(Palette.ink2).padding(.leading, 18)
+                    Text(report.deployLine(entry, now: now)).font(Typo.body()).foregroundStyle(Palette.ink2)
                 }
             }
         }
@@ -95,7 +101,7 @@ private struct DeployReportView: View {
             piece.foregroundColor = part.tone == .bad ? Palette.failed : part.tone == .good ? Palette.done : Palette.ink2
             text += piece
         }
-        return Text(text).font(Typo.label()).lineLimit(1).minimumScaleFactor(0.8)
+        return Text(text).font(Typo.body()).lineLimit(1).minimumScaleFactor(0.8)
     }
 
     private var color: Color {

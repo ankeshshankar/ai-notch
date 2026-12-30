@@ -17,8 +17,8 @@ APP="$1"
 case "$APP" in *.app) ;; *) echo "$0: the path must end in .app" >&2; exit 2 ;; esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE_ID="info.ankeshshiv.notch"
-VERSION="0.16.1"
-BUILD="22"
+VERSION="1.0.0"
+BUILD="23"
 IDENTITY="${NOTCH_SIGN_IDENTITY:-}"
 TEAM="${NOTCH_TEAM_ID:-}"
 if [ -n "$IDENTITY" ] && [ -n "$TEAM" ]; then
@@ -38,7 +38,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 # A fresh bundle each time: an ad-hoc build after a team-signed one must not keep its widget.
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/AINotch" "$BIN/ai-notch-hook" "$APP/Contents/MacOS/"
+cp "$BIN/AINotch" "$BIN/ai-notch-hook" "$BIN/ai-notch-vpn" "$APP/Contents/MacOS/"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # The event sounds (Material Design sound resources, CC BY 4.0; scripts/dev/fetch-sounds.sh makes them).
 mkdir -p "$APP/Contents/Resources/Sounds"
@@ -143,13 +143,14 @@ PLIST
 # Inside out: the extension, the hook and the VPN's tools, then the app around them.
 if [ -n "$GROUP" ]; then
   codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$WORK/widget.entitlements" "$APPEX"
-  codesign --force --sign "$IDENTITY" --timestamp=none "$APP/Contents/MacOS/ai-notch-hook"
+  codesign --force --sign "$IDENTITY" --timestamp=none "$APP/Contents/MacOS/ai-notch-hook" "$APP/Contents/MacOS/ai-notch-vpn"
   if [ -n "$HELPERS" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none "$HELPERS/ai-notch-vpnd" "$HELPERS/openvpn"
   fi
   codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$WORK/app.entitlements" "$APP"
 else
   codesign --force --sign - --timestamp=none --identifier "$BUNDLE_ID.hook" "$APP/Contents/MacOS/ai-notch-hook"
+  codesign --force --sign - --timestamp=none --identifier "$BUNDLE_ID.vpncli" "$APP/Contents/MacOS/ai-notch-vpn"
   if [ -n "$HELPERS" ]; then
     codesign --force --sign - --timestamp=none --identifier "$BUNDLE_ID.vpnd" "$HELPERS/ai-notch-vpnd"
     codesign --force --sign - --timestamp=none --identifier "$BUNDLE_ID.openvpn" "$HELPERS/openvpn"

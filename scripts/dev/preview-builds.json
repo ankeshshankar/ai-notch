@@ -16,7 +16,6 @@
         "message": "PR #17: 5a1e0c0f bb:acme/mobile-app#215",
         "createdAtAgo": 240,
         "workerStartedAtAgo": 200,
-        "phase": "Run gradlew",
         "usualDuration": 840,
         "app": { "slug": "mobile-app", "ownerAccount": { "name": "acme" } }
       },

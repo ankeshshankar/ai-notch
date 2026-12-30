@@ -254,6 +254,19 @@ enum LeaseSelfCheck {
         check("pmset -g parse: on", SystemPmset.parse(" Sleep On Power Button 1\n SleepDisabled\t\t1\n") == true)
         check("pmset -g parse: off or absent", SystemPmset.parse(" sleep 1\n SleepDisabled\t\t0\n") == false && SystemPmset.parse(" sleep 1\n") == false)
         check("pmset -g parse: empty is unreadable", SystemPmset.parse("") == nil)
+        // Split tunnel: the list is checked again here, whatever the app sent.
+        let listed = SplitTunnel.parse("# c\nShop-Dev.ab12cd.mongodb.net # x\n203.0.113.45\n10.20.0.0/16\n10.20.0.0/16\n; up /tmp/x\nbad host\n-a.com\n1.2.3.4.5\n999.1.1.1\n0.0.0.0/0\nx.y\n$(id).com\n")
+        check("split list keeps names, addresses and networks only", listed == ["shop-dev.ab12cd.mongodb.net", "203.0.113.45", "10.20.0.0/16", "x.y"])
+        let routed = SplitTunnel.routes(for: listed) { $0 == "x.y" ? ["5.6.7.8", "not-an-ip"] : ["1.1.1.1", "1.1.1.1"] }
+        check("split routes go to the tunnel gateway", routed == [["--route", "1.1.1.1", "255.255.255.255", "vpn_gateway"], ["--route", "203.0.113.45", "255.255.255.255", "vpn_gateway"], ["--route", "10.20.0.0", "255.255.0.0", "vpn_gateway"], ["--route", "5.6.7.8", "255.255.255.255", "vpn_gateway"]])
+        let list = ["shop-dev.ab12cd.mongodb.net", "api.dev.example.com", "203.0.113.45"]
+        func needs(_ c: String) -> Bool { AutoMatch.reason(command: c, hosts: list, cwd: "/nonexistent") != nil }
+        check("auto: mongo tools bring the VPN up", needs("mongosh \"$X\" --eval 1") && needs("cd a && mongodump --db x") && needs("MONGO_X=1 sudo mongoexport"))
+        check("auto: a listed host or a shard of its cluster", needs("curl -s https://api.dev.example.com/health") && needs("ping shop-dev-shard-00-01.ab12cd.mongodb.net") && needs("nc 203.0.113.45 27017"))
+        check("auto: a Mongo variable in the command", needs("node -e 'connect(process.env.MONGODB_URI_LOCAL)'") && needs("MONGO_URL=x tsx run.ts"))
+        check("auto: other commands do not", !needs("curl https://example.com") && !needs("git commit -m mongo") && !needs("ls -la") && !needs("npm test"))
+        check("an empty list is a full tunnel, a listed host is a split one", SplitTunnel.parse(SplitTunnel.seedText).isEmpty && SplitTunnel.isFull(hosts: [], asked: false) && SplitTunnel.isFull(hosts: nil, asked: nil) && !SplitTunnel.isFull(hosts: ["x.y"], asked: false) && SplitTunnel.isFull(hosts: ["x.y"], asked: true))
+        check("a split tunnel ignores the pushed default route and DNS", SplitTunnel.pullFilters.contains("redirect-gateway") && SplitTunnel.pullFilters.contains("dhcp-option DNS"))
         return count
     }
 }

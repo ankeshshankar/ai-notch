@@ -17,12 +17,18 @@ enum ReleaseBoardSelfCheck {
         func expect(_ ok: Bool, _ what: String) { checks += 1; if !ok { failures += 1; print("FAIL \(what)") } }
 
         let service = "ai-notch.selfcheck-\(UUID().uuidString.prefix(8))"
-        expect(!ReleaseBoardStore.saveKey(service: service, secret: "has space"), "a key with a space is refused")
-        expect(!ReleaseBoardStore.saveKey(service: service, secret: "has\"quote"), "a key with a quote is refused")
-        expect(ReleaseBoardStore.saveKey(service: service, secret: "lin_api_TESTVALUE123"), "key saved")
-        expect(KeychainItem.read(service: service)?.secret == "lin_api_TESTVALUE123", "key reads back")
-        ReleaseBoardStore.deleteKey(service: service)
-        expect(KeychainItem.read(service: service) == nil, "key removed")
+        if KeychainGuard.blocked {
+            print("keychain round trip skipped: dev build")
+        } else {
+            // Leftovers of an interrupted run, only when allowed.
+            for item in KeychainGuard.leftoverSelfcheckServices() { ReleaseBoardStore.deleteKey(service: item) }
+            expect(!ReleaseBoardStore.saveKey(service: service, secret: "has space"), "a key with a space is refused")
+            expect(!ReleaseBoardStore.saveKey(service: service, secret: "has\"quote"), "a key with a quote is refused")
+            expect(ReleaseBoardStore.saveKey(service: service, secret: "lin_api_TESTVALUE123"), "key saved")
+            expect(KeychainItem.read(service: service)?.secret == "lin_api_TESTVALUE123", "key reads back")
+            ReleaseBoardStore.deleteKey(service: service)
+            expect(KeychainItem.read(service: service) == nil, "key removed")
+        }
 
         ReleaseBoardStore.forceDryRun = true
         ReleaseBoardStore.sent = []
@@ -48,8 +54,6 @@ enum ReleaseBoardSelfCheck {
         expect(rollback.summary.contains("production") && rollback.summary.contains("g1"), "confirm text names channel and group")
         ReleaseBoardStore.forceDryRun = false
 
-        let config = ReleaseBoardStore.config()
-        expect(config.cluster.offFrom == "21:30" || !config.cluster.offFrom.isEmpty, "dev cluster config has a schedule")
         expect(ReleaseBoardStore.guessKind("/nonexistent") == .api, "a folder with no package.json is a backend")
 
         // Prod shows and rolls back production only, even when a dev update is newer.
@@ -79,12 +83,6 @@ enum ReleaseBoardSelfCheck {
         expect(DeployVerdictText.word(nil, note: "no version tag") == "no version tag", "no verdict shows its note")
         expect(!DeployVerdictText.word(same, note: nil).contains("DeployVerdict"), "the verdict is not a struct dump")
 
-        // The dev cluster is read from the probe; the clock only explains it.
-        var cfg = DevClusterConfig(); cfg.enabled = true
-        let noon = Date(timeIntervalSince1970: 1_765_000_000)
-        expect(DevClusterReading.read(config: cfg, reachable: nil, at: noon).word == .unknown, "an unprobed cluster reads unknown")
-        expect(DevClusterReading.read(config: cfg, reachable: true, at: noon).word == .on, "an answering cluster reads on")
-        expect(DevClusterReading.read(config: cfg, reachable: false, at: noon).word == .off, "a silent cluster reads off")
         print("release-board-selfcheck: \(checks - failures)/\(checks) passed")
         exit(failures == 0 ? 0 : 1)
     }

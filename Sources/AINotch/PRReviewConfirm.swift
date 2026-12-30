@@ -1,7 +1,8 @@
 import ReviewCore
 import SwiftUI
 
-// The eight confirms before anything is written to Bitbucket, as one native sheet: an icon and the question,
+// The confirms before anything is written to Bitbucket, as one native sheet (Approve and Request changes have their own,
+// PRReviewActionConfirm): an icon and the question,
 // the line "This writes to Bitbucket. Nothing is sent until you press the button.", what will be sent, Cancel
 // and the action. Nothing here sends on its own: only the action button does.
 
@@ -11,7 +12,7 @@ struct PRReviewConfirm: View {
     var pr: PullRequest
     var overlay: PRReviewWindowModel.Overlay
 
-    /// Whether what the confirm is about still exists (the session, the card, the thread, the override).
+    /// Whether what the confirm is about still exists (the session, the card, the thread).
     private var available: Bool {
         let session = model.session(for: pr)
         switch overlay {
@@ -20,24 +21,24 @@ struct PRReviewConfirm: View {
         case .thread(_, let id): return session?.replies.thread(id) != nil
         case .action, .branch, .lessons: return true
         case .hard: return store.canHardReview(pr)
-        case .override: return session != nil && store.overrideGate(for: pr, session: session).info != nil
         }
     }
 
     private var found: (record: ReviewRecord, outdated: Bool)? { store.record(for: pr) }
     private var repoLine: String { "\(pr.ref.repo) #\(pr.ref.id)" }
-    private var verdictLine: String {
-        let record = found?.record
-        return "\(record?.verdict?.rawValue ?? "none") \u{00B7} \(record?.findings?.text ?? "") \u{00B7} \(PRReviewBadge.pipeline(pr).text.lowercased()) \u{00B7} commit \(String(pr.head?.prefix(7) ?? "\u{2014}"))"
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if available { content } else { unavailable }
+        switch overlay {
+        case .action(let action): PRReviewActionConfirm(model: model, store: store, runs: model.runs, pr: pr, action: action)
+        case .combined(let action): PRReviewActionConfirm(model: model, store: store, runs: model.runs, pr: pr, action: action.final, combined: action)
+        default:
+            VStack(alignment: .leading, spacing: 14) {
+                if available { content } else { unavailable }
+            }
+            .padding(22)
+            .frame(width: 560)
+            .interactiveDismissDisabled(false)
         }
-        .padding(22)
-        .frame(width: 560)
-        .interactiveDismissDisabled(false)
     }
 
     // MARK: Pieces
@@ -109,12 +110,10 @@ struct PRReviewConfirm: View {
     @ViewBuilder private var content: some View {
         switch overlay {
         case .post: postBody
-        case .action(let action): actionBody(action)
-        case .combined(let action): combinedBody(action)
+        case .action, .combined: EmptyView()          // PRReviewActionConfirm
         case .resolve(let id): resolveBody(id)
         case .resolveAll: resolveAllBody
         case .thread(let action, let id): threadBody(action, id)
-        case .override: overrideBody
         case .branch, .lessons: EmptyView()
         case .hard: hardBody
         }
@@ -139,7 +138,7 @@ struct PRReviewConfirm: View {
         buttons("Clear and review", enabled: true) { model.overlay = nil; model.hardReview(pr) }
     }
 
-    // MARK: The eight
+    // MARK: The confirms
 
     @ViewBuilder private var postBody: some View {
         if let session = model.session(for: pr) {
@@ -156,69 +155,6 @@ struct PRReviewConfirm: View {
             buttons("Post \(pending.count) comment\(pending.count == 1 ? "" : "s")", enabled: !pending.isEmpty && !session.posting) {
                 model.overlay = nil
                 Task { await session.postPending() }
-            }
-        }
-    }
-
-    @ViewBuilder private func actionBody(_ action: ReviewAction) -> some View {
-        let approve = action == .approve
-        header(approve ? "Approve \(repoLine)?" : "Request changes on #\(pr.ref.id)?")
-        let sha = String(pr.head?.prefix(7) ?? "\u{2014}")
-        let gate = PRReviewBadge.gate(found?.record)
-        if approve {
-            facts([("Pipeline", "\(PRReviewBadge.pipeline(pr).text) on \(sha)"), ("Merge gate", ReviewStateVocabulary.line(phase: found?.record.phase, gate: gate).word), ("As", "you, on your Bitbucket account")])
-            Text("Approving does not post comments.").foregroundStyle(.secondary)
-        } else {
-            facts([("Pull request", "\(repoLine) \u{00B7} \(pr.title)"), ("As", "you, on your Bitbucket account"), ("Sends", "A request for changes"), ("Review", verdictLine)])
-            Text("Post the comments you want the author to see first.").foregroundStyle(.secondary)
-        }
-        buttons(approve ? "Approve" : "Request changes", enabled: store.acting[pr.id] == nil) {
-            model.overlay = nil
-            store.perform(action, on: pr)
-        }
-    }
-
-    /// "Approve anyway": what is overridden, listed (a blocking finding in plain words), then the same approve.
-    @ViewBuilder private var overrideBody: some View {
-        let session = model.session(for: pr)
-        let info = store.overrideGate(for: pr, session: session).info
-        header("Approve #\(pr.ref.id) anyway?")
-        Text("The review does not allow an approval. This approves on Bitbucket, as you, over what is listed here.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if let info {
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(info.lines.enumerated()), id: \.offset) { index, line in
-                    Label(line, systemImage: index == 0 ? "exclamationmark.triangle.fill" : "circle.fill")
-                        .symbolRenderingMode(.hierarchical)
-                        .labelStyle(TintedIconLabel(color: index == 0 ? .yellow : .secondary))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            facts([("Pull request", repoLine), ("Pipeline", PRReviewBadge.pipeline(pr).text), ("Commit", String(pr.head?.prefix(7) ?? "\u{2014}"))])
-        } else {
-            Label("Not available now", systemImage: "xmark.octagon.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.red)
-        }
-        buttons("Approve anyway", enabled: info != nil && store.acting[pr.id] == nil) {
-            model.overlay = nil
-            if let session { store.performOverride(on: pr, session: session) }
-        }
-    }
-
-    @ViewBuilder private func combinedBody(_ action: CombinedAction) -> some View {
-        if let session = model.session(for: pr) {
-            let pending = PostPlan.pending(session.cards)
-            let tasks = pending.filter(\.wantsTask).count
-            let approve = action.final == .approve
-            header(action.title(count: pending.count) + " on #\(pr.ref.id)?")
-            facts([("Pull request", repoLine), ("Order", "comments first, then the verdict"), ("As", "you, on your Bitbucket account"),
-                   ("Then", approve ? "Approve the pull request" : "Mark it as needing changes"), ("Review", verdictLine)])
-            Divider()
-            cardList(pending, limit: 220)
-            Text("Posts \(pending.count) comment\(pending.count == 1 ? "" : "s")" + (tasks > 0 ? " and \(tasks) task\(tasks == 1 ? "" : "s")" : "") + ". If a comment fails to post, nothing after it is sent.")
-                .font(.footnote).foregroundStyle(.secondary)
-            buttons(action.title(count: pending.count), enabled: !pending.isEmpty && !session.posting && store.acting[pr.id] == nil) {
-                model.overlay = nil
-                store.performCombined(action, on: pr, session: session)
             }
         }
     }

@@ -7,7 +7,7 @@
 #
 # The copy in use: $CLAUDE_NOTCH_APP if set, else the one the login item starts (so after a move
 # to /Applications from the disk image it updates that one), else ~/Applications/AINotch.app.
-# It does not touch the hooks; the app's setup window (footer → Setup) points them at the app.
+# It does not touch the hooks; the app's setup window (the notch's menu → Setup) points them at the app.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

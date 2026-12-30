@@ -11,8 +11,24 @@ enum ReleaseBoardDev {
     static func preview(_ args: [String]) {
         NSApp.setActivationPolicy(.accessory)
         let store = ReleaseBoardStore(fixture: true)
-        let model = ReleaseBoardModel(board: store, sessions: nil, builds: nil, reviews: nil, prod: nil, fixture: true)
+        let model = ReleaseBoardModel(board: store, sessions: args.contains("--sessions") ? { let s = SessionStore(); s.start(); return s }() : nil, builds: nil, reviews: args.contains("--prs-list") ? { let r = ReviewStore(); r.loadFixtures(adding: BoardFixtures.notReady); return r }() : nil, prod: nil, fixture: true)
         ReleaseBoardController.shared.configure(model: model)
+        if args.contains("--sessions") { CommandsStore.shared.start() }
+        LinearAuthModel.shared.take(.signedIn(scopes: ["read"]), note: nil)
+        // `--linear <state>`: the Linear pane in one of its states.
+        if let i = args.firstIndex(of: "--linear"), i + 1 < args.count {
+            let auth = LinearAuthModel.shared
+            switch args[i + 1] {
+            case "ended": store.previewLinear(.signInEnded("expired")); auth.take(.signInAgain("expired"), note: nil)
+            case "signedout": store.previewLinear(.needsKey, empty: true); auth.take(.signedOut, note: nil)
+            case "changed": store.previewLinear(.outdated("tools"))
+            case "failed": store.previewLinear(.failed("no answer"))
+            case "waiting": auth.take(.waiting, note: nil)
+            case "broader": auth.take(.signedIn(scopes: ["read", "write"]), note: nil)
+            case "offer": LinearAuthModel.previewOffer = true
+            default: break
+            }
+        }
         let pane = args.firstIndex(of: "--pane").flatMap { $0 + 1 < args.count ? DashPane(rawValue: args[$0 + 1]) : nil }
         ReleaseBoardController.shared.show(pane: pane)
         // Dev: each pane, range and refresh change goes to stderr, so a keyboard test can read it.
@@ -28,6 +44,7 @@ enum ReleaseBoardDev {
             let parts = args[j + 1].split(separator: "x").compactMap { Double($0) }
             if parts.count == 2 { ReleaseBoardController.shared.setPreviewSize(NSSize(width: parts[0], height: parts[1])) }
         }
+        if BranchesSample.clicks != nil { listen() }
         if let i = args.firstIndex(of: "--ask"), i + 1 < args.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 if args[i + 1] == "rollback", let g = ProductionUpdates.latest(store.updates, channels: store.channelBranches), let r = store.rollback(for: g) { store.ask(.rollback(r)) }
@@ -67,39 +84,27 @@ enum ReleaseBoardDev {
         }
     }
 
-    /// `--app-tab-render fixture|real out.png [--days N]`: the App tab on sample data or on live reads (PostHog
-    /// stays "Add key" because the Keychain is refused here), drawn offscreen and saved as a PNG.
-    static func renderAppTab(_ args: [String]) {
-        NSApp.setActivationPolicy(.accessory)
-        guard let i = args.firstIndex(of: "--app-tab-render"), i + 2 < args.count else { FileHandle.standardError.write(Data("usage: --app-tab-render fixture|real out.png\n".utf8)); exit(2) }
-        let fixture = args[i + 1] != "real", out = args[i + 2]
-        let board = ReleaseBoardStore(fixture: fixture)
-        let model = ReleaseBoardModel(board: board, sessions: nil, builds: nil, reviews: nil, prod: nil, fixture: true, app: AppTabStore(fixture: fixture))
-        if let d = args.firstIndex(of: "--days"), d + 1 < args.count, let n = Int(args[d + 1]), !fixture { model.app.days = n }
-        model.setTab(.app)
-        if !fixture { board.refresh(force: true); model.app.refresh() }
-        let size = NSSize(width: 1800, height: 1130)
-        let host = NSHostingView(rootView: ReleaseBoardView(model: model, board: board).frame(width: size.width, height: size.height)
-            .background(LinearGradient(colors: [Color(red: 0.07, green: 0.06, blue: 0.16), Color(red: 0.10, green: 0.07, blue: 0.12)], startPoint: .topLeading, endPoint: .bottomTrailing)))
-        host.frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = host
-        window.appearance = NSAppearance(named: .darkAqua)
-        func save() {
-            host.layoutSubtreeIfNeeded()
-            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(3) }
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
-            FileHandle.standardError.write(Data("rendered \(out)\n".utf8))
-            exit(0)
+    /// `--branches <count>`: stands behind every window, on every space, and takes its clicks from stdin, so a person at
+    /// work on this Mac is not disturbed: `click x y`, `drag x y x2 y2` (points of the screen from its top left).
+    private static func listen() {
+        guard let info = ReleaseBoardController.shared.windowInfo, let window = NSApp.window(withWindowNumber: info.number) else { return }
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.orderBack(nil)
+        func send(_ type: NSEvent.EventType, _ x: Double, _ y: Double, to window: NSWindow) {
+            let at = window.convertPoint(fromScreen: NSPoint(x: x, y: (NSScreen.screens.first?.frame.height ?? 0) - y))
+            if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
         }
-        var waited = 0
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
-            MainActor.assumeIsolated {
-                waited += 1
-                let ready = fixture ? waited >= 2 : (model.app.data.updatedAt > 0 && !model.app.loading && board.updatedAt > 0)
-                if ready || waited > 150 { timer.invalidate(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { save() } }
-            }
+        func act(_ line: String) {
+            let words = line.split(separator: " "), n = words.dropFirst().compactMap { Double($0) }
+            guard n.count >= 2 else { return }
+            // A popover is a window of its own, over the page.
+            let at = NSPoint(x: n[0], y: (NSScreen.screens.first?.frame.height ?? 0) - n[1])
+            let target = NSApp.windows.first { $0 !== window && $0.isVisible && $0.frame.contains(at) && $0.contentView != nil } ?? window
+            send(.leftMouseDown, n[0], n[1], to: target)
+            if words[0] == "drag", n.count == 4 { for i in 1...12 { let t = Double(i) / 12; send(.leftMouseDragged, n[0] + (n[2] - n[0]) * t, n[1] + (n[3] - n[1]) * t, to: target) } }
+            send(.leftMouseUp, n.count == 4 ? n[2] : n[0], n.count == 4 ? n[3] : n[1], to: target)
+            FileHandle.standardError.write(Data("did \(line)\n".utf8))
         }
+        Thread.detachNewThread { while let line = readLine() { DispatchQueue.main.async { MainActor.assumeIsolated { act(line) } } } }
     }
 }

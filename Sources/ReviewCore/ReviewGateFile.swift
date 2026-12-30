@@ -24,14 +24,6 @@ public enum MergeGate: String, Codable, Sendable, Equatable {
         }
     }
 
-    public var shortTitle: String {
-        switch self {
-        case .ready: return "Ready"
-        case .notReady: return "Not ready"
-        case .needsLook: return "Needs look"
-        }
-    }
-
     public static func parse(_ text: String?) -> MergeGate? {
         guard let text else { return nil }
         let key = text.uppercased().replacingOccurrences(of: " ", with: "_")
@@ -78,12 +70,6 @@ public struct GateReason: Codable, Sendable, Equatable {
     }
 }
 
-public struct GateCI: Codable, Sendable, Equatable {
-    public var state: String
-    public var head: String?
-    public var covers: String?
-}
-
 public struct GateCoverage: Codable, Sendable, Equatable {
     public var files: Int
     public var read: Int
@@ -122,7 +108,7 @@ public struct GateFile: Codable, Sendable, Equatable {
     public var stated: MergeGate
     public var pack: String?
     public var reasons: [GateReason]
-    public var ci: GateCI?
+    public var ci: ReviewCI?
     public var coverage: GateCoverage?
     public var othersOpen: [GateOther]
     public var cannotVerify: [GateCannot]
@@ -136,7 +122,7 @@ public struct GateFile: Codable, Sendable, Equatable {
     /// `pre-existing` reason also counts).
     public var hasPreExisting: Bool = false
 
-    public init(stated: MergeGate, pack: String?, reasons: [GateReason], ci: GateCI?, coverage: GateCoverage?, othersOpen: [GateOther],
+    public init(stated: MergeGate, pack: String?, reasons: [GateReason], ci: ReviewCI?, coverage: GateCoverage?, othersOpen: [GateOther],
                 cannotVerify: [GateCannot], packChecks: [GatePackCheck], nitsNotShown: Int, risk: [String], deepCheck: Bool,
                 followUps: [GateFollowUp] = [], hasPreExisting: Bool = false) {
         self.stated = stated; self.pack = pack; self.reasons = reasons; self.ci = ci; self.coverage = coverage
@@ -155,7 +141,7 @@ public struct GateFile: Codable, Sendable, Equatable {
         stated = try c.decode(MergeGate.self, forKey: .stated)
         pack = try c.decodeIfPresent(String.self, forKey: .pack)
         reasons = try c.decode([GateReason].self, forKey: .reasons)
-        ci = try c.decodeIfPresent(GateCI.self, forKey: .ci)
+        ci = try c.decodeIfPresent(ReviewCI.self, forKey: .ci)
         coverage = try c.decodeIfPresent(GateCoverage.self, forKey: .coverage)
         othersOpen = try c.decode([GateOther].self, forKey: .othersOpen)
         cannotVerify = try c.decode([GateCannot].self, forKey: .cannotVerify)
@@ -177,14 +163,12 @@ public struct GateFile: Codable, Sendable, Equatable {
             // Others' comments, none critical or major: still listed, as the looking reason.
             return reason.code == "others-open" ? GateReason(code: "others-minor", text: reason.text, refs: reason.refs) : nil
         }
-        for code in GateRule.derivedCodes(self) where !out.contains(where: { $0.code == code }) { out.append(GateReason(code: code)) }
+        for code in GateRule.derivedCodes(self) where !out.contains(where: { $0.code == code }) {
+            out.append(GateReason(code: code, text: code == "ci-red" ? ci?.redText ?? "" : ""))
+        }
+        // A failure this PR did not cause is listed, but it is not what holds the PR back: last.
+        if ci?.judgedCause == .notThisPR { out = out.filter { $0.code != "ci-red" } + out.filter { $0.code == "ci-red" } }
         return out
-    }
-
-    /// Why Approve is off, in a few words: the gate and its first reason.
-    public var blockText: String {
-        let first = shownReasons.first?.text
-        return gate.title.lowercased() + (first.map { ": " + $0.prefix(1).lowercased() + $0.dropFirst() } ?? "")
     }
 
     /// The line under the buttons when Approve is off: the first reason in plain words, "+N more" after it.
@@ -246,7 +230,7 @@ public struct GateFile: Codable, Sendable, Equatable {
             guard let d = item as? [String: Any], let code = str(d["code"]) else { return nil }
             return GateReason(code: code, text: str(d["text"]) ?? "", refs: (d["refs"] as? [Any] ?? []).compactMap { str($0) })
         }
-        let ci = (object["ci"] as? [String: Any]).map { GateCI(state: str($0["state"]) ?? "none", head: str($0["head"]), covers: str($0["covers"])) }
+        let ci = (object["ci"] as? [String: Any]).map(ReviewCI.init(object:))
         let coverage = (object["coverage"] as? [String: Any]).map { d -> GateCoverage in
             let unread = (d["unread"] as? [Any] ?? []).compactMap { str($0) }
             let files = int(d["files"]) ?? 0
@@ -325,7 +309,10 @@ public enum GateRule {
     public static func decide(_ file: GateFile) -> MergeGate {
         var codes = Set(file.reasons.map(\.code).filter { isBacked($0, in: file) }).union(derivedCodes(file))
         if file.reasons.contains(where: { $0.code == "others-open" }), !codes.contains("others-open") { codes.insert("others-minor") }
-        return decide(codes: codes, softOthers: file.othersOpen.contains { !$0.isHard })
+        // A failed pipeline blocks unless the review judged its cause: not this PR's, it no longer decides; unknown, it needs a look.
+        let cause = codes.contains("ci-red") ? file.ci?.judgedCause : nil
+        if cause == .notThisPR || cause == .unknown { codes.remove("ci-red") }
+        return decide(codes: codes, softOthers: cause == .unknown || file.othersOpen.contains { !$0.isHard })
     }
 
     /// NOT_READY on any blocking code; NEEDS_LOOK on any looking code or an unresolved minor/unknown comment from

@@ -125,13 +125,6 @@ enum SessionFeaturesSelfCheck {
         }
         expect(FailureReason.text(nil) == "Failed", "reason nil")
 
-        // Dot and wing priority.
-        var failed = CollapsedStripSelfCheck.session("f", .idle)
-        failed.failure = "overloaded"
-        expect(StripDots.state(of: failed, now: 1_000) == .failed, "failed dot")
-        expect(WingSlot.pick(waiting: 1, sessionFailures: 1, justDone: true, prodAlert: false, buildFailure: false, subagents: 0) == .waiting(1), "waiting beats failed")
-        expect(WingSlot.pick(waiting: 0, sessionFailures: 2, vpnDropped: true, justDone: true, prodAlert: true, buildFailure: true, subagents: 3) == .sessionFailed(2), "failed beats the rest")
-
         // Git status.
         let clean = GitStatusParse.parse("# branch.oid 1234567890abcdef\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n")
         expect(clean.isRepo && clean.branch == "main" && clean.changed == 0 && clean.ahead == 0 && clean.upstream == "origin/main", "git clean")
@@ -153,7 +146,7 @@ enum SessionFeaturesSelfCheck {
             PipelineRun(uuid: "u\(n)", ref: repo ?? ref(n), state: state, branch: branch, selectorKey: "branches:x", commit: commit, createdAt: created)
         }
         func build(_ id: String, _ state: BuildState, commit: String?, created: Double) -> EASBuild {
-            EASBuild(id: id, state: state, platform: "ios", profile: "preview", commit: commit, createdAt: created, url: URL(string: "https://expo.dev/b/\(id)")!)
+            EASBuild(id: id, state: state, platform: "ios", profile: "production", commit: commit, createdAt: created, url: URL(string: "https://expo.dev/b/\(id)")!)
         }
         var git = SessionGit(repo: "fixture-ws/app", branch: "feat/x")
         git.isRepo = true; git.head = "abcdef1234567890"
@@ -207,6 +200,50 @@ enum SessionFeaturesSelfCheck {
             var a = SessionGit(branch: "feat-a"); a.isRepo = true
             var m = SessionGit(branch: "main"); m.isRepo = true
             expect(SessionWork(dir: root + "/wt-a", git: a, start: m).line == "checked out: main · working in: feat-a (wt-a)", "details line")
+            // The shared git runner: it answers, says nothing for a failure, and stops a git that never ends.
+            mkfifo(root + "/never", 0o600)
+            let answered = DispatchSemaphore(value: 0)
+            nonisolated(unsafe) var git: (branch: String?, failed: String?, stopped: ProcessResult?, took: Double) = (nil, nil, nil, 0)
+            DispatchQueue.global().async {
+                git.branch = Git.text(root + "/wt-a", ["branch", "--show-current"])
+                git.failed = Git.text(root, ["log"])
+                let started = Date()
+                git.stopped = Git.run(main, ["hash-object", root + "/never"], timeout: 0.5)
+                git.took = Date().timeIntervalSince(started)
+                answered.signal()
+            }
+            answered.wait()
+            expect(git.branch == "feat-a\n" && git.failed == nil, "git runner: the answer, and nothing when git fails")
+            expect(git.stopped?.timedOut == true && git.stopped?.status != 0 && git.took < 3, "git runner: stopped at its time limit")
+            // The Code panel's git history: written lines per day, without lockfiles, binaries, merges and copies of a commit.
+            let repo = root + "/history"
+            try? FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+            sh(repo, ["init", "-q", "-b", "main"])
+            func commit(_ name: String, _ text: String, _ subject: String, at: Double) {
+                try? text.write(toFile: repo + "/" + name, atomically: true, encoding: .utf8)
+                sh(repo, ["add", name]); sh(repo, ["commit", "-q", "-m", subject, "--date=\(Int(at)) +0000"])
+            }
+            let now = Date().timeIntervalSince1970, yesterday = now - 86_400
+            commit("a.swift", "1\n2\n3\n", "first", at: yesterday)
+            commit("yarn.lock", String(repeating: "x\n", count: 50), "lock", at: yesterday)
+            commit("logo.bin", "a\u{0}b\n", "binary", at: yesterday)
+            commit("a.swift", "1\n2\n4\n5\n", "second", at: now)
+            commit("b.swift", "1\n2\n", "third", at: now)
+            sh(repo, ["checkout", "-q", "-b", "copy", "HEAD~2"]); sh(repo, ["cherry-pick", "main~1"])
+            nonisolated(unsafe) var readings: [[String: [String: LineTally]]] = []
+            let read = DispatchSemaphore(value: 0)
+            let history = GitStats { readings.append($0); read.signal() }
+            history.refresh([repo], days: 183); read.wait()
+            let days = readings.last?[repo] ?? [:]
+            expect(days == [UsageScanner.day(of: yesterday): LineTally(added: 3, removed: 0, files: 1), UsageScanner.day(of: now): LineTally(added: 4, removed: 1, files: 2)],
+                   "git history: lines per day, each change once (\(days))")
+            try? FileManager.default.moveItem(atPath: repo + "/.git/HEAD", toPath: repo + "/.git/HEAD-away")
+            history.refresh([repo], days: 183); read.wait()
+            expect(!days.isEmpty && readings.last?[repo] == days, "git history: a reading git could not give keeps the last one")
+            try? FileManager.default.removeItem(atPath: repo)
+            history.refresh([repo], days: 183); read.wait()
+            expect(readings.last == [:], "git history: a repository that is gone has no lines")
+            expect(GitStats.isDue(lastReadAt: 0, now: now) && !GitStats.isDue(lastReadAt: now - 299, now: now) && GitStats.isDue(lastReadAt: now - 301, now: now), "git history: opened again within five minutes reads nothing")
             try? FileManager.default.removeItem(atPath: root)
         }
 

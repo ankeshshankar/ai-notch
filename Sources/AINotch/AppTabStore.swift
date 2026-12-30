@@ -1,44 +1,61 @@
 import Foundation
 import BoardCore
 
-/// Everything the App tab shows, already parsed.
+/// What the Production page shows of the app itself, already parsed.
 struct AppTabData: Equatable {
     var active: AppActive?
     var daily: [DailyActive] = []
-    var lifecycle: Lifecycle?
     var versions: [VersionUsage] = []
-    var pickup: [PickupLine] = []
-    var flows: [FlowCount] = []
-    var speed: [SpeedRow] = []
     var routes: [RouteSpeed] = []
     /// The new app's crash rate from EAS update insights, in percent of launches; nil without that data.
     var newAppCrashPercent: Double?
-    /// "a1b2c3 · 12 users · 340 launches": the live update of the new app.
-    var liveUpdate: String?
     var posthog: BoardSource = .idle
     var observe: BoardSource = .idle
     var updatedAt: Double = 0
 }
 
-/// The App tab's own sources: PostHog (the query API, with the user's read key) and EAS observe (eas-cli 27
-/// through npx, never the installed global one). It polls only while the tab is open, plus one slow refresh
-/// every 30 minutes; the last answers are cached on disk so the tab opens at once.
+/// Sample figures for the dashboard's previews and self-checks.
+enum AppTabFixture {
+    static func data() -> AppTabData {
+        var d = AppTabData()
+        var a = AppActive()
+        a.daily = 2140; a.weekly = 4108; a.monthly = 6920; a.previousMonthly = 6711
+        d.active = a
+        let base = [1209, 1414, 1474, 1428, 1358, 1492, 1473, 1500, 1520, 1480, 1540, 1510, 1560, 1530]
+        d.daily = base.enumerated().map { DailyActive(day: String(format: "2026-11-%02d", $0.offset + 10), users: $0.element + 600) }
+        d.versions = [
+            VersionUsage(platform: "iOS", version: "2.0.1", users: 1211, crashUsers: 4, crashes: 4),
+            VersionUsage(platform: "iOS", version: "2.0.0", users: 1036, crashUsers: 5, crashes: 5),
+            VersionUsage(platform: "Android", version: "2.0.1", users: 1022, crashUsers: 7, crashes: 7),
+            VersionUsage(platform: "Android", version: "2.0.0", users: 824, crashUsers: 11, crashes: 11),
+            VersionUsage(platform: "Android", version: "1.9.0", users: 6),
+        ]
+        d.routes = [RouteSpeed(route: "/orders", p90: 1.9), RouteSpeed(route: "/search", p90: 1.4)]
+        d.newAppCrashPercent = 0
+        d.posthog = .ok; d.observe = .ok
+        d.updatedAt = Date().timeIntervalSince1970 - 20
+        return d
+    }
+}
+
+/// The Production page's sources about the app itself: PostHog (the query API, with the user's read key) and
+/// Expo Observe (`EASObserve`). It reads only while the page is open; the last answers are kept on disk, so the
+/// page opens with them at once.
 @MainActor
 final class AppTabStore: ObservableObject {
     @Published private(set) var data = AppTabData()
-    @Published var days = 7 { didSet { if days != oldValue { load(cached: true); refresh() } } }
+    /// How far back the shares per version look; the daily chart always has a week.
+    @Published var days = 1 { didSet { if days != oldValue { load(cached: true); refresh() } } }
     @Published private(set) var loading = false
 
-    /// An open of the tab within this many seconds of a read does not read again.
+    /// An open of the page within this many seconds of a read does not read again.
     nonisolated static let reuseFor: Double = 120
-    nonisolated static let easCLI = "eas-cli@27.11.0"
     nonisolated static let cacheFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/notch/app-tab-cache.json")
     private var raw: [String: Data] = [:]
     private var rawAt: Double = 0
     private var timer: Timer?
-    private var sweep: Timer?
     private var inFlight = false
-    /// Insights for the new app's live update, set by the board store when it has them.
+    /// The live update's crash rate, set by the dashboard's model when it has it.
     var liveUpdate: () -> (text: String?, crashPercent: Double?) = { (nil, nil) }
     let isFixture: Bool
 
@@ -49,22 +66,20 @@ final class AppTabStore: ObservableObject {
 
     func open() {
         guard !isFixture else { return }
-        // Opening the tab again soon after a read (a quick tab switch, the board opened twice) shows
-        // what it has: each read is seven PostHog queries and two `npx eas-cli` runs.
+        // Opening the page again soon after a read shows what it has: each read is three PostHog
+        // queries and one run of Expo's tool.
         let fresh = Date().timeIntervalSince1970 - rawAt < Self.reuseFor && raw["active.\(days)"] != nil
-        if !fresh { refresh() }
+        if !fresh { read() }
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in Task { @MainActor in self?.read() } }
+        timer?.tolerance = 30
     }
     func close() { timer?.invalidate(); timer = nil }
 
-    /// One slow refresh every 30 minutes, whether or not the tab is open.
-    func startSweep() {
-        guard !isFixture, sweep == nil else { return }
-        sweep = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in Task { @MainActor in self?.refresh() } }
-    }
+    /// Read again now, while the page is open. Closed, nothing shows the answer, and the page reads for itself when it opens.
+    func refresh() { if timer != nil { read() } }
 
-    func refresh() {
+    private func read() {
         guard !isFixture, !inFlight else { return }
         inFlight = true; loading = true
         let days = days
@@ -85,8 +100,7 @@ final class AppTabStore: ObservableObject {
             raw = merged
             rawAt = at
             var shown = out
-            let latest = liveUpdate()
-            shown.liveUpdate = latest.text; shown.newAppCrashPercent = latest.crashPercent
+            shown.newAppCrashPercent = liveUpdate().crashPercent
             if shown != data { data = shown }
             inFlight = false; loading = false
         }
@@ -99,18 +113,23 @@ final class AppTabStore: ObservableObject {
         if raw.isEmpty, let saved = Self.readCache() { raw = saved.raw; rawAt = saved.at }
         var out = Self.assemble(raw: raw, days: days, posthog: raw.isEmpty ? .idle : .ok, observe: raw.isEmpty ? .idle : .ok)
         out.updatedAt = rawAt
-        let live = liveUpdate()
-        out.liveUpdate = live.text; out.newAppCrashPercent = live.crashPercent
+        out.newAppCrashPercent = liveUpdate().crashPercent
         data = out
     }
 
+    /// 2: the queries read the new app only; an older cache holds old-app answers and is dropped.
+    nonisolated static let cacheVersion = 2
+    nonisolated private static let names: Set<String> = ["active", "daily", "builds", "routes"]
+
     nonisolated static func readCache() -> (raw: [String: Data], at: Double)? {
         guard let blob = try? Data(contentsOf: cacheFile), let object = try? JSONSerialization.jsonObject(with: blob) as? [String: Any],
-              let at = object["at"] as? Double, let items = object["raw"] as? [String: String] else { return nil }
-        return (items.compactMapValues { Data(base64Encoded: $0) }, at)
+              object["v"] as? Int == cacheVersion, let at = object["at"] as? Double, let items = object["raw"] as? [String: String] else { return nil }
+        // Answers of queries that are no longer asked stay behind.
+        let kept = items.filter { names.contains(String($0.key.prefix { $0 != "." })) }
+        return (kept.compactMapValues { Data(base64Encoded: $0) }, at)
     }
     nonisolated static func save(raw: [String: Data], at: Double) {
-        let object: [String: Any] = ["at": at, "raw": raw.mapValues { $0.base64EncodedString() }]
+        let object: [String: Any] = ["v": cacheVersion, "at": at, "raw": raw.mapValues { $0.base64EncodedString() }]
         guard let blob = try? JSONSerialization.data(withJSONObject: object) else { return }
         try? FileManager.default.createDirectory(at: cacheFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? blob.write(to: cacheFile, options: .atomic)
@@ -129,10 +148,7 @@ final class AppTabStore: ObservableObject {
                 ("active", AppQueries.hogQLBody(AppQueries.active)),
                 ("daily", AppQueries.hogQLBody(AppQueries.daily(days: max(days, 7)))),
                 ("builds", AppQueries.hogQLBody(AppQueries.builds(days: days))),
-                ("pickupV", AppQueries.hogQLBody(AppQueries.pickupByVersion)),
-                ("pickupT", AppQueries.hogQLBody(AppQueries.pickupTotals)),
-                ("lifecycle", AppQueries.lifecycleBody(days: days)),
-            ] + (AppQueries.flowCounts(days: days, flows: config.app.flows).map { [("flows", AppQueries.hogQLBody($0))] } ?? [])
+            ]
             var problem: String?
             var signInNeeded = false
             await withTaskGroup(of: (String, PostHogReply).self) { group in
@@ -147,8 +163,7 @@ final class AppTabStore: ObservableObject {
             }
             out.posthog = signInNeeded && out.raw.isEmpty ? .needsKey : out.raw.isEmpty ? .failed(problem ?? "no answer") : .ok
         }
-        let (speed, routes, state) = await observe
-        if let speed { out.raw["speed"] = speed }
+        let (routes, state) = await observe
         if let routes { out.raw["routes"] = routes }
         out.observe = state
         return out
@@ -164,22 +179,13 @@ final class AppTabStore: ObservableObject {
         return await PostHogAuth.shared.send(request, host: host)
     }
 
-    /// eas-cli 27 through npx: the global eas-cli is older than the observe commands.
-    nonisolated static func readObserve(days: Int) async -> (Data?, Data?, BoardSource) {
-        await Task.detached { () -> (Data?, Data?, BoardSource) in
-            guard let eas = EASConfig.settings else { return (nil, nil, .failed("no eas project")) }
-            guard let npx = EASConfig.path.split(separator: ":").map({ "\($0)/npx" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-                return (nil, nil, .failed("npx not found"))
-            }
-            EASConfig.ensureFolder()
-            let env = EASConfig.environment(token: EASConfig.readToken())
-            func run(_ command: String) -> Data? {
-                guard let result = runProcess(npx, ["-y", easCLI, command, "--project-id", eas.projectId, "--days", "\(days)", "--json", "--non-interactive"],
-                                              environment: env, directory: EASConfig.folder, timeout: 120), result.status == 0 else { return nil }
-                return result.output
-            }
-            let summary = run("observe:metrics-summary"), routes = run("observe:routes")
-            return (summary, routes, summary == nil && routes == nil ? .failed("eas observe failed") : .ok)
+    /// Expo Observe, by Expo's own tool.
+    nonisolated static func readObserve(days: Int) async -> (Data?, BoardSource) {
+        await Task.detached { () -> (Data?, BoardSource) in
+            guard let eas = EASObserve.Reader() else { return (nil, .failed("no eas project")) }
+            guard eas.canRun else { return (nil, .failed("npx not found")) }
+            let routes = eas.read("observe:routes", days: days)
+            return (routes, routes == nil ? .failed("eas observe failed") : .ok)
         }.value
     }
 
@@ -191,24 +197,8 @@ final class AppTabStore: ObservableObject {
         out.posthog = posthog; out.observe = observe
         out.active = blob("active").flatMap(AppStats.active)
         out.daily = blob("daily").flatMap(AppStats.daily) ?? []
-        out.lifecycle = blob("lifecycle").flatMap(AppStats.lifecycle)
         out.versions = blob("builds").flatMap(AppStats.versions) ?? []
-        out.flows = blob("flows").flatMap { AppStats.flows($0, configured: ReleaseBoardStore.config().app.flows) } ?? []
-        out.speed = blob("speed").flatMap(AppStats.speedRows) ?? []
         out.routes = blob("routes").flatMap { AppStats.slowestRoutes($0) } ?? []
-        if let v = blob("pickupV").flatMap(AppStats.rows), let t = blob("pickupT").flatMap(AppStats.rows) {
-            let perVersion = v.compactMap { r -> (day: String, platform: String, version: String, users: Int)? in
-                guard r.count >= 4, let d = r[0] as? String, let p = r[1] as? String, let ver = r[2] as? String else { return nil }
-                return (d, p, ver, AppStats.int(r[3]))
-            }
-            let totals = t.compactMap { r -> (day: String, platform: String, users: Int)? in
-                guard r.count >= 3, let d = r[0] as? String, let p = r[1] as? String else { return nil }
-                return (d, p, AppStats.int(r[2]))
-            }
-            var latest: [String: String] = [:]
-            for platform in ["Android", "iOS"] { if let l = AppStats.latest(out.versions, platform: platform, isNew: false) { latest[platform] = l } }
-            out.pickup = AppStats.pickup(perVersion: perVersion, totals: totals, latest: latest)
-        }
         return out
     }
 }

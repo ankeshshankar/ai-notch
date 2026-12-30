@@ -28,13 +28,13 @@ enum EventSound: String, CaseIterable, Sendable {
         switch self {
         case .needsInput: return "Agent needs you"
         case .finished: return "Agent finished"
-        case .failed: return "Turn failed"
-        case .contextFull: return "Context almost full"
+        case .failed: return "Agent stopped by an error"
+        case .contextFull: return "Chat memory nearly full"
         case .prodAlert: return "Production alert"
         case .buildFailed: return "Build failed"
         case .buildPassed: return "Build passed"
         case .prNews: return "Pull request news"
-        case .trouble: return "VPN dropped, memory critical"
+        case .trouble: return "VPN is off, or memory nearly full"
         }
     }
 
@@ -100,7 +100,6 @@ final class SoundPrefs: ObservableObject {
 @MainActor
 protocol SoundBackend: AnyObject {
     func play(_ event: EventSound, volume: Float)
-    func stop()
 }
 
 /// NSSound, made when a sound plays and let go when it ends: nothing is kept loaded or running
@@ -139,7 +138,7 @@ final class NSSoundBackend: NSObject, SoundBackend, NSSoundDelegate {
         sound.play()
     }
 
-    func stop() {
+    private func stop() {
         current?.delegate = nil
         current?.stop()
         current = nil
@@ -202,7 +201,5 @@ final class SoundPlayer {
 @MainActor
 final class FakeSoundBackend: SoundBackend {
     private(set) var played: [(EventSound, Float)] = []
-    private(set) var stops = 0
     func play(_ event: EventSound, volume: Float) { played.append((event, volume)) }
-    func stop() { stops += 1 }
 }

@@ -1,11 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// `--board-bench`: the release board's timings on sample data, drawn offscreen (never on a screen):
-/// open to first frame, a tab switch, and a burst of model publishes with the number of body
-/// evaluations and the CPU time they cost. Dev only; prints one line per measurement.
+/// `--board-bench`: the dashboard's timings on sample data, drawn offscreen (never on a screen): open to first
+/// frame, a switch to each page, and the CPU time of a burst of model publishes and of 10 s idle, open and closed.
+/// Dev only; prints one line per measurement.
 @MainActor
 enum BoardBench {
+    /// Only the unused App tab still counts here; it goes with that view.
     nonisolated(unsafe) static var bodies = 0
 
     private static func say(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
@@ -28,20 +29,20 @@ enum BoardBench {
     static func run() {
         NSApp.setActivationPolicy(.accessory)
         let board = ReleaseBoardStore(fixture: true)
-        let size = NSSize(width: 1800, height: 1130)
+        let size = NSSize(width: 1440, height: 900)
+        let state = DashboardState()
         var model: ReleaseBoardModel!
         var host: NSHostingView<AnyView>!
         var window: NSWindow!
         func frame() {
-            // Layout and the display-list update, not the rasteriser: cacheDisplay draws the panel's
-            // 40 pt shadow on the CPU (seconds), where the app has the GPU do it.
+            // Layout and the display-list update, not the rasteriser: in the app the GPU does that.
             host.layoutSubtreeIfNeeded()
             CATransaction.flush()
         }
         let first = ms {
             model = ReleaseBoardModel(board: board, sessions: nil, builds: nil, reviews: nil, prod: nil, fixture: true)
             model.open()
-            host = NSHostingView(rootView: AnyView(ReleaseBoardView(model: model, board: board).frame(width: size.width, height: size.height).environment(\.colorScheme, .dark)))
+            host = NSHostingView(rootView: AnyView(DashboardRoot(model: model, board: board, state: state).frame(width: size.width, height: size.height).environment(\.colorScheme, .dark)))
             host.frame = NSRect(origin: .zero, size: size)
             window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host
@@ -49,15 +50,14 @@ enum BoardBench {
         }
         say(String(format: "open_to_first_frame_ms\t%.1f", first))
         spin(0.5)
-        var switches: [Double] = []
-        for tab in [BoardTab.app, .releases, .app, .releases] {
-            switches.append(ms { model.setTab(tab); frame() })
-            spin(0.2)
+        for pane in DashPane.allCases.filter({ $0 != state.pane }) + [state.pane] {
+            let first = ms { state.pane = pane; frame() }
+            spin(0.4)
+            say(String(format: "page_switch_ms\t%@\t%.1f", pane.rawValue, first))
         }
-        say(String(format: "tab_switch_ms\t%.1f\t(mean of %d)", switches.reduce(0, +) / Double(switches.count), switches.count))
 
         // 30 store ticks (a rebuild each, no data change) while the board is open (what sessions, builds and prod do).
-        let bodiesBefore = bodies, cpuBefore = cpu()
+        let cpuBefore = cpu()
         let burst = ms {
             for _ in 0..<30 {
                 model.rebuild()
@@ -65,16 +65,16 @@ enum BoardBench {
             }
         }
         spin(0.6)
-        say(String(format: "publish_burst\t30 rebuilds\tbodies=%d\tcpu_ms=%.0f\twall_ms=%.0f", bodies - bodiesBefore, (cpu() - cpuBefore) * 1000, burst))
+        say(String(format: "publish_burst\t30 rebuilds\tcpu_ms=%.0f\twall_ms=%.0f", (cpu() - cpuBefore) * 1000, burst))
 
         // Idle with the board open for 10 s: the timers and animations alone.
-        let idleBodies = bodies, idleCPU = cpu()
+        let idleCPU = cpu()
         spin(10)
-        say(String(format: "open_idle_10s\tbodies=%d\tcpu_ms=%.0f", bodies - idleBodies, (cpu() - idleCPU) * 1000))
+        say(String(format: "open_idle_10s\tcpu_ms=%.0f", (cpu() - idleCPU) * 1000))
         model.closed()
-        let closedBodies = bodies, closedCPU = cpu()
+        let closedCPU = cpu()
         spin(10)
-        say(String(format: "closed_idle_10s\tbodies=%d\tcpu_ms=%.0f", bodies - closedBodies, (cpu() - closedCPU) * 1000))
+        say(String(format: "closed_idle_10s\tcpu_ms=%.0f", (cpu() - closedCPU) * 1000))
         exit(0)
     }
 }

@@ -31,6 +31,18 @@ final class PRReviewStore: ObservableObject {
 
     /// Whether the notice now shown for this key says something failed.
     func noticeFailed(_ id: String) -> Bool { notices[id] != nil && failedNotices[id] == notices[id] }
+    /// A click that was stopped because the pipeline got worse after its confirm opened: the page asks again on this.
+    struct Reopened: Equatable {
+        var action: ReviewAction
+        var combined: CombinedAction?
+        /// Just read from Bitbucket.
+        var now: ReviewGate.Confirmed
+        /// What the list showed at the click; once the list has moved on, it counts again.
+        var seen: ReviewGate.Confirmed
+    }
+    @Published private(set) var reopened: [String: Reopened] = [:]
+    func clearReopened(_ id: String) { if reopened[id] != nil { reopened[id] = nil } }
+
     @Published private(set) var autoOn: Bool
     @Published private(set) var hasWriteToken = false
     /// Unseen developer replies under my comments, by pull request key.
@@ -38,8 +50,9 @@ final class PRReviewStore: ObservableObject {
 
     /// The signed-in user's uuid, for "already approved" (set by ReviewStore).
     var meUUID: () -> String? = { nil }
-    /// A review (or follow-up) reached a verdict: the notch's notification and the waiting count hang off this.
-    var onFinished: (PullRequestRef, ReviewRecord) -> Void = { _, _ in }
+    /// A review (or follow-up) reached a verdict: the waiting count hangs off this, and the notification when it says
+    /// something new (`isNews`: the first result, a changed one, or new replies).
+    var onFinished: (PullRequestRef, ReviewRecord, _ isNews: Bool) -> Void = { _, _, _ in }
 
     /// A review that waits its turn. Whether it is full or a follow-up is decided when its turn comes (`pump`); `full` and
     /// `own` are what was asked for.
@@ -159,13 +172,6 @@ final class PRReviewStore: ObservableObject {
         }
     }
 
-    /// The pull requests waiting for my call: review done on the current commit, nothing approved, requested or posted since.
-    func waitingKeys(_ prs: [PullRequest], muted: Set<String>) -> [String] {
-        ReviewWaiting.keys(prs.filter { $0.role == .reviewing }.map {
-            WaitingInput(key: $0.ref.key, head: $0.head, decided: $0.myReview != .none, muted: muted.contains($0.id))
-        }, ledger: ledger)
-    }
-
     /// The run that counts for a row: the one for its head now; else the newest older one,
     /// which shows as outdated.
     func record(for pr: PullRequest) -> (record: ReviewRecord, outdated: Bool)? {
@@ -181,26 +187,17 @@ final class PRReviewStore: ObservableObject {
         return ledger.shown(pr.ref.key, head: head)?.attempt
     }
 
+    /// Whether the action can be confirmed now: a finished review of the current commit, whatever it suggests.
     func gate(_ action: ReviewAction, for pr: PullRequest) -> ReviewGate {
-        guard let found = record(for: pr), !found.outdated else { return .blocked("no review of the current commit") }
-        let pipeline: PipelineState = pr.build.map { $0.state == .succeeded ? .green : .notGreen } ?? .unknown
-        return ReviewGate.check(action, record: found.record, currentHead: pr.head, pipeline: pipeline,
-                                alreadyApproved: pr.myReview == .approved)
+        ReviewGate.check(action, record: record(for: pr)?.record, currentHead: pr.head, pipeline: PipelineState(pr.build?.state), alreadyApproved: pr.myReview == .approved)
     }
 
-    private func pipelineState(_ pr: PullRequest) -> PipelineState { pr.build.map { $0.state == .succeeded ? .green : .notGreen } ?? .unknown }
+    /// What a confirm is opened on: the send stops when the pull request moved past it.
+    static func confirmed(_ pr: PullRequest) -> ReviewGate.Confirmed { .init(head: pr.head, pipeline: PipelineState(pr.build?.state)) }
 
     /// The combined actions on offer for the cards switched on, each with its gate.
     func combinedOptions(for pr: PullRequest, pending: [SuggestedComment]) -> [(action: CombinedAction, gate: ReviewGate)] {
-        guard let found = record(for: pr), !found.outdated else { return [] }
-        return ReviewGate.combinedOptions(pending: pending, record: found.record, currentHead: pr.head, pipeline: pipelineState(pr), alreadyApproved: pr.myReview == .approved)
-    }
-
-    /// "Approve anyway", from the cards and the threads as last read (the click reads them again).
-    func overrideGate(for pr: PullRequest, session: PRChatSession?) -> OverrideGate {
-        guard let session, let found = record(for: pr), !found.outdated else { return .unavailable("no review of the current commit") }
-        return ReviewGate.checkOverride(cards: session.cards, replies: session.replies, record: found.record, currentHead: pr.head,
-                                        pipeline: pipelineState(pr), alreadyApproved: pr.myReview == .approved)
+        ReviewGate.combinedOptions(pending: pending, record: record(for: pr)?.record, currentHead: pr.head, pipeline: PipelineState(pr.build?.state), alreadyApproved: pr.myReview == .approved)
     }
 
     // MARK: Replies
@@ -501,7 +498,12 @@ final class PRReviewStore: ObservableObject {
                 self.ledger.set(current)
                 self.save()
             }
-            guard let base else { runner.start(spec, done: done); return }
+            guard let base else {
+                // A failed pipeline is read by the app: the reviewer cannot read a log itself.
+                if !Self.isDevRun { spec.ciFacts = await PRReviewCIFacts.read(job.ref, head: job.head, token: token) }
+                runner.start(spec, done: done)
+                return
+            }
             // A follow-up: what the last review said and did, and the comments on the pull request now.
             var (log, commits) = await self.followUpInput(job.ref, base: base, head: job.head)
             let raw = await PRReviewAPI.rawComments(job.ref)
@@ -577,12 +579,14 @@ final class PRReviewStore: ObservableObject {
         }
         if record.phase == .done, record.notified != true, record.own != true {
             record.notified = true
+            let previous = ReviewNews.previous(to: record, in: ledger)
             ledger.set(record)
             save()
             let finished = record
             Task { @MainActor in
                 await self.refreshReplies(ref, head: finished.head)
-                self.onFinished(ref, finished)
+                let replies = ReviewNews.newReplies(ReplyFiles.load(Self.folder(ref, head: finished.head)).threads, seen: ReplyFiles.seen(ref), since: previous)
+                self.onFinished(ref, finished, ReviewNews.isNews(finished, previous: previous, newReplies: replies))
             }
             return
         }
@@ -692,6 +696,11 @@ final class PRReviewStore: ObservableObject {
                 if existing.baseHead == nil {
                     record.mergeGate = (try? Data(contentsOf: folder.appendingPathComponent("gate.json"))).flatMap {
                         GateFile.settle(gateJSON: $0, findings: parsed.findings, commentsJSON: try? Data(contentsOf: folder.appendingPathComponent("comments.json")))
+                    }.map { file in
+                        // Log text: the facts were masked before the review saw them; what it copied is masked again.
+                        var file = file
+                        file.ci = file.ci?.masked { Redact.mask($0, keep: [existing.head]) }
+                        return file
                     }
                 }
             } else {
@@ -714,7 +723,7 @@ final class PRReviewStore: ObservableObject {
 
     /// The click's second step: read the pull request again, check the gate on that, and only
     /// then send. Nothing here runs without the user's confirm in the view.
-    func perform(_ action: ReviewAction, on pr: PullRequest) {
+    func perform(_ action: ReviewAction, on pr: PullRequest, confirmed: ReviewGate.Confirmed) {
         let id = pr.ref.key
         guard acting[id] == nil else { return }
         let initial = gate(action, for: pr)
@@ -722,7 +731,7 @@ final class PRReviewStore: ObservableObject {
             fail(id, "Not sent: " + Self.reason(initial))
             return
         }
-        guard let head = pr.head else { return }
+        guard let head = record(for: pr)?.record.head else { return }
         acting[id] = action == .approve ? "Approving…" : "Requesting changes…"
         notices[id] = nil
         let ref = pr.ref
@@ -738,8 +747,9 @@ final class PRReviewStore: ObservableObject {
                 return
             }
             let again = ReviewGate.check(action, record: ledger.record(id, head: head), currentHead: fresh.head, pipeline: fresh.pipeline,
-                                         isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved)
+                                         isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved, confirmed: confirmed)
             guard again.isAllowed else {
+                if again == .blocked(ReviewGate.pipelineText) { reopened[id] = Reopened(action: action, now: .init(head: fresh.head, pipeline: fresh.pipeline), seen: Self.confirmed(pr)) }
                 fail(id, "Not sent: " + Self.reason(again))
                 return
             }
@@ -771,48 +781,15 @@ final class PRReviewStore: ObservableObject {
         }
     }
 
-    /// "Approve anyway" after its confirm: the pull request, the pipeline and my threads are read again, the same
-    /// override gate is checked on that, and only then the approval is sent (nothing is posted).
-    func performOverride(on pr: PullRequest, session: PRChatSession) {
-        let id = pr.ref.key
-        guard acting[id] == nil, !session.posting, let head = pr.head else { return }
-        let initial = overrideGate(for: pr, session: session)
-        guard initial.isAvailable else { if case .unavailable(let why) = initial { fail(id, "Not sent: " + why) }; return }
-        acting[id] = "Approving…"
-        notices[id] = nil
-        let ref = pr.ref
-        let me = meUUID()
-        Task { @MainActor in
-            defer { acting[id] = nil }
-            guard await PRReviewAPI.hasWriteTokenAsync() else { fail(id, "Needs the write token: Setup → Pull requests"); return }
-            guard let fresh = await PRReviewAPI.fresh(ref, me: me) else { fail(id, "Not sent: could not read the pull request"); return }
-            guard let raw = await PRReviewAPI.rawComments(ref) else { fail(id, "Not sent: could not read the comments"); return }
-            let cards = session.cards
-            let replies = ReplyFiles.update(raw: raw, ref: ref, folder: session.folder, me: me, posted: Set(cards.compactMap(\.postedID)))
-            let again = ReviewGate.checkOverride(cards: cards, replies: replies, record: ledger.record(id, head: head), currentHead: fresh.head,
-                                                 pipeline: fresh.pipeline, isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved)
-            guard again.isAvailable else { if case .unavailable(let why) = again { fail(id, "Not sent: " + why) }; return }
-            switch await PRReviewAPI.send(.approve, to: ref) {
-            case .done:
-                var record = ledger.record(id, head: head)
-                record?.posted = "approved"
-                if let record { ledger.set(record); save() }
-                notices[id] = "Approved anyway"
-            case .failed(let why):
-                fail(id, "Not sent: " + why)
-            }
-        }
-    }
-
-    /// "Post N + Request changes" / "Post N + Approve" / "Approve with comments": one confirm in the view, then
+    /// "Post N + Request changes" / "Post N + Approve": one confirm in the view, then
     /// the same checks on fresh data as the single actions, the comments (and their tasks), and only when every
     /// comment went out, the approval or the request for changes.
-    func performCombined(_ action: CombinedAction, on pr: PullRequest, session: PRChatSession) {
+    func performCombined(_ action: CombinedAction, on pr: PullRequest, session: PRChatSession, confirmed: ReviewGate.Confirmed) {
         let id = pr.ref.key
-        guard acting[id] == nil, !session.posting, let head = pr.head else { return }
+        guard acting[id] == nil, !session.posting, let head = record(for: pr)?.record.head else { return }
         let pending = PostPlan.pending(session.cards)
         let initial = ReviewGate.checkCombined(action, pending: pending, record: ledger.record(id, head: head), currentHead: pr.head,
-                                               pipeline: pipelineState(pr), alreadyApproved: pr.myReview == .approved)
+                                               pipeline: PipelineState(pr.build?.state), alreadyApproved: pr.myReview == .approved)
         guard initial.isAllowed else { fail(id, "Not sent: " + Self.reason(initial)); return }
         acting[id] = "Posting…"
         notices[id] = nil
@@ -823,8 +800,11 @@ final class PRReviewStore: ObservableObject {
             guard await PRReviewAPI.hasWriteTokenAsync() else { fail(id, "Needs the write token: Setup → Pull requests"); return }
             guard let fresh = await PRReviewAPI.fresh(ref, me: me) else { fail(id, "Not sent: could not read the pull request"); return }
             let again = ReviewGate.checkCombined(action, pending: pending, record: ledger.record(id, head: head), currentHead: fresh.head,
-                                                 pipeline: fresh.pipeline, isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved)
-            guard again.isAllowed else { fail(id, "Not sent: " + Self.reason(again)); return }
+                                                 pipeline: fresh.pipeline, isOpen: fresh.isOpen, alreadyApproved: fresh.alreadyApproved, confirmed: confirmed)
+            guard again.isAllowed else {
+                if again == .blocked(ReviewGate.pipelineText) { reopened[id] = Reopened(action: action.final, combined: action, now: .init(head: fresh.head, pipeline: fresh.pipeline), seen: Self.confirmed(pr)) }
+                fail(id, "Not sent: " + Self.reason(again)); return
+            }
             // checkCombined already refused an empty list, so there is always something to post first.
             guard await session.postPending() else { fail(id, "Not sent: " + (session.notice ?? "the comments were not posted")); return }
             acting[id] = action.final == .approve ? "Approving…" : "Requesting changes…"

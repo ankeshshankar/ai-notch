@@ -3,11 +3,13 @@
 Known, expected differences (2026-10-08, ccusage 20):
 - Claude: tokens identical; cost a little higher here (Anthropic's prices vs ccusage's list).
 - Codex: within ~1% tokens / ~2% cost; the notch also counts sub-agent logs ccusage skips.
+- The app writes the ledger at most every 10 minutes (and on quit and sleep): the last minutes of use may be missing here.
 - Qwen: ccusage counts cached prompt tokens twice; the notch's figure is the real total.
 """
-import collections, json, os, subprocess
+import collections, json, os, subprocess, sys, time
 
-ledger = json.load(open(os.path.expanduser("~/.claude/notch/usage-ledger.json")))
+path = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.claude/notch/usage-ledger.json")
+ledger = json.load(open(path))
 mine = collections.defaultdict(lambda: [0, 0.0])
 tools = collections.defaultdict(lambda: [0, 0.0])
 
@@ -32,7 +34,7 @@ def ccusage(*args):
         return {}
 
 theirs = {m["period"]: (m["totalTokens"], m["totalCost"]) for m in ccusage("monthly").get("monthly", [])}
-print(f"ledger v{ledger.get('version')}\n{'month':8} {'notch tokens':>16} {'notch $':>10} {'ccusage tokens':>16} {'ccusage $':>10}")
+print(f"ledger v{ledger.get('version')}, written {(time.time() - os.path.getmtime(path)) / 60:.0f} min ago\n{'month':8} {'notch tokens':>16} {'notch $':>10} {'ccusage tokens':>16} {'ccusage $':>10}")
 for month in sorted(set(mine) | set(theirs)):
     t, c = mine.get(month, (0, 0))
     ct, cc = theirs.get(month, (0, 0))

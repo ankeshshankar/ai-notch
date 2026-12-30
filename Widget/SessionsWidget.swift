@@ -53,7 +53,7 @@ struct SessionsWidget: Widget {
                 .containerBackground(for: .widget) { WidgetBackground() }
         }
         .configurationDisplayName("Agents")
-        .description("Your Claude Code and Cursor agent sessions: working, waiting for you, or done.")
+        .description("Your Claude Code and Cursor chats: working, waiting for you, or done.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -76,7 +76,7 @@ private struct SessionsView: View {
                 header(working: working, waiting: waiting)
                 if sessions.isEmpty {
                     Spacer()
-                    Text("No open sessions").font(.system(size: 12)).foregroundStyle(palette.ink2)
+                    Text("No open chats").font(.system(size: 12)).foregroundStyle(palette.ink2)
                     Spacer()
                 } else {
                     ForEach(sessions.prefix(family == .systemLarge ? 6 : 3)) { row in
@@ -120,7 +120,7 @@ private struct SessionsView: View {
             Spacer(minLength: 0)
             if let first {
                 Text(first.title ?? first.project).font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.ink).lineLimit(1)
-                Text(first.title == nil ? first.detail : "\(first.project) · \(first.detail)").font(.system(size: 10)).foregroundStyle(palette.ink3).lineLimit(2)
+                Text(first.title == nil ? first.detail : "\([first.project, first.startedIn.map { "from \($0)" }].compactMap { $0 }.joined(separator: " ")) · \(first.detail)").font(.system(size: 10)).foregroundStyle(palette.ink3).lineLimit(2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,7 +156,7 @@ private struct RowView: View {
                     Text((row.isCursor ? "Cursor" : (row.model ?? "Claude")) + (row.context.map { " · \($0)%" } ?? "")).font(.system(size: 9, weight: .medium)).foregroundStyle(palette.ink3)
                         .lineLimit(1).fixedSize()
                 }
-                Text(row.title == nil ? row.detail : "\(row.project) · \(row.detail)").font(.system(size: 10))
+                Text(row.title == nil ? row.detail : "\([row.project, row.startedIn.map { "from \($0)" }].compactMap { $0 }.joined(separator: " ")) · \(row.detail)").font(.system(size: 10))
                     .foregroundStyle(row.failed == true ? palette.failed : row.phase == "waiting" ? palette.waiting : palette.ink2).lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -165,7 +165,7 @@ private struct RowView: View {
                     .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(palette.claude)
                     .multilineTextAlignment(.trailing).frame(width: 52, alignment: .trailing)
             } else if row.agents > 0 {
-                Text("\(row.agents) agents").font(.system(size: 10)).foregroundStyle(palette.ink3)
+                Text(row.agents == 1 ? "1 helper" : "\(row.agents) helpers").font(.system(size: 10)).foregroundStyle(palette.ink3)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)

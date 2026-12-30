@@ -1,4 +1,5 @@
 import Foundation
+import ReviewCore
 
 // One Bitbucket connection for every source that reads Bitbucket: the token from the Keychain,
 // the ETag cache, the hourly request count and the backoff. Each source polls in its own lane
@@ -16,11 +17,11 @@ enum BitbucketLane: String, Sendable, CaseIterable {
     case pullRequests
 
     /// What the lane's schedule aims for in an hour. Bitbucket allows 1,000 an hour for
-    /// repository data; both lanes together stay well under it (540 at most).
+    /// repository data; both lanes together stay under it (360 + 300 targets; launch week raised the PR lane for a 2-minute To review).
     var hourlyTarget: Double {
         switch self {
         case .pipelines: return 360
-        case .pullRequests: return 120
+        case .pullRequests: return 300
         }
     }
 
@@ -28,7 +29,7 @@ enum BitbucketLane: String, Sendable, CaseIterable {
     var hourlyCap: Int {
         switch self {
         case .pipelines: return 390
-        case .pullRequests: return 150
+        case .pullRequests: return 330
         }
     }
 
@@ -271,6 +272,10 @@ actor BitbucketClient {
             // 304, which no caller takes for an answer.
             guard let cached else { return .response(data, http) }
             return .response(cached.data, HTTPURLResponse(url: url, statusCode: range == nil ? 200 : 206, httpVersion: nil, headerFields: nil)!)
+        // A 401 from where Bitbucket sent the request on is that address's answer, not a verdict on the token: this read
+        // fails, every other one goes on.
+        case 401 where RedirectToken.wasMoved(asked: url, answered: http.url):
+            return .response(data, http)
         case 401:
             let truncated = token.secret.count == BitbucketConfig.truncatedLength
             rejected = token.fingerprint

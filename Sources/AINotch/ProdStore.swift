@@ -1,59 +1,21 @@
 import AppKit
+import DashCore
 import Foundation
 import NotchCore
 
-/// Prod health for the notch: the footer's Prod chip, the corner dot, the ⚠ in the wing, the
-/// alert banner and the notifications. Fetching happens in `DatadogSource`, off the main thread;
+/// Prod health for the notch: the Production page, the alert on the board, its red name beside
+/// the closed notch and the notifications. Fetching happens in `DatadogSource`, off the main thread;
 /// this only takes its snapshots, publishes when what shows changed, and runs apart from the
 /// build sources, so a failure in one never stalls the other. What changed between snapshots, and
 /// how it is told, is `ProdAlertEngine` and `ProdAlertPlanner` (ProdAlerts.swift).
 @MainActor
 final class ProdStore: ObservableObject {
-    /// The chip's colour: grey (not connected, keys rejected, no answer yet or for 10 minutes),
+    /// The colour of its dot: grey (not connected, keys rejected, no answer yet or for 10 minutes),
     /// green, amber (a monitor warns, or a number is over its line), red (a monitor alerts, or
     /// an incident is active). Auth problems are grey, never red.
     enum Level: Int, Comparable {
         case unknown, ok, warn, alert
         static func < (a: Level, b: Level) -> Bool { a.rawValue < b.rawValue }
-    }
-
-    /// Setup's older three switches, kept for its Notify row: a view onto `alertPrefs`.
-    /// `alerts` is a monitor going to Alert, `incidents` all three incident kinds, `recoveries`
-    /// a monitor back to OK.
-    struct NotifyPrefs: Equatable {
-        var alerts = true
-        var incidents = true
-        var recoveries = true
-
-        init(alerts: Bool = true, incidents: Bool = true, recoveries: Bool = true) {
-            self.alerts = alerts
-            self.incidents = incidents
-            self.recoveries = recoveries
-        }
-
-        init(_ prefs: ProdAlertPrefs) {
-            alerts = prefs.monitorAlert
-            incidents = prefs.incidentDeclared || prefs.incidentChanged || prefs.incidentResolved
-            recoveries = prefs.recovered
-        }
-
-        func apply(to prefs: inout ProdAlertPrefs) {
-            prefs.monitorAlert = alerts
-            if incidents != NotifyPrefs(prefs).incidents {
-                prefs.incidentDeclared = incidents
-                prefs.incidentChanged = incidents
-                prefs.incidentResolved = incidents
-            }
-            prefs.recovered = recoveries
-        }
-
-        static func load() -> NotifyPrefs { NotifyPrefs(ProdAlertPrefs.load()) }
-
-        func save() {
-            var prefs = ProdAlertPrefs.load()
-            apply(to: &prefs)
-            prefs.save()
-        }
     }
 
     @Published private(set) var snapshot = ProdSnapshot()
@@ -62,14 +24,15 @@ final class ProdStore: ObservableObject {
     /// Alerts and incidents that started since the notch was last looked at, still open.
     @Published private(set) var unseen: Set<String> = []
     @Published private(set) var snoozedUntil: Double
+    /// The alerts open when the snooze began, by `WorkAlert.id`; nil when it was begun by a version that did not note them.
+    private(set) var snoozedAlerts: Set<String>?
     /// A deploy that looks worse, or a Watchdog story, that appeared since the notch was last looked
-    /// at, still open: the collapsed strip shows a chip for it ("deploy:<service>:<version>",
+    /// at, still open: the closed notch tells it ("deploy:<service>:<version>",
     /// "watchdog:<id>").
     @Published private(set) var unseenNews: Set<String> = []
     /// Which Datadog news notifies and pops the notch open (Setup's checkboxes).
     @Published private(set) var alertPrefs = ProdAlertPrefs.load()
-    /// The banner the notch drops for alert-level news, for `headsUpFor` seconds (longer while
-    /// the pointer is on it).
+    /// Alert-level news, for `headsUpFor` seconds: the notch brings the alert to the front and says its name.
     @Published private(set) var headsUp: ProdHeadsUp?
     /// Moves with the clock: the snooze ending, data going stale.
     @Published private(set) var now = Date().timeIntervalSince1970
@@ -78,9 +41,9 @@ final class ProdStore: ObservableObject {
     /// No monitor answer for this long: grey again.
     static let staleAfter: Double = 600
     static let headsUpFor: Double = 6
-    private static let snoozeKey = "prod.snoozedUntil"
+    private static let snoozeKey = "prod.snoozedUntil", snoozedAlertsKey = "prod.snoozedAlerts"
 
-    /// Why the banner may not drop now ("full screen"), or nil; the notch controller answers.
+    /// Why it may not be told so now ("full screen"), or nil; the notch controller answers.
     var popBlocker: (() -> String?)?
 
     private var source: DatadogSource?
@@ -91,7 +54,6 @@ final class ProdStore: ObservableObject {
     private var isLooking = false
     private var timer: Timer?
     private var headsUpCount = 0
-    private var headsUpHovered = false
     private var headsUpEnd: DispatchWorkItem?
     // Deploy checks: the sessions that pushed, the repository each folder is on, and what the
     // source was last told.
@@ -105,6 +67,16 @@ final class ProdStore: ObservableObject {
 
     init() {
         snoozedUntil = UserDefaults.standard.double(forKey: Self.snoozeKey)
+        snoozedAlerts = UserDefaults.standard.stringArray(forKey: Self.snoozedAlertsKey).map(Set.init)
+    }
+
+    /// A store as it stands at one moment, for the checks: it reads and writes nothing.
+    init(made snapshot: ProdSnapshot, snoozedFrom: Double?, known: Set<String>?, now: Double) {
+        snoozedUntil = snoozedFrom.map { $0 + Self.snoozeFor } ?? 0
+        snoozedAlerts = known
+        self.snapshot = snapshot
+        self.now = now
+        isOn = true
     }
 
     func start() {
@@ -123,6 +95,7 @@ final class ProdStore: ObservableObject {
                 self.updatePushes()
             }
         }
+        timer?.tolerance = 0.5
     }
 
     /// The source starts once builds.json has a `datadog` part (checked every few seconds, so a
@@ -142,6 +115,12 @@ final class ProdStore: ObservableObject {
         Task { await source.start() }
     }
 
+    /// The health checks' scalar read; a failure result when Datadog is not set up.
+    func launchScalar(queries: [(name: String, query: String, aggregator: String)], from: Double, to: Double, sudden: Bool = false) async -> DDScalar {
+        guard let source else { return DDScalar(failure: "Datadog is not set up") }
+        return await source.launchScalar(queries: queries, from: from, to: to, sudden: sudden)
+    }
+
     /// Setup's Check Again.
     func recheck() {
         BuildsConfig.reload()
@@ -152,6 +131,7 @@ final class ProdStore: ObservableObject {
     // MARK: What shows
 
     var isSnoozed: Bool { snoozedUntil > now }
+    var activeSnooze: WorkSnooze? { isSnoozed ? WorkSnooze(from: snoozedUntil - Self.snoozeFor, until: snoozedUntil, known: snoozedAlerts) : nil }
 
     var level: Level {
         guard snapshot.access == .ok, snapshot.monitorsAt > 0, now - snapshot.monitorsAt < Self.staleAfter else { return .unknown }
@@ -160,18 +140,18 @@ final class ProdStore: ObservableObject {
         return .ok
     }
 
-    /// The corner dot: a monitor alerting or an incident open, not snoozed.
-    var hasOpenAlert: Bool { isOn && !isSnoozed && level == .alert }
-    /// The wing's ⚠: one of those that started since the notch was last looked at.
+    /// Red: a monitor alerting or an incident open, not snoozed (one that opened during the snooze is not).
+    var hasOpenAlert: Bool { askingCount > 0 }
+    /// One of those that started since the notch was last looked at.
     var hasUnseenAlert: Bool { isOn && !isSnoozed && !unseen.isEmpty }
 
-    /// The collapsed strip's chips: a deploy that looks worse, a Watchdog story; not while snoozed.
+    /// The closed notch's marks: a deploy that looks worse, a Watchdog story; not while snoozed.
     var hasDeployNews: Bool { isOn && !isSnoozed && unseenNews.contains { $0.hasPrefix("deploy:") } }
     var hasWatchdogNews: Bool { isOn && !isSnoozed && unseenNews.contains { $0.hasPrefix("watchdog:") } }
 
     var alertingMonitors: [ProdMonitor] { snapshot.monitors.filter { $0.status == "Alert" } }
 
-    /// The chip's click: the one alerting monitor or incident, else the one Watchdog story, else the
+    /// Where Datadog opens: the one alerting monitor or incident, else the one Watchdog story, else the
     /// filtered monitor list.
     var clickURL: URL? {
         let site = snapshot.site
@@ -205,7 +185,7 @@ final class ProdStore: ObservableObject {
     func open() {
         if snapshot.access != .ok {
             // Not connected, the sign-in ended, refused: Setup, at its Prod section.
-            SetupWindowController.shared.show(focus: .prod)
+            SetupWindowController.shared.show(page: .production)
         } else if let url = clickURL {
             SafeLink.open(url, for: .datadog)
         }
@@ -224,6 +204,8 @@ final class ProdStore: ObservableObject {
         snoozedUntil = until
         UserDefaults.standard.set(until, forKey: Self.snoozeKey)
         now = Date().timeIntervalSince1970
+        snoozedAlerts = until > 0 ? Set(openAlerts.map(\.id)) : nil
+        UserDefaults.standard.set(snoozedAlerts.map { $0.sorted() }, forKey: Self.snoozedAlertsKey)
         noteBuildLog(until > 0 ? "prod: snoozed for an hour" : "prod: snooze ended")
     }
 
@@ -235,15 +217,6 @@ final class ProdStore: ObservableObject {
         if !prefs.popOpen { dismissHeadsUp() }
     }
 
-    /// Setup's older Notify row (Alerts, Incidents, Recoveries).
-    var notify: NotifyPrefs { NotifyPrefs(alertPrefs) }
-
-    func setNotify(_ prefs: NotifyPrefs) {
-        var next = alertPrefs
-        prefs.apply(to: &next)
-        setAlertPrefs(next)
-    }
-
     /// The pointer is over the open notch (or left it): what is open counts as seen.
     func setLooking(_ looking: Bool) {
         isLooking = looking
@@ -251,32 +224,12 @@ final class ProdStore: ObservableObject {
         if looking, !unseenNews.isEmpty { unseenNews = [] }
     }
 
-    // MARK: The banner
-
-    /// The banner's Open: the monitor or incident, else the filtered list.
-    func openHeadsUp() {
-        SafeLink.open(headsUp?.url ?? clickURL, for: .datadog)
-        if let keys = headsUp?.keys { unseen.subtract(keys) }
-        dismissHeadsUp()
-    }
+    // MARK: Alert-level news in the notch
 
     func dismissHeadsUp() {
         headsUpEnd?.cancel()
         headsUpEnd = nil
-        headsUpHovered = false
         if headsUp != nil { headsUp = nil }
-    }
-
-    /// The pointer is on the banner: it stays; once it leaves, it goes after a short grace.
-    func setHeadsUpHovered(_ hovered: Bool) {
-        guard headsUp != nil, hovered != headsUpHovered else { return }
-        headsUpHovered = hovered
-        if hovered {
-            headsUpEnd?.cancel()
-            headsUpEnd = nil
-        } else {
-            endHeadsUp(after: 1.5)
-        }
     }
 
     private func showHeadsUp(_ next: ProdHeadsUp) {
@@ -291,7 +244,7 @@ final class ProdStore: ObservableObject {
         headsUpEnd?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, !self.headsUpHovered else { return }
+                guard let self else { return }
                 self.headsUpEnd = nil
                 if self.headsUp != nil { self.headsUp = nil }
             }
@@ -418,7 +371,7 @@ final class ProdStore: ObservableObject {
     }
 
     /// One poll's news: one notification (even while the screen is unlocked, unless turned off)
-    /// and, for alert-level news, the banner, unless snoozed or a full-screen app is in front.
+    /// and, for alert-level news, `headsUp`, unless snoozed or a full-screen app is in front.
     private func deliver(_ events: [ProdAlertEvent], site: String, query: String) {
         guard !events.isEmpty else { return }
         let popBlocked = alertPrefs.popOpen && events.contains(where: \.popsOpen) ? popBlocker?() : nil

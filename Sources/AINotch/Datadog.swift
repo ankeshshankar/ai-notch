@@ -1,3 +1,4 @@
+import DashCore
 import Foundation
 
 // Prod health from Datadog, for the footer's Prod chip: the monitors a search query picks, the
@@ -31,8 +32,8 @@ enum DatadogConfig {
         }
     }
 
-    /// Dev only: a stub server instead of the site's API (CLAUDE_NOTCH_DATADOG_API).
-    static var stubBase: String? { ProcessInfo.processInfo.environment["CLAUDE_NOTCH_DATADOG_API"]?.nonEmpty }
+    /// Dev only: a stub server on this Mac instead of the site's API.
+    static var stubBase: String? { StubAddress.read("CLAUDE_NOTCH_DATADOG_API") }
 
     static func apiBase(_ site: String) -> String { stubBase ?? "https://api.\(site)" }
 
@@ -100,7 +101,7 @@ enum DatadogConfig {
         "Organization Settings → API Keys → New Key.",
     ]
 
-    static let setupHelp = "Not connected. Sign in with Datadog in Setup → Prod, or have a Datadog admin create a service account with a read-only application key (monitors_read, incident_read, timeseries_query, apm_read, events_read) and an API key and store both in the Keychain as \(keyService) (accounts \(apiKeyAccount) and \(appKeyAccount)). Setup lists the steps."
+    static let setupHelp = "Not connected. Sign in with Datadog in Setup → Production, or have a Datadog admin create a service account with a read-only application key (monitors_read, incident_read, timeseries_query, apm_read, events_read) and an API key and store both in the Keychain as \(keyService) (accounts \(apiKeyAccount) and \(appKeyAccount)). Setup lists the steps."
 }
 
 struct ProdMonitor: Equatable, Sendable {
@@ -178,6 +179,13 @@ struct ProdNumber: Equatable, Sendable {
     }
 }
 
+/// The answer of `launchScalar`: each named query's value, or why there is none.
+struct DDScalar: Sendable {
+    var values: [String: Double] = [:]
+    var failure: String?
+    var retryAfter: Double?
+}
+
 struct ProdSnapshot: Equatable, Sendable {
     enum Access: Equatable, Sendable {
         /// No `datadog` part in builds.json.
@@ -205,6 +213,8 @@ struct ProdSnapshot: Equatable, Sendable {
     var statusCounts: [String: Int] = [:]
     /// The monitors not OK (Alert, Warn, No Data), Alert first.
     var monitors: [ProdMonitor] = []
+    /// Every monitor of the search (OK included), firing first, then by name; at most 100 (one page).
+    var allMonitors: [ProdMonitor] = []
     var incidentsOn = false
     var incidentsAt: Double = 0
     var incidents: [ProdIncident] = []
@@ -213,13 +223,10 @@ struct ProdSnapshot: Equatable, Sendable {
     var numbersAt: Double = 0
     var numbers: [ProdNumber] = []
     var numbersNote: String?
-    /// builds.json has a `services` map: deploy checks are on.
-    var deployOn = false
     /// The linked services' deploy checks, read in the 20 minutes after a push (kept an hour).
     var deploys: [DeployReport] = []
     /// Why deploy checks show nothing ("Sign in again to see deploy checks").
     var deployNote: String?
-    var watchdogOn = false
     var watchdogAt: Double = 0
     /// Watchdog stories from the last hour.
     var watchdog: [WatchdogStory] = []
@@ -228,6 +235,9 @@ struct ProdSnapshot: Equatable, Sendable {
 
     var alertCount: Int { statusCounts["Alert"] ?? monitors.filter { $0.status == "Alert" }.count }
     var warnCount: Int { statusCounts["Warn"] ?? monitors.filter { $0.status == "Warn" }.count }
+
+    /// The one count of the monitors, for every page.
+    var tally: MonitorTally { MonitorTally(statuses: allMonitors.map(\.status), total: monitorTotal) }
 }
 
 /// No redirects: the keys stay with the host they were meant for (the sign-in's own requests too).
@@ -263,7 +273,12 @@ private enum DatadogHTTP {
 actor DatadogSource {
     enum Kind: String, CaseIterable { case monitors, incidents, numbers, watchdog, deploys, errors
         /// The Prod page, read only while it is open (ProdPageSource.swift): the health numbers' series, and the events.
-        case series, history }
+        case series, history
+        /// The health checks' own reads (LaunchStore): counted apart, so they never slow the steady polls.
+        case launch
+        /// The pages' 15-minute look at the server. It has its own hold and count, and it changes nothing the polls or
+        /// the lock-screen alerts depend on: a refusal only makes this read wait.
+        case sudden }
     /// The kinds on a steady pace; the deploy kinds follow pushes (tickDeploys).
     private static let steady: [Kind] = [.monitors, .incidents, .numbers, .watchdog]
 
@@ -291,6 +306,8 @@ actor DatadogSource {
     /// The Prod page's own requests in the last hour (kept apart from `requests`, so reading the
     /// page never pauses the steady polls), and what the page needs to remember.
     var pageRequests: [Double] = []
+    var launchRequests: [Double] = []
+    private var suddenRequests: [Double] = []
     var page = PageState()
     /// Why the last request failed, in plain words; nil after a good one. Never a header or a key.
     var failure: String?
@@ -326,7 +343,7 @@ actor DatadogSource {
         loop = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(2), tolerance: .milliseconds(200))
             }
         }
     }
@@ -347,11 +364,12 @@ actor DatadogSource {
         let slow: Double = now < slowUntil ? 2 : 1
         if let every = Self.testEvery { return every * slow }
         switch kind {
-        case .monitors: return (locked ? 180 : 60) * slow
+        // Launch week: every minute, locked or not (a locked screen is when an alert matters most).
+        case .monitors: return 60 * slow
         case .incidents: return 180 * slow
         case .numbers: return locked ? nil : 300 * slow
         case .watchdog: return locked ? nil : DeployPlanner.watchdogEvery * slow
-        case .deploys, .errors, .series, .history: return nil
+        case .deploys, .errors, .series, .history, .launch, .sudden: return nil
         }
     }
 
@@ -381,8 +399,6 @@ actor DatadogSource {
         snapshot.incidentsOn = config.incidents != nil
         if config.incidents == nil { snapshot.incidents = []; snapshot.incidentsNote = nil }
         if config.health.isEmpty { snapshot.numbers = []; snapshot.numbersNote = nil }
-        snapshot.deployOn = !config.services.isEmpty
-        snapshot.watchdogOn = config.watchdog
         if !config.watchdog { snapshot.watchdog = []; snapshot.watchdogNote = nil }
         if config.services.isEmpty { snapshot.deploys = []; snapshot.deployNote = nil; notes = DeployNotes(); reports = [:] }
 
@@ -458,7 +474,7 @@ actor DatadogSource {
             case .incidents: await fetchIncidents(config)
             case .numbers: await fetchNumbers(config)
             case .watchdog: await fetchWatchdog(config)
-            case .deploys, .errors, .series, .history: break
+            case .deploys, .errors, .series, .history, .launch, .sudden: break
             }
         }
         if scopes.deploys { await tickDeploys(config, locked: locked) }
@@ -493,7 +509,7 @@ actor DatadogSource {
                 failure = "the Datadog sign-in ended"
                 return nil
             case .unavailable(let why):
-                snapshot.problem = SourceStatus(text: "offline", help: why)
+                if kind != .sudden { snapshot.problem = SourceStatus(text: "offline", help: why) }
                 failure = "offline"
                 return nil
             case .none:
@@ -507,13 +523,13 @@ actor DatadogSource {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if kind == .series || kind == .history { pageRequests.append(now) } else { requests.append(now) }
+        if kind == .series || kind == .history { pageRequests.append(now) } else if kind == .launch { launchRequests.append(now) } else if kind == .sudden { suddenRequests.append(now) } else { requests.append(now) }
         // Every deploy-check request counts against its own allowance, a renewed-token retry too.
         if kind == .deploys || kind == .errors { deployRequests.append(now) }
         let started = Date()
         guard let (data, response) = try? await DatadogHTTP.session.data(for: request),
               let http = response as? HTTPURLResponse else {
-            snapshot.problem = SourceStatus(text: "offline", help: "Datadog did not answer; it is tried again on the next poll.")
+            if kind != .sudden { snapshot.problem = SourceStatus(text: "offline", help: "Datadog did not answer; it is tried again on the next poll.") }
             failure = "Datadog did not answer"
             return nil
         }
@@ -527,7 +543,8 @@ actor DatadogSource {
         switch http.statusCode {
         case 200..<300:
             // Few requests left in this window: wait for the reset rather than meet a 429.
-            if let limit, let remaining, remaining <= max(1, (limit / 10).rounded(.down)) {
+            // The 15-minute look steps back at half, so it never uses up what the alerts' own read needs.
+            if let limit, let remaining, remaining <= max(1, (limit / (kind == .sudden ? 2 : 10)).rounded(.down)) {
                 let wait = max(5, reset ?? 60)
                 holdUntil[kind] = now + wait
                 noteBuildLog("datadog: \(bucket) has \(Int(remaining)) of \(Int(limit)) requests left, \(kind.rawValue) waits \(Int(wait)) s")
@@ -541,7 +558,7 @@ actor DatadogSource {
             }
             if case .ended(let why) = await DatadogAuth.shared.availability(site: snapshot.site) {
                 signInEnded(why)
-            } else {
+            } else if kind != .sudden {
                 snapshot.problem = SourceStatus(text: "sign-in refused", help: "Datadog answered 401 to a renewed sign-in; tried again on the next poll.")
             }
             failure = "Datadog refused the sign-in (401)"
@@ -566,7 +583,7 @@ actor DatadogSource {
             case .incidents: snapshot.incidentsNote = "needs \(scope)"
             case .deploys, .errors: setNote(kind, bearer != nil && kind == .errors ? DeployScopes.errorsMissing : bearer != nil ? DeployScopes.deployMissing : "needs \(scope)")
             case .watchdog: snapshot.watchdogNote = bearer != nil ? DeployScopes.watchdogMissing : "needs \(scope)"
-            case .series, .history: break
+            case .series, .history, .launch, .sudden: break
             default: snapshot.numbersNote = "needs \(scope)"
             }
             failure = bearer != nil ? "sign in again: \(scope) was not granted" : "the application key lacks \(scope)"
@@ -575,16 +592,17 @@ actor DatadogSource {
         case 429:
             let wait = max(10, reset ?? 60)
             holdUntil[kind] = now + wait
-            slowUntil = now + 900
             failure = "rate limited, waiting \(Int(wait)) s"
+            if kind == .sudden { noteBuildLog("datadog: 429 on \(bucket), the 15-minute look waits \(Int(wait)) s"); return nil }
+            slowUntil = now + 900
             snapshot.problem = SourceStatus(text: "rate limited", help: "Datadog asked to slow down (\(bucket)); \(kind.rawValue) waits \(Int(wait)) s, then everything runs at half pace for 15 minutes.")
             noteBuildLog("datadog: 429 on \(bucket), \(kind.rawValue) waits \(Int(wait)) s, half pace for 15 minutes")
             return nil
         default:
             let message = Self.errorText(data)
             failure = http.statusCode == 400 ? "query refused: \(message ?? "400")" : "Datadog error \(http.statusCode)"
-            if kind == .series || kind == .history {
-                // The page says it itself; the chip's problem stays about the polls.
+            if kind == .series || kind == .history || kind == .launch || kind == .sudden {
+                // The page says it itself; the store's problem stays about the polls.
             } else if http.statusCode == 400, kind == .numbers {
                 snapshot.numbersNote = "query refused: \(message ?? "400")"
             } else if http.statusCode == 400, kind == .incidents {
@@ -669,6 +687,7 @@ actor DatadogSource {
         let rank = ["Alert": 0, "Warn": 1, "No Data": 2]
         snapshot.monitors = monitors.filter { rank[$0.status] != nil }
             .sorted { (rank[$0.status] ?? 9, $0.name) < (rank[$1.status] ?? 9, $1.name) }
+        snapshot.allMonitors = monitors.sorted { (rank[$0.status] ?? 9, $0.name) < (rank[$1.status] ?? 9, $1.name) }
         snapshot.statusCounts = counts
         // For the Prod page: which monitors the configured query covers (so an event of another
         // monitor is left out), and when each current non-OK one last triggered.
@@ -752,6 +771,40 @@ actor DatadogSource {
         }
     }
 
+    // MARK: The health checks' read
+
+    /// One scalar request with several named queries and one formula per name (LaunchStore). At most 240 an
+    /// hour of its own; a 429 holds it until the reset (`retryAfter`). Never throws; a failure says why.
+    /// `sudden`: the pages' 15-minute look, held and counted apart.
+    func launchScalar(queries: [(name: String, query: String, aggregator: String)], from: Double, to: Double, sudden: Bool = false) async -> DDScalar {
+        let now = self.now, kind: Kind = sudden ? .sudden : .launch
+        launchRequests.removeAll { now - $0 > 3600 }
+        suddenRequests.removeAll { now - $0 > 3600 }
+        guard via != nil else { return DDScalar(failure: "Datadog is not connected") }
+        if let until = holdUntil[kind], now < until { return DDScalar(failure: "rate limited", retryAfter: until - now) }
+        if let until = noAccessUntil[kind], now < until { return DDScalar(failure: failure ?? "no access") }
+        guard (sudden ? suddenRequests : launchRequests).count < 240, let url = url("/api/v2/query/scalar", []) else { return DDScalar(failure: "the launch read's own hourly cap was reached") }
+        let body: [String: Any] = ["data": ["type": "scalar_request", "attributes": [
+            "from": Int64(from * 1000), "to": Int64(to * 1000),
+            "queries": queries.map { ["data_source": "metrics", "name": $0.name, "query": $0.query, "aggregator": $0.aggregator] },
+            "formulas": queries.map { ["formula": $0.name] },
+        ]]]
+        guard let json = try? JSONSerialization.data(withJSONObject: body) else { return DDScalar(failure: "bad request") }
+        guard let data = await send(kind, url, body: json) else {
+            let hold = holdUntil[kind].map { max(0, $0 - self.now) }
+            return DDScalar(failure: failure ?? "no answer", retryAfter: hold.flatMap { $0 > 0 ? $0 : nil })
+        }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return DDScalar(failure: "unreadable answer") }
+        if let errors = object["errors"] as? String, !errors.isEmpty { return DDScalar(failure: String(errors.prefix(160))) }
+        let columns = ((object["data"] as? [String: Any])?["attributes"] as? [String: Any])?["columns"] as? [[String: Any]] ?? []
+        var values: [String: Double] = [:]
+        for column in columns {
+            guard let name = column["name"] as? String, let first = (column["values"] as? [Any])?.first as? NSNumber else { continue }
+            values[name] = first.doubleValue
+        }
+        return DDScalar(values: values)
+    }
+
     // MARK: Watchdog
 
     /// One events request for both: Watchdog's active stories and Datadog's deployment events (the
@@ -778,7 +831,7 @@ actor DatadogSource {
         case .incidents: return "incident_read"
         case .errors: return "apm_read"
         case .watchdog, .history: return "events_read"
-        case .numbers, .deploys, .series: return "timeseries_query"
+        case .numbers, .deploys, .series, .launch, .sudden: return "timeseries_query"
         }
     }
 
@@ -872,7 +925,7 @@ actor DatadogSource {
         clearNote(.deploys)
         var report = DeployReport(service: link.service, at: now)
         if merged.isEmpty {
-            report.note = "No prod data for trace.\(link.operation); set the service's \"operation\" in builds.json"
+            report.note = "No production data for trace.\(link.operation); set the service's \"operation\" in builds.json"
         } else {
             let comparison = DeployAnalysis.compare(merged, pushedAt: pushes[link.service], now: now, interval: DeployQueries.interval)
             let analysis = comparison.analysis

@@ -57,29 +57,12 @@ struct EASBuild: Equatable, Sendable, Identifiable {
     var url: URL
     /// The pipeline its message names (` bb:ws/repo#n`), if any.
     var pipeline: PipelineRef?
-    /// INTERNAL, STORE, SIMULATOR.
-    var distribution: String?
     var isSimulator = false
-    /// While queued: its place and the wait EAS expects.
-    var queuePosition: Int?
-    var initialQueuePosition: Int?
-    var waitLeft: Double?
-    /// When a builder picked it up; nil while it waits for one.
-    var workerStartedAt: Double?
-    /// When its artifacts expire (internal builds keep them for 90 days).
-    var expiresAt: Double?
-    /// The phase in its log while it builds, read while the notch is open.
-    var phase: String?
     /// The median time of the last ten finished builds of the same platform and profile.
     var usualDuration: Double?
 
     var platformName: String { platform == "ios" ? "iOS" : platform == "android" ? "Android" : platform.capitalized }
     var historyKey: String { "\(platform)|\(profile ?? "")" }
-
-    /// A finished internal build whose artifacts have not expired: its page installs it.
-    func isInstallable(now: Double) -> Bool {
-        state == .succeeded && distribution?.uppercased() == "INTERNAL" && !isSimulator && (expiresAt ?? .infinity) > now
-    }
 
     /// "0.0.16 (9)".
     var version: String? {
@@ -95,6 +78,14 @@ struct EASBuild: Equatable, Sendable, Identifiable {
     static func pageURL(owner: String, slug: String, id: String) -> URL {
         func part(_ text: String) -> String { let s = SafeLink.segment(text); return s.isEmpty ? "_" : s }
         return URL(string: "https://expo.dev/accounts/\(part(owner))/projects/\(part(slug))/builds/\(part(id))") ?? URL(string: "https://expo.dev")!
+    }
+
+    /// The only build profile the notch shows; development and preview builds never reach a view.
+    static let productionProfile = "production"
+
+    /// The builds of a list (CLI or GraphQL) that are production-profile ones.
+    static func production(_ list: [[String: Any]]) -> [EASBuild] {
+        list.compactMap(parse).filter { $0.profile == productionProfile }
     }
 
     /// From the CLI's JSON or the GraphQL answer (the same BuildFragment either way).
@@ -116,12 +107,9 @@ struct EASBuild: Equatable, Sendable, Identifiable {
             errorCode: error?["errorCode"] as? String, errorMessage: error?["message"] as? String,
             docsURL: (error?["docsUrl"] as? String).flatMap(URL.init(string:)),
             url: pageURL(owner: owner, slug: slug, id: id), pipeline: PipelineRef.find(in: message),
-            distribution: object["distribution"] as? String, isSimulator: object["isForIosSimulator"] as? Bool ?? false,
-            queuePosition: object["queuePosition"] as? Int, initialQueuePosition: object["initialQueuePosition"] as? Int,
-            waitLeft: (object["estimatedWaitTimeLeftSeconds"] as? NSNumber)?.doubleValue,
-            workerStartedAt: buildTime(object["workerStartedAt"]), expiresAt: buildTime(object["expirationDate"]),
-            // Fixtures only: the phase and the usual time, which the source fills in for real builds.
-            phase: object["phase"] as? String, usualDuration: (object["usualDuration"] as? NSNumber)?.doubleValue)
+            isSimulator: object["isForIosSimulator"] as? Bool ?? false,
+            // Fixtures only: the source fills it in for real builds.
+            usualDuration: (object["usualDuration"] as? NSNumber)?.doubleValue)
     }
 
     /// NEW, IN_QUEUE, IN_PROGRESS, PENDING_CANCEL, ERRORED, FINISHED, CANCELED.
@@ -148,15 +136,12 @@ struct EASSnapshot: Equatable, Sendable {
     var status: SourceStatus?
     /// When the last fetch succeeded.
     var fetchedAt: Double = 0
-    /// "GraphQL" or "CLI", and the last list call's time.
+    /// "GraphQL" or "CLI".
     var via: String?
-    var callSeconds: Double?
     /// Why the last GraphQL call fell back to the CLI.
     var fallback: String?
     /// The CLI's login, which a build "started by me locally" names (often a shared account).
     var cliUser: String?
-    /// GraphQL calls in the last hour.
-    var callsLastHour = 0
 }
 
 /// The project comes from builds.json (`eas`: account, slug, projectId, and optionally the
@@ -269,7 +254,7 @@ enum EASConfig {
 /// block their (background) caller; never on the main thread.
 enum EASGraphQL {
     static var endpoint: URL {
-        URL(string: ProcessInfo.processInfo.environment["CLAUDE_NOTCH_EAS_GRAPHQL"] ?? "https://api.expo.dev/graphql")!
+        URL(string: StubAddress.read("CLAUDE_NOTCH_EAS_GRAPHQL") ?? "https://api.expo.dev/graphql")!
     }
 
     /// eas-cli's BuildFragment (graphql/types/Build.js), less fingerprint, runtime and the update
@@ -303,12 +288,14 @@ enum EASGraphQL {
         var isAuth = false
     }
 
-    /// The builds list, newest first (a filter narrows it: {"platform": "IOS", "buildProfile":
-    /// "preview", "status": "FINISHED"}).
+    /// The builds list, newest first, production profile only: development and preview builds are never
+    /// asked for (a filter narrows it further: {"platform": "IOS", "status": "FINISHED"}).
     static func list(auth: Auth, limit: Int, filter: [String: Any]? = nil) -> Result<[[String: Any]], Failure> {
         guard let projectId = EASConfig.settings?.projectId else { return .failure(Failure(reason: "no eas project in builds.json")) }
         var variables: [String: Any] = ["appId": projectId, "offset": 0, "limit": limit]
-        if let filter { variables["filter"] = filter }
+        var narrowed = filter ?? [:]
+        narrowed["buildProfile"] = EASBuild.productionProfile
+        variables["filter"] = narrowed
         switch post(auth: auth, query: listQuery, variables: variables) {
         case .failure(let failure): return .failure(failure)
         case .success(let data):
@@ -399,9 +386,6 @@ final class EASSource: @unchecked Sendable {
     private var listAt: Double = 0
     private var historyAt: [String: Double] = [:]
     private var usual: [String: Double] = [:]
-    private var phaseAt: [String: Double] = [:]
-    private var calls: [Double] = []
-    private var panelOpen = false
     private var othersActive = false
     /// The project being read (builds.json's `eas.projectId`).
     private var projectId: String?
@@ -433,10 +417,6 @@ final class EASSource: @unchecked Sendable {
         queue.async { [self] in
             if Date().timeIntervalSince1970 - snapshot.fetchedAt > BuildPolling.openRefresh { wantsNow = true }
         }
-    }
-
-    func setPanelOpen(_ open: Bool) {
-        queue.async { [self] in panelOpen = open }
     }
 
     /// A Bitbucket run is going, which may start a build: the list is read every minute.
@@ -482,7 +462,6 @@ final class EASSource: @unchecked Sendable {
                 snapshot = EASSnapshot()
                 usual = [:]
                 historyAt = [:]
-                phaseAt = [:]
                 listAt = 0
                 send()
             }
@@ -531,7 +510,6 @@ final class EASSource: @unchecked Sendable {
             fallBack(EASGraphQL.Failure(reason: "no EXPO_TOKEN and no CLI login in ~/.expo/state.json", isAuth: true), now: now)
             return false
         }
-        calls.removeAll { now - $0 > 3600 }
         var next = snapshot
         next.cliUser = user ?? next.cliUser
         let anyActive = snapshot.builds.contains { $0.state.isActive }
@@ -541,22 +519,18 @@ final class EASSource: @unchecked Sendable {
         let listDue = forced || snapshot.fetchedAt == 0 || snapshot.via != "GraphQL" || now - listAt >= listEvery
         if listDue {
             let started = Date()
-            calls.append(now)
             switch EASGraphQL.list(auth: auth, limit: 10) {
             case .failure(let failure):
                 fallBack(failure, now: now)
                 return false
             case .success(let list):
-                let took = Date().timeIntervalSince(started)
-                timing("eas graphql list \(String(format: "%.2f", took))s")
+                timing("eas graphql list \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
                 listAt = now
-                next.builds = merge(list.compactMap(EASBuild.parse))
-                next.callSeconds = took
+                next.builds = merge(EASBuild.production(list))
             }
         } else {
             for build in snapshot.builds where build.state.isActive {
                 let started = Date()
-                calls.append(now)
                 switch EASGraphQL.byId(auth: auth, id: build.id) {
                 case .failure(let failure):
                     fallBack(failure, now: now)
@@ -565,7 +539,6 @@ final class EASSource: @unchecked Sendable {
                     timing("eas graphql byId \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
                     if let fresh = EASBuild.parse(object), let index = next.builds.firstIndex(where: { $0.id == fresh.id }) {
                         next.builds[index] = merge([fresh])[0]
-                        if build.state == .running, panelOpen { readPhase(object, into: &next.builds[index], now: now) }
                     }
                 }
             }
@@ -575,9 +548,7 @@ final class EASSource: @unchecked Sendable {
             let key = build.historyKey
             guard now - (historyAt[key] ?? 0) > BuildPolling.history else { continue }
             historyAt[key] = now
-            var filter: [String: Any] = ["platform": build.platform.uppercased(), "status": "FINISHED"]
-            if let profile = build.profile { filter["buildProfile"] = profile }
-            calls.append(now)
+            let filter: [String: Any] = ["platform": build.platform.uppercased(), "status": "FINISHED"]
             if case .success(let list) = EASGraphQL.list(auth: auth, limit: 10, filter: filter) {
                 let durations = list.compactMap(EASBuild.parse).compactMap { b in b.completedAt.map { $0 - b.createdAt } }
                 usual[key] = median(durations)
@@ -589,39 +560,17 @@ final class EASSource: @unchecked Sendable {
         next.fallback = nil
         next.status = nil
         next.fetchedAt = Date().timeIntervalSince1970
-        next.callsLastHour = calls.count
         commit(next)
         return true
     }
 
-    /// Keeps what only a later call knows (the phase) across a list that does not carry it.
+    /// Newest first, each with the usual time of its kind.
     private func merge(_ fresh: [EASBuild]) -> [EASBuild] {
-        let previous = Dictionary(snapshot.builds.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return fresh.map { build in
+        fresh.map { build in
             var build = build
-            if build.state == .running, build.phase == nil { build.phase = previous[build.id]?.phase }
             if build.usualDuration == nil { build.usualDuration = usual[build.historyKey] }
             return build
         }.sorted { $0.createdAt > $1.createdAt }
-    }
-
-    /// The phase a running build is in: the last `phase` in the newest log file, from its last
-    /// 64 KB. EAS has no field for it; the log may not be there until a phase ends. Every 25 s at
-    /// most, while the notch is open.
-    private func readPhase(_ object: [String: Any], into build: inout EASBuild, now: Double) {
-        guard now - (phaseAt[build.id] ?? 0) >= BuildPolling.busy,
-              let last = (object["logFiles"] as? [String])?.last, let url = URL(string: last) else { return }
-        phaseAt[build.id] = now
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue("bytes=-65536", forHTTPHeaderField: "Range")
-        guard let (data, response) = EASGraphQL.syncData(request), response.statusCode == 200 || response.statusCode == 206 else { return }
-        let text = String(decoding: data.suffix(65536), as: UTF8.self)
-        for line in text.split(separator: "\n").reversed() {
-            guard let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-                  let phase = object["phase"] as? String else { continue }
-            build.phase = EASFailure.phaseTitle(phase)
-            return
-        }
     }
 
     private func fallBack(_ failure: EASGraphQL.Failure, now: Double) {
@@ -648,10 +597,9 @@ final class EASSource: @unchecked Sendable {
         guard let cli else { return }
         EASConfig.ensureFolder()
         let started = Date()
-        let result = runProcess(cli, ["build:list", "--json", "--non-interactive", "--limit", "10"],
+        let result = runProcess(cli, ["build:list", "--json", "--non-interactive", "--build-profile", EASBuild.productionProfile, "--limit", "10"],
                                 environment: EASConfig.environment(token: token), directory: EASConfig.folder, timeout: 60)
-        let took = Date().timeIntervalSince(started)
-        timing("eas cli build:list \(String(format: "%.2f", took))s")
+        timing("eas cli build:list \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
         guard let result else {
             publish(status: SourceStatus(text: "EAS CLI did not start", help: "Could not run \(cli)."))
             return
@@ -672,7 +620,7 @@ final class EASSource: @unchecked Sendable {
             return
         }
         var next = snapshot
-        let builds = list.compactMap(EASBuild.parse)
+        let builds = EASBuild.production(list)
         // Without GraphQL, the usual time comes from what the list has.
         var durations: [String: [Double]] = [:]
         for build in builds where build.state == .succeeded {
@@ -681,10 +629,8 @@ final class EASSource: @unchecked Sendable {
         next.builds = merge(builds).map { var b = $0; b.usualDuration = usual[b.historyKey] ?? median(durations[b.historyKey] ?? []); return b }
         next.status = nil
         next.via = "CLI"
-        next.callSeconds = took
         next.cliUser = EASConfig.cliSession()?.user ?? next.cliUser
         next.fetchedAt = Date().timeIntervalSince1970
-        next.callsLastHour = calls.count
         commit(next)
     }
 
@@ -700,8 +646,6 @@ final class EASSource: @unchecked Sendable {
         // The time alone never counts as a change.
         var a = next, b = snapshot
         a.fetchedAt = 0; b.fetchedAt = 0
-        a.callSeconds = nil; b.callSeconds = nil
-        a.callsLastHour = 0; b.callsLastHour = 0
         let changed = a != b
         snapshot = next
         if changed || snapshot.fetchedAt - lastSentAt > BuildPolling.openRefresh { send() }
@@ -737,7 +681,7 @@ final class EASSource: @unchecked Sendable {
         if let cli = EASConfig.findCLI().path {
             for round in 1...2 {
                 let started = Date()
-                let result = runProcess(cli, ["build:list", "--json", "--non-interactive", "--limit", "10"],
+                let result = runProcess(cli, ["build:list", "--json", "--non-interactive", "--build-profile", EASBuild.productionProfile, "--limit", "10"],
                                         environment: EASConfig.environment(token: EASConfig.readToken()), directory: EASConfig.folder, timeout: 60)
                 let count = (result.flatMap { EASConfig.json(in: $0.output) as? [[String: Any]] })?.count ?? -1
                 lines.append("cli build:list #\(round): \(String(format: "%.2f", Date().timeIntervalSince(started)))s, \(count) builds, exit \(result?.status ?? -1)")

@@ -16,6 +16,8 @@ public enum VPNPaths {
     public static let profilesDir = "\(dataDir)/profiles"
     public static let index = "\(dataDir)/profiles.json"
     /// Present while the helper itself holds the SleepDisabled flag (SleepLease.swift).
+    /// Auto mode's settings.
+    public static let autoSettings = "\(dataDir)/auto.json"
     public static let sleepMarker = "\(dataDir)/sleep-lease.marker"
     /// The helper's and OpenVPN's output.
     public static let log = "/Library/Logs/\(label).log"
@@ -35,8 +37,8 @@ public enum VPNPaths {
 /// The helper's version. The app compares the installed helper's with the one it carries and
 /// offers an update when they differ.
 public enum VPNBuild {
-    /// "2": the sleep-disable lease.
-    public static let version = "2"
+    /// "4": auto connect and idle disconnect. "3": split tunnel (only listed hosts use the VPN).
+    public static let version = "4"
     /// The OpenVPN release scripts/build-openvpn.sh builds.
     public static let openvpnVersion = "2.7.8"
 }

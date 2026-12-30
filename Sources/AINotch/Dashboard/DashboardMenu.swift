@@ -1,8 +1,8 @@
 import AppKit
 import Combine
 
-/// The menu bar while the dashboard is in front. Every toolbar item is also a command here:
-/// the panes (1-9), the time range, refresh and search. An accessory app has no menu of its own,
+/// The menu bar while the dashboard is in front. Everything in the top bar is also a command here:
+/// the tabs (1-7), the time range, refresh and search. An accessory app has no menu of its own,
 /// so this adds the minimum a window needs: the app menu, Edit (the search field), Dashboard.
 @MainActor
 enum DashboardMenu {
@@ -31,12 +31,21 @@ enum DashboardMenu {
         let item = NSMenuItem(title: "Dashboard", action: nil, keyEquivalent: "")
         let menu = NSMenu(title: "Dashboard")
         menu.autoenablesItems = true
-        for (index, pane) in DashPane.allCases.enumerated() {
-            let entry = NSMenuItem(title: (pane.isProd ? "Prod \u{203A} " : "Work \u{203A} ") + pane.title, action: #selector(Handler.pick(_:)), keyEquivalent: "\(index + 1)")
+        for (index, tab) in DashTab.allCases.enumerated() {
+            let entry = NSMenuItem(title: tab.title, action: #selector(Handler.pickTab(_:)), keyEquivalent: "\(index + 1)")
             entry.target = handler
-            entry.representedObject = pane.rawValue
+            entry.representedObject = tab.rawValue
             menu.addItem(entry)
-            if pane == .prodRelease { menu.addItem(.separator()) }
+            // A tab with more than one page lists them under it.
+            if tab.panes.count > 1 {
+                for pane in tab.panes {
+                    let page = NSMenuItem(title: pane.title, action: #selector(Handler.pick(_:)), keyEquivalent: "")
+                    page.indentationLevel = 1
+                    page.target = handler
+                    page.representedObject = pane.rawValue
+                    menu.addItem(page)
+                }
+            }
         }
         menu.addItem(.separator())
         let range = NSMenuItem(title: "Time Range", action: nil, keyEquivalent: "")
@@ -49,10 +58,6 @@ enum DashboardMenu {
         }
         range.submenu = rangeMenu
         menu.addItem(range)
-        let side = NSMenuItem(title: "Toggle Sidebar", action: #selector(Handler.sidebar), keyEquivalent: "s")
-        side.keyEquivalentModifierMask = [.command, .control]
-        side.target = handler
-        menu.addItem(side)
         let openIn = NSMenuItem(title: "Open in", action: nil, keyEquivalent: "")
         let openMenu = NSMenu(title: "Open in")
         openMenu.delegate = handler
@@ -100,11 +105,14 @@ enum DashboardMenu {
             guard let raw = sender.representedObject as? String, let pane = DashPane(rawValue: raw) else { return }
             controller?.state.pane = pane
         }
+        @objc func pickTab(_ sender: NSMenuItem) {
+            guard let raw = sender.representedObject as? String, let tab = DashTab(rawValue: raw) else { return }
+            controller?.state.tab = tab
+        }
         @objc func range(_ sender: NSMenuItem) {
             guard let raw = sender.representedObject as? String, let option = DashRange(rawValue: raw) else { return }
             controller?.state.range = option
         }
-        @objc func sidebar() { controller?.state.sidebarVisible.toggle() }
         @objc func openLink(_ sender: NSMenuItem) {
             if let item = DashboardLinks.items.first(where: { $0.title == sender.title }) { DashboardLinks.open(item) }
         }
@@ -123,9 +131,9 @@ enum DashboardMenu {
         @objc func switchPR() { onPullRequests { showCompactPicker() } }
         @objc func reviewBranch() { onPullRequests { startBranchReview() } }
 
-        /// Each review command first moves the dashboard to Work > Pull requests, then runs once the pane has its model.
+        /// Each review command first moves the dashboard to Pull requests, then runs once the pane has its model.
         private func onPullRequests(_ action: @escaping @MainActor () -> Void) {
-            controller?.state.pane = .workPullRequests
+            controller?.state.pane = .pullRequests
             let shared = PRReviewWindowController.shared
             if shared.model == nil, let reviews = shared.reviews { _ = shared.ensureModel(reviews) }
             DispatchQueue.main.async { MainActor.assumeIsolated { action() } }
@@ -134,6 +142,7 @@ enum DashboardMenu {
         func validateMenuItem(_ item: NSMenuItem) -> Bool {
             guard let controller, controller.isOpen else { return false }
             if let raw = item.representedObject as? String {
+                if item.action == #selector(pickTab(_:)) { item.state = controller.state.tab.rawValue == raw ? .on : .off }
                 if item.action == #selector(pick(_:)) { item.state = controller.state.pane.rawValue == raw ? .on : .off }
                 if item.action == #selector(range(_:)) { item.isHidden = !controller.state.pane.usesRange; item.state = controller.state.range.rawValue == raw ? .on : .off }
             }

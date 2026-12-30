@@ -27,7 +27,17 @@ final class Daemon: @unchecked Sendable {
     private var lastLog: [String] = []
     /// Connect to another profile while one runs: started once the first has stopped.
     private var pendingConnect: String?
+    private var pendingTunnel: Session.Tunnel = .split([])
     private var promptSeq = 0
+    // Auto mode (see AutoVPN.swift).
+    private var autoSettings = AutoSettings.standard
+    /// A manual Connect holds the VPN up until a manual Disconnect.
+    private var manual = false
+    private var autoReason: String?
+    /// The last time the split hosts carried traffic, or a hook asked for the VPN.
+    private var lastActivity = Date()
+    private var lastBytes: Int64 = 0
+    private static let busyBytes: Int64 = 1500
     private var sources: [Any] = []
     private var shuttingDown = false
     /// Holds the SleepDisabled flag while the app renews its lease.
@@ -48,6 +58,8 @@ final class Daemon: @unchecked Sendable {
             exit(1)
         }
         store.load()
+        if let data = FileManager.default.contents(atPath: VPNPaths.autoSettings),
+           let saved = VPNWire.decode(AutoSettings.self, data) { autoSettings = AutoSettings(enabled: saved.enabled, idleMinutes: saved.idleMinutes) }
         // A flag a helper that died left set is cleared before anything else.
         lease.start()
         let listener: Int32
@@ -74,11 +86,35 @@ final class Daemon: @unchecked Sendable {
             let before = self.lease.status.state
             self.lease.tick()
             if before == .held, self.lease.status.state != .held { self.noteLease("expired") }
+            self.autoTick()
         }
         leaseTimer.resume()
         sources = [accept, term, leaseTimer]
         note("version \(VPNBuild.version) serving user \(allowedUID), \(store.profiles.count) profile(s)")
         dispatchMain()
+    }
+
+    private func autoStatus() -> AutoStatus {
+        var left: Int?
+        if let session, session.info.phase == .connected, !manual, session.isSplit, autoSettings.enabled {
+            left = max(0, autoSettings.idleMinutes * 60 - Int(Date().timeIntervalSince(lastActivity)))
+        }
+        return AutoStatus(enabled: autoSettings.enabled, idleMinutes: autoSettings.idleMinutes, manual: manual,
+                          reason: autoReason, idleSecondsLeft: left)
+    }
+
+    /// Every 5 s: traffic on the tunnel (only the split hosts use it) keeps it up; after the idle
+    /// time with none, and no hook asking, an auto connection is ended. A manual one never is.
+    private func autoTick() {
+        guard let session, session.info.phase == .connected else { lastBytes = 0; return }
+        let total = session.info.bytesIn + session.info.bytesOut
+        if lastBytes > 0, total - lastBytes >= Self.busyBytes { lastActivity = Date() }
+        lastBytes = total
+        guard autoSettings.enabled, !manual, session.isSplit, !session.isStopping else { return }
+        if Date().timeIntervalSince(lastActivity) >= Double(autoSettings.idleMinutes * 60) {
+            note("auto disconnect: idle \(autoSettings.idleMinutes) min")
+            session.stop()
+        }
     }
 
     private func shutdown() {
@@ -118,7 +154,8 @@ final class Daemon: @unchecked Sendable {
 
     private func status() -> VPNStatus {
         VPNStatus(version: VPNBuild.version, engine: FileManager.default.isExecutableFile(atPath: VPNPaths.openvpn),
-                  profiles: store.profiles, session: session?.info, lastEnd: lastEnd, leaseProtocol: SleepLeaseBuild.proto)
+                  profiles: store.profiles, session: session?.info, lastEnd: lastEnd, leaseProtocol: SleepLeaseBuild.proto,
+                  auto: autoStatus())
     }
 
     private func handle(_ request: VPNRequest) -> VPNReply {
@@ -162,13 +199,17 @@ final class Daemon: @unchecked Sendable {
             guard FileManager.default.isExecutableFile(atPath: VPNPaths.openvpn) else { return .fail("OpenVPN is not installed beside the helper.") }
             if let session {
                 if session.profile.id == id, !session.isStopping { return VPNReply(ok: true, status: status()) }
+                manual = true
                 pendingConnect = id
+                pendingTunnel = tunnel(request)
                 session.stop()
                 return VPNReply(ok: true, status: status())
             }
-            start(profile)
+            manual = true
+            start(profile, tunnel: tunnel(request))
             return VPNReply(ok: true, status: status())
         case .disconnect:
+            manual = false
             pendingConnect = nil
             session?.stop()
             return VPNReply(ok: true, status: status())
@@ -181,6 +222,23 @@ final class Daemon: @unchecked Sendable {
             return VPNReply(ok: true, status: status())
         case .log:
             return VPNReply(ok: true, log: session?.log ?? lastLog)
+        case .auto:
+            autoSettings = AutoSettings(enabled: request.auto ?? autoSettings.enabled,
+                                        idleMinutes: request.idleMinutes ?? autoSettings.idleMinutes)
+            try? Files.write(VPNWire.encode(autoSettings), to: VPNPaths.autoSettings, mode: 0o600)
+            lastActivity = Date()
+            note("auto \(autoSettings.enabled ? "on" : "off"), idle \(autoSettings.idleMinutes) min")
+            return VPNReply(ok: true, status: status())
+        case .lease:
+            guard autoSettings.enabled else { return VPNReply(ok: true, status: status()) }
+            lastActivity = Date()
+            if session == nil, let profile = store.profiles.first, FileManager.default.isExecutableFile(atPath: VPNPaths.openvpn) {
+                manual = false
+                autoReason = String((request.name ?? "").prefix(80))
+                note("auto connect (\(autoReason ?? ""))")
+                start(profile, tunnel: tunnel(request))
+            }
+            return VPNReply(ok: true, status: status())
         }
     }
 
@@ -194,9 +252,14 @@ final class Daemon: @unchecked Sendable {
 
     // MARK: The session
 
-    private func start(_ profile: VPNProfileInfo) {
+    /// How the next connection routes: a split tunnel over the checked hosts, or all traffic.
+    private func tunnel(_ request: VPNRequest) -> Session.Tunnel {
+        SplitTunnel.isFull(hosts: request.splitHosts, asked: request.fullTunnel) ? .full : .split(SplitTunnel.parse((request.splitHosts ?? []).joined(separator: "\n")))
+    }
+
+    private func start(_ profile: VPNProfileInfo, tunnel: Session.Tunnel) {
         lastEnd = nil
-        let session = Session(profile: profile, config: store.path(profile.id), queue: queue) { [weak self] in
+        let session = Session(profile: profile, config: store.path(profile.id), tunnel: tunnel, queue: queue) { [weak self] in
             guard let self else { return 0 }
             self.promptSeq += 1
             return self.promptSeq
@@ -217,11 +280,12 @@ final class Daemon: @unchecked Sendable {
                          wasConnected: ended.wasConnected, reason: reason)
         lastLog = ended.log
         session = nil
+        if pendingConnect == nil { manual = false }
         note("session \(ended.profile.id) ended (\(signaled ? "signal" : "status") \(status))\(reason.map { ": \($0)" } ?? "")")
         if shuttingDown { exit(0) }
         if let next = pendingConnect {
             pendingConnect = nil
-            if let profile = store.profiles.first(where: { $0.id == next }) { start(profile) }
+            if let profile = store.profiles.first(where: { $0.id == next }) { start(profile, tunnel: pendingTunnel) }
         }
     }
 }

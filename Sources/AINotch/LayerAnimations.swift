@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// The notch's looping animations — the spinner, the waiting dot and the waiting glow — as
+/// The app's looping animations — the spinner, the waiting dot and ring — as
 /// Core Animation layers. The render server runs the loop by itself at no more than 30 fps, so
 /// the app does no work per frame and WindowServer redraws only the few points that move. The
 /// animation is on the layer's own transform or opacity, never on its place: SwiftUI lays the
@@ -13,11 +13,18 @@ final class LoopLayerView: NSView {
         case spinner(lineWidth: CGFloat)
         /// A dot that grows and shrinks.
         case dot
-        /// The notch outline, breathing in opacity; `radius` is its bottom corners'.
-        case glow(radius: CGFloat, lineWidth: CGFloat)
         /// A circle outline, breathing in opacity.
         case ring(lineWidth: CGFloat)
+        /// A circle outline breathing in opacity once every 1.6 s (the needs-you ring).
+        case breath(lineWidth: CGFloat)
+        /// A ring holding three dots that light one after the other, 1.5 s a round (waiting on agents).
+        case dots(lineWidth: CGFloat)
+        /// Three linked nodes that light one after the other, 1.5 s a round (an orchestrator).
+        case nodes
     }
+
+    /// The small marks of `.dots` and `.nodes`; each one's opacity runs on its own beat.
+    private var parts: [CAShapeLayer] = []
 
     private let shape = CAShapeLayer()
     private var kind: Kind
@@ -60,9 +67,10 @@ final class LoopLayerView: NSView {
         shape.bounds = bounds
         shape.position = CGPoint(x: bounds.midX, y: bounds.midY)
         shape.path = path(in: bounds)
+        layoutParts()
         CATransaction.commit()
         applyColor()
-        if animated, shape.animation(forKey: "loop") == nil { startLoop() }
+        if animated, shape.animation(forKey: "loop") == nil, parts.first?.animation(forKey: "loop") == nil { startLoop() }
     }
 
     private var occlusionObserver: NSObjectProtocol?
@@ -107,11 +115,18 @@ final class LoopLayerView: NSView {
         case .dot:
             shape.fillColor = resolved
             shape.strokeColor = nil
-        case .ring(let lineWidth):
+        case .nodes:
+            shape.strokeColor = resolved.copy(alpha: 0.55)
+            shape.fillColor = nil
+            shape.lineWidth = 1
+            shape.lineDashPattern = [1.5, 2.5]
+            for part in parts { part.strokeColor = resolved; part.fillColor = nil; part.lineWidth = 1.2 }
+        case .dots(let lineWidth):
             shape.strokeColor = resolved
             shape.fillColor = nil
             shape.lineWidth = lineWidth
-        case .glow(_, let lineWidth):
+            for part in parts { part.fillColor = resolved; part.strokeColor = nil }
+        case .ring(let lineWidth), .breath(let lineWidth):
             shape.strokeColor = resolved
             shape.fillColor = nil
             shape.lineWidth = lineWidth
@@ -130,28 +145,75 @@ final class LoopLayerView: NSView {
             return path
         case .dot:
             return CGPath(ellipseIn: rect, transform: nil)
-        case .ring(let lineWidth):
+        case .nodes:
+            let p = nodePoints(in: rect)
+            let path = CGMutablePath()
+            path.move(to: p[0]); path.addLine(to: p[1]); path.addLine(to: p[2]); path.closeSubpath()
+            return path
+        case .dots(let lineWidth):
             return CGPath(ellipseIn: rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2), transform: nil)
-        case .glow(let radius, let lineWidth):
-            // The stroke lies wholly inside the shape: what the old stroke left after the clip.
-            let inset = rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
-            let swiftUI = NotchShape(radius: max(0, radius - lineWidth / 2)).path(in: CGRect(origin: .zero, size: inset.size))
-            // SwiftUI's paths run top-down; this layer's coordinates run bottom-up.
-            var flip = CGAffineTransform(translationX: inset.minX, y: inset.maxY).scaledBy(x: 1, y: -1)
-            return swiftUI.cgPath.copy(using: &flip) ?? swiftUI.cgPath
+        case .ring(let lineWidth), .breath(let lineWidth):
+            return CGPath(ellipseIn: rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2), transform: nil)
+        }
+    }
+
+    private func nodePoints(in rect: CGRect) -> [CGPoint] {
+        [CGPoint(x: rect.minX + rect.width * 0.24, y: rect.minY + rect.height * 0.7),
+         CGPoint(x: rect.minX + rect.width * 0.76, y: rect.minY + rect.height * 0.7),
+         CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.2)]
+    }
+
+    /// The three small marks of `.dots` and `.nodes`; none for the other kinds.
+    private func layoutParts() {
+        let wanted: Int
+        switch kind { case .dots, .nodes: wanted = 3; default: wanted = 0 }
+        if parts.count != wanted {
+            parts.forEach { $0.removeFromSuperlayer() }
+            parts = (0..<wanted).map { _ in let l = CAShapeLayer(); shape.addSublayer(l); return l }
+            applyColor()
+        }
+        let r = bounds
+        for (i, part) in parts.enumerated() {
+            let center: CGPoint, radius: CGFloat
+            switch kind {
+            case .dots:
+                center = CGPoint(x: r.midX + (CGFloat(i) - 1) * r.width * 0.2, y: r.midY); radius = max(1, r.width * 0.065)
+            default:
+                center = nodePoints(in: r)[i]; radius = max(1.6, r.width * 0.085)
+            }
+            part.frame = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            part.path = CGPath(ellipseIn: part.bounds.insetBy(dx: 0.6, dy: 0.6), transform: nil)
         }
     }
 
     private func startLoop() {
         shape.removeAnimation(forKey: "loop")
-        // Still: the glow and the dot rest at full strength, readable without motion.
+        for part in parts { part.removeAnimation(forKey: "loop") }
+        // Still: every kind rests at full strength, readable without motion.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shape.opacity = 1
         CATransaction.commit()
         guard animated, window.map({ $0.occlusionState.contains(.visible) }) ?? true else { return }
+        switch kind {
+        case .dots, .nodes:
+            // One part lit at a time, each a third of the round behind the one before.
+            for (i, part) in parts.enumerated() {
+                let a = CABasicAnimation(keyPath: "opacity")
+                a.fromValue = 0.25; a.toValue = 1
+                a.duration = 0.75; a.autoreverses = true
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                a.repeatCount = .infinity; a.isRemovedOnCompletion = false
+                a.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+                a.timeOffset = (CACurrentMediaTime() + Double(i) * 0.5).truncatingRemainder(dividingBy: 1.5)
+                part.add(a, forKey: "loop")
+            }
+            return
+        default: break
+        }
         let animation: CABasicAnimation
         switch kind {
+        case .dots, .nodes: return
         case .spinner:
             animation = CABasicAnimation(keyPath: "transform.rotation.z")
             animation.fromValue = 0
@@ -164,7 +226,14 @@ final class LoopLayerView: NSView {
             animation.duration = 0.7
             animation.autoreverses = true
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        case .glow, .ring:
+        case .breath:
+            animation = CABasicAnimation(keyPath: "opacity")
+            animation.fromValue = 0.3
+            animation.toValue = 0.95
+            animation.duration = 0.8
+            animation.autoreverses = true
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        case .ring:
             animation = CABasicAnimation(keyPath: "opacity")
             animation.fromValue = 0.3
             animation.toValue = 0.95

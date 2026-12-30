@@ -43,9 +43,9 @@ final class ReviewStore: ObservableObject {
     /// The uuid of a pipeline run Pipelines already holds, for the steps and logs of a failed build.
     var pipelineUUID: ((PipelineRef) -> String?)?
 
-    /// Attention rows with news I have not looked at yet: the collapsed wing's pull-request slot.
+    /// Attention rows with news I have not looked at yet.
     @Published private(set) var unseenCount = 0
-    /// Pull requests muted from their row's menu (by key): no row, no wing, no notification,
+    /// Pull requests muted from their row's menu (by key): no row, no notification,
     /// until they close.
     @Published private(set) var muted: Set<String>
     @Published private(set) var notify = NotifyPrefs.load()
@@ -72,9 +72,6 @@ final class ReviewStore: ObservableObject {
     /// The rows on show while looking: their comments stop counting as new once the notch closes
     /// (not at once, so a row does not vanish under the pointer).
     private var shownWhileLooking: [String: PullRequest] = [:]
-
-    /// Not readable now for a setup reason (no read:pullrequest, no token): quiet, grey.
-    var isQuietSetup: Bool { status?.isSetup == true }
 
     /// Which pull-request news notifies (only while the screen is locked); Setup's checkboxes.
     struct NotifyPrefs: Equatable {
@@ -136,7 +133,7 @@ final class ReviewStore: ObservableObject {
         sessionLinks.onWatched = { [weak self] keys in self?.setWatched(keys) }
         autoReview.meUUID = { [weak self] in self?.me?.uuid }
         waitingSink = autoReview.$ledger.sink { [weak self] ledger in self?.refreshAttention(ledger: ledger) }
-        autoReview.onFinished = { [weak self] ref, record in self?.reviewFinished(ref, record) }
+        autoReview.onFinished = { [weak self] in self?.reviewFinished($0, $1, isNews: $2) }
         sessionLinks.feedback = { [weak self] pr, build, comments in
             await self?.feedback(for: pr, build: build, comments: comments) ?? PRFeedbackData()
         }
@@ -144,17 +141,7 @@ final class ReviewStore: ObservableObject {
 
     func start() {
         // `--preview --board-fixtures`: sample pull requests, no source (dev only).
-        if BoardFixtures.isOn, CommandLine.arguments.contains("--preview") {
-            isOn = true
-            mine = BoardFixtures.mine.enumerated().map { index, pr in var pr = pr; pr.updatedAt = Date().timeIntervalSince1970 - Double(index + 1) * 1500; return pr }
-            toReview = BoardFixtures.toReview
-            all = mine + toReview
-            autoReview.injectLedgerForCheck(BoardFixtures.ledger)
-            refreshAttention()
-            updatedAt = Date().timeIntervalSince1970 - 130
-            refresh.updatedAt = updatedAt
-            return
-        }
+        if BoardFixtures.isOn, CommandLine.arguments.contains("--preview") { return loadFixtures() }
         startConfigured()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -162,6 +149,19 @@ final class ReviewStore: ObservableObject {
                 self?.sessionLinks.tick()
             }
         }
+        timer?.tolerance = 0.5
+    }
+
+    /// Sample pull requests, no source (dev only).
+    func loadFixtures(adding more: [PullRequest] = []) {
+        isOn = true
+        mine = BoardFixtures.mine.enumerated().map { index, pr in var pr = pr; pr.updatedAt = Date().timeIntervalSince1970 - Double(index + 1) * 1500; return pr }
+        toReview = BoardFixtures.toReview + more
+        all = mine + toReview
+        autoReview.injectLedgerForCheck(BoardFixtures.ledger)
+        refreshAttention()
+        updatedAt = Date().timeIntervalSince1970 - 130
+        refresh.updatedAt = updatedAt
     }
 
     /// Starts the source once builds.json turns pull requests on (checked every 5 s). The source
@@ -244,9 +244,17 @@ final class ReviewStore: ObservableObject {
         return await source.mergeability(for: pr.id)
     }
 
+    /// Whether this pull request is merged or declined; nil when Bitbucket did not say.
+    func isClosed(_ id: String) async -> Bool? {
+        let parts = id.split(separator: "#")
+        guard let source, parts.count == 2, let number = Int(parts[1]), let ref = PullRequestRef(fullName: String(parts[0]), id: number) else { return nil }
+        return await source.isClosed(ref)
+    }
+
     private func take(_ snapshot: PullRequestSnapshot) {
         let prs = snapshot.prs
         all = prs
+        if snapshot.status == nil, snapshot.mineFetchedAt > 0 { Reminders.shared.saw(open: Set(prs.map(\.id))) }
         let mine = prs.filter { $0.role == .mine }
         let toReview = prs.filter { $0.role == .reviewing }
         if mine != self.mine { self.mine = mine }
@@ -275,6 +283,7 @@ final class ReviewStore: ObservableObject {
     }
 
     private func take(_ events: [PREvent]) {
+        for event in events { switch event.kind { case .merged, .declined: Reminders.shared.closed(event.pr.key); default: break } }
         let kept = ReviewStore.dropAlreadyNotified(events, pipelineNotified: pipelineNotified)
         if kept.count < events.count {
             noteBuildLog("bitbucket prs: \(events.count - kept.count) failed build(s) Pipelines already notified, not announced again")
@@ -366,11 +375,12 @@ final class ReviewStore: ObservableObject {
         UserDefaults.standard.set(Array(next).sorted(), forKey: Self.mutedKey)
     }
 
-    /// A review or follow-up finished: the alert, locked or not (muted pull requests and the Setup
-    /// tick respected).
-    private func reviewFinished(_ ref: PullRequestRef, _ record: ReviewRecord) {
+    /// A review or follow-up finished: the notch shows it, and the alert comes, locked or not, when it says something new
+    /// (muted pull requests and the Setup tick respected).
+    private func reviewFinished(_ ref: PullRequestRef, _ record: ReviewRecord, isNews: Bool) {
         refreshAttention()
         guard notify.reviewDone, !muted.contains(ref.key) else { return }
+        guard isNews else { return Notifier.shared.note("review done \(ref.key): same result as before, not told") }
         let body = ReviewWaiting.notificationText(id: ref.id, repo: ref.repo, record: record, newReplies: autoReview.unseenReplies[ref.key] ?? 0)
         Notifier.shared.postReviewDone(prID: ref.key, title: record.baseHead != nil ? "Follow-up done" : "Review done", body: body)
         SoundPlayer.shared.play(.prNews)

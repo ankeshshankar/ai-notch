@@ -9,7 +9,14 @@ import Glibc
 /// One OpenVPN run for one profile, driven through its management interface. Everything runs on
 /// the daemon's queue.
 final class Session: @unchecked Sendable {
+    /// What the connection carries: all traffic, or only the listed hosts (a split tunnel).
+    enum Tunnel { case full, split([String]) }
+
     let profile: VPNProfileInfo
+    let tunnel: Tunnel
+    var isSplit: Bool { if case .split = tunnel { return true } else { return false } }
+    /// The routes of a split tunnel, resolved when the session starts.
+    private var splitRoutes: [[String]] = []
     private(set) var info: VPNSession
     /// The last 200 lines OpenVPN logged (verb 3: no secrets).
     private(set) var log: [String] = []
@@ -34,9 +41,10 @@ final class Session: @unchecked Sendable {
     private var fatal: String?
     private var ended = false
 
-    init(profile: VPNProfileInfo, config: String, queue: DispatchQueue, nextPromptId: @escaping () -> Int) {
+    init(profile: VPNProfileInfo, config: String, tunnel: Tunnel, queue: DispatchQueue, nextPromptId: @escaping () -> Int) {
         self.profile = profile
         self.config = config
+        self.tunnel = tunnel
         self.queue = queue
         self.nextPromptId = nextPromptId
         info = VPNSession(profileId: profile.id, phase: .starting, startedAt: Date().timeIntervalSince1970)
@@ -46,7 +54,9 @@ final class Session: @unchecked Sendable {
     /// says (later options win): no scripts beyond OpenVPN's own (its DNS script), the
     /// management interface the helper reads, passwords asked through it.
     private var arguments: [String] {
-        ["--config", config,
+        var split: [String] = []
+        if case .split = tunnel { split = SplitTunnel.pullFilters + splitRoutes.flatMap { $0 } }
+        return ["--config", config] + split + [
          "--script-security", "1",
          "--management", VPNPaths.managementSocket, "unix",
          "--management-client-user", "root",
@@ -58,8 +68,17 @@ final class Session: @unchecked Sendable {
          "--setenv", "IV_SSO", "webauth,crtext"]
     }
 
+    /// The routes a split tunnel adds, from the hosts' addresses today (SplitTunnel, Resolver).
+    private func resolveSplit() {
+        guard case .split(let entries) = tunnel else { return }
+        let names = Resolver.resolveAll(entries)
+        splitRoutes = SplitTunnel.routes(for: entries) { names[$0] ?? [] }
+        appendLog("split tunnel: \(splitRoutes.count) route(s) for \(entries.count) host(s)")
+    }
+
     /// Starts OpenVPN; a reason when it could not.
     func start() -> String? {
+        resolveSplit()
         unlink(VPNPaths.managementSocket)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: VPNPaths.openvpn)

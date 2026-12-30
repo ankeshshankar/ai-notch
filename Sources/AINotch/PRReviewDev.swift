@@ -151,6 +151,7 @@ enum PRReviewDev {
             await selfCheckRuns(expect: expect)
             await selfCheckProgress(expect: expect)
             await selfCheckGate(expect: expect)
+            await selfCheckCIFacts(scratch: scratch, expect: expect)
             await selfCheckPreExisting(scratch: scratch, expect: expect)
             await selfCheckFollowGate(scratch: scratch, expect: expect)
             await selfCheckLessons(scratch: scratch, expect: expect)
@@ -259,10 +260,10 @@ enum PRReviewDev {
         let combined = PRChatSession(ref: ref, head: head, folder: folderC)
         combined.onPosted = { [weak store] count in store?.notePosted(key: ref.key, head: head, count: count) }
         let options = store.combinedOptions(for: pr, pending: PostPlan.pending(combined.cards))
-        expect(options.map { $0.action } == [CombinedAction.postAndRequestChanges, CombinedAction.approveWithComments], "options with only nits left: \(options.map { $0.action })")
+        expect(options.map { $0.action } == [CombinedAction.postAndRequestChanges, CombinedAction.postAndApprove], "options with only nits left: \(options.map { $0.action })")
         PRReviewAPI.fixtureFresh = PRReviewAPI.Fresh(isOpen: true, head: head, pipeline: .green, alreadyApproved: false)
         PRReviewAPI.sent = []
-        store.performCombined(.approveWithComments, on: pr, session: combined)
+        store.performCombined(.postAndApprove, on: pr, session: combined, confirmed: PRReviewStore.confirmed(pr))
         for _ in 0..<100 where store.acting[ref.key] != nil || PRReviewAPI.sent.count < 2 { try? await Task.sleep(nanoseconds: 50_000_000) }
         expect(PRReviewAPI.sent.map(\.url) == [base + "/comments", base + "/approve"], "comment, then approve: \(PRReviewAPI.sent.map(\.url))")
         expect(store.ledger.record(ref.key, head: head)?.posted == "approved" && (store.ledger.record(ref.key, head: head)?.commentsPosted ?? 0) == 1, "record: approved with 1 comment posted")
@@ -280,7 +281,7 @@ enum PRReviewDev {
         pr2.head = head2
         PRReviewAPI.fixtureFresh = PRReviewAPI.Fresh(isOpen: true, head: "dddddddddddd4444", pipeline: .green, alreadyApproved: false)
         PRReviewAPI.sent = []
-        store.performCombined(.postAndRequestChanges, on: pr2, session: PRChatSession(ref: ref, head: head2, folder: folder2))
+        store.performCombined(.postAndRequestChanges, on: pr2, session: PRChatSession(ref: ref, head: head2, folder: folder2), confirmed: PRReviewStore.confirmed(pr2))
         try? await Task.sleep(nanoseconds: 300_000_000)
         expect(PRReviewAPI.sent.isEmpty, "a moved head sends nothing: \(PRReviewAPI.sent.map(\.url))")
         PRReviewAPI.fixtureFresh = nil
@@ -507,18 +508,18 @@ enum PRReviewDev {
         store.injectLedgerForCheck(ledger)
         let pr = PullRequest(ref: gateRef, title: "t", isDraft: false, author: PRPerson(uuid: nil, name: "Jane Doe"), source: "f", destination: "main", role: .reviewing, participants: [],
                              myReview: .none, taskCount: 0, commentCount: 0, updatedOn: "", updatedAt: 0, url: nil, build: PRBuild(state: .succeeded, key: "k", pipeline: nil, url: nil), head: gateHead)
-        expect(!store.overrideGate(for: pr, session: live).isAvailable && live.resolvableThreads(currentHead: gateHead).count == 2, "resolve all gate: two open threads, Approve anyway is off")
+        expect(live.replies.openRoots(cards: live.cards)?.count == 2 && live.resolvableThreads(currentHead: gateHead).count == 2, "resolve all gate: two open threads for the confirm to name")
         PRReviewAPI.fixtureFresh = PRReviewAPI.Fresh(isOpen: true, head: gateHead, pipeline: .green, alreadyApproved: false)
         PRReviewAPI.sent = []
         store.resolveAllFixed(live.resolvableThreads(currentHead: gateHead), on: pr, session: live)
         for _ in 0..<80 where store.acting[gateRef.key] != nil || store.notices[gateRef.key] == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
         expect(store.notices[gateRef.key] == "Resolved 2 threads" && PRReviewAPI.sent.count == 2, "resolve all gate: resolved: \(store.notices[gateRef.key] ?? "-")")
-        expect(store.overrideGate(for: pr, session: live).isAvailable, "resolve all gate: Approve anyway is on at once, without a refresh: \(store.overrideGate(for: pr, session: live))")
+        expect(live.replies.openRoots(cards: live.cards)?.isEmpty == true, "resolve all gate: none open right after, without a refresh")
         PRReviewAPI.fixtureFresh = nil
         PRReviewAPI.fixtureRaw = nil
     }
 
-    /// "Approve anyway" (the gate, then the click on a dry run) and the one-result rule of a follow-up.
+    /// Approve against the suggestion (what the confirm names, then the click on a dry run) and the one-result rule of a follow-up.
     @MainActor
     private static func selfCheckOverride(ref: PullRequestRef, base: String, expect: (Bool, String) -> Void) async {
         let head = "a1a1a1a1a1a1", other = "b2b2b2b2b2b2"
@@ -531,44 +532,19 @@ enum PRReviewDev {
             c.status = status
             return c
         }
-        func replies(roots: [Int], resolved: [Int]?) -> RepliesFile {
-            var file = RepliesFile()
-            file.fetchedAt = 1
-            file.myRoots = roots
-            file.resolvedOnBitbucket = resolved
-            return file
-        }
-        func gate(_ cards: [SuggestedComment], _ file: RepliesFile, record: ReviewRecord? = record, head h: String? = head, pipeline: PipelineState = .green,
-                  open: Bool = true, approved: Bool = false) -> OverrideGate {
-            ReviewGate.checkOverride(cards: cards, replies: file, record: record, currentHead: h, pipeline: pipeline, isOpen: open, alreadyApproved: approved)
-        }
         let posted = [card("c1", .blocking, posted: 11, status: .stillOpen), card("c2", .shouldFix, posted: 12, status: .fixed)]
         let skipped = [card("s1", .shouldFix, status: .unclear), card("s2", .nit)]
-        let allResolved = replies(roots: [11, 12], resolved: [11, 12])
-        let ok = gate(posted + skipped, allResolved)
-        expect(ok.isAvailable, "override: all resolved and all skipped is allowed: \(ok)")
-        let lines = ok.info?.lines ?? []
-        expect(lines.first == "Verdict REQUEST CHANGES is overridden." && lines.contains("1 blocking finding skipped."), "override: the confirm says it: \(lines)")
-        expect(lines.contains("Blocking, resolved by you: Title c1") && lines.contains("Should-fix, on Skip: Title s1") && lines.contains("1 nit on Skip."), "override: lists the items: \(lines)")
-        expect(!gate(posted + [card("s1", .shouldFix, on: true)], allResolved).isAvailable, "override: one card switched on blocks")
-        expect(!gate(posted + skipped, replies(roots: [11, 12], resolved: [11])).isAvailable, "override: one unresolved thread blocks")
-        expect(gate(posted + skipped, replies(roots: [11, 12], resolved: [11])).info == nil, "override: the reason is given")
-        var cardResolved = posted
-        cardResolved[1].resolved = true
-        expect(gate(cardResolved + skipped, replies(roots: [11, 12], resolved: [11])).isAvailable, "override: resolved from the notch counts")
-        expect(!gate(posted + skipped, replies(roots: [11, 12, 40], resolved: [11, 12])).isAvailable, "override: my own hand-written thread counts too")
-        expect(!gate(posted + skipped, replies(roots: [], resolved: nil)).isAvailable, "override: threads never read blocks")
+        func texts(_ record: ReviewRecord, open: Int? = 1, pipeline: PipelineFacts.State = .passed) -> [String] {
+            ConfirmFacts(action: .approve, record: record, currentHead: head, pipeline: PipelineFacts(state: pipeline), cards: posted + skipped, myOpen: open).cautions.filter(\.isWarning).map(\.text)
+        }
+        let named = texts(record, pipeline: .failed)
+        expect(named.contains("The pipeline failed") && named.contains("Must change: Title c1") && named.contains("1 comment of yours still open")
+               && named.contains("The review suggests: don\u{2019}t approve yet"), "confirm: pipeline, must change, open comment and the suggestion are named: \(named)")
+        expect(texts(record, open: nil).contains("Your open comments couldn\u{2019}t be read"), "confirm: unread comments are said, not taken as none")
         var refused = record; refused.denied = ["Bash"]; refused.deniedDetail = ["Bash python3 -I -c"]
-        var mine = record; mine.own = true
-        expect(!gate(skipped, allResolved, record: mine).isAvailable, "override: own work stays a hard block")
-        let refusedLines = gate(skipped, allResolved, record: refused).info?.lines ?? []
-        expect(refusedLines.contains(where: { $0.hasPrefix("Refused: Bash python3 -I -c.") }), "override: a refused tool call is named in the confirm, not a block: \(refusedLines)")
-        expect(!gate(skipped, allResolved, head: other).isAvailable && !gate(skipped, allResolved, pipeline: .notGreen).isAvailable
-               && !gate(skipped, allResolved, open: false).isAvailable && !gate(skipped, allResolved, approved: true).isAvailable, "override: moved head, red pipeline, closed, approved block")
-        var approveRecord = record; approveRecord.verdict = .approve; approveRecord.findings = ReviewFindings()
-        expect(!gate(skipped, allResolved, record: approveRecord).isAvailable, "override: not offered when a plain approve is open")
+        expect(texts(refused).contains { $0.hasPrefix("Refused: Bash python3 -I -c.") }, "confirm: a refused tool call is named: \(texts(refused))")
 
-        // The click, on a dry run: one approve and nothing else; a thread resolved on Bitbucket but unresolved now sends nothing.
+        // The click, on a dry run: a pull request that moved past the confirm sends nothing, else one approve and nothing else.
         let store = PRReviewStore()
         let folder = PRReviewStore.folder(ref, head: head)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -583,27 +559,30 @@ enum PRReviewDev {
         let session = PRChatSession(ref: ref, head: head, folder: folder)
         session.me = { "u-me" }
         PRReviewAPI.fixtureFresh = PRReviewAPI.Fresh(isOpen: true, head: head, pipeline: .green, alreadyApproved: false)
-        func raw(resolved: Set<Int>) -> [RawComment] {
-            [11, 12].map { RawComment(id: $0, author: "Sam Poe", authorUUID: "u-me", text: "t\($0)", createdOn: "2026-11-20T10:0\($0 - 10):00Z", resolved: resolved.contains($0)) }
+        _ = session
+        func click(_ action: ReviewAction, _ fresh: PRReviewAPI.Fresh, _ confirmed: ReviewGate.Confirmed) async {
+            PRReviewAPI.fixtureFresh = fresh
+            PRReviewAPI.sent = []
+            store.perform(action, on: pr, confirmed: confirmed)
+            for _ in 0..<60 where store.acting[ref.key] != nil || store.notices[ref.key] == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
         }
-        PRReviewAPI.fixtureRaw = raw(resolved: [11, 12])
-        session.loadExisting()
-        for _ in 0..<60 where session.replies.resolvedOnBitbucket == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
-        expect(store.overrideGate(for: pr, session: session).isAvailable, "override: on offer once the threads are read as resolved")
-        // Thread 12 was reopened on Bitbucket since: the click reads again and sends nothing.
-        PRReviewAPI.fixtureRaw = raw(resolved: [11])
+        let atOpen = PRReviewStore.confirmed(pr)
+        await click(.approve, .init(isOpen: true, head: other, pipeline: .green, alreadyApproved: false), atOpen)
+        expect(PRReviewAPI.sent.isEmpty && store.notices[ref.key] == "Not sent: \(ReviewGate.staleText)" && store.reopened.isEmpty, "click: new commits after the confirm send nothing: \(store.notices[ref.key] ?? "-")")
+        await click(.approve, .init(isOpen: true, head: head, pipeline: .notGreen, alreadyApproved: false), atOpen)
+        expect(PRReviewAPI.sent.isEmpty && store.reopened[ref.key]?.now.pipeline == .notGreen && store.reopened[ref.key]?.action == .approve, "click: a pipeline that got worse sends nothing and asks again: \(store.notices[ref.key] ?? "-")")
+        await click(.requestChanges, .init(isOpen: true, head: head, pipeline: .notGreen, alreadyApproved: false), atOpen)
+        expect(PRReviewAPI.sent.isEmpty, "click: the same for a request for changes")
+        await click(.approve, .init(isOpen: true, head: head, pipeline: .notGreen, alreadyApproved: false), .init(head: head, pipeline: .notGreen))
+        expect(PRReviewAPI.sent.map(\.url) == [base + "/approve"], "click: confirmed on a failed pipeline, one approve: \(PRReviewAPI.sent.map(\.url)) \(store.notices[ref.key] ?? "-")")
+        expect(store.ledger.record(ref.key, head: head)?.posted == "approved" && store.notices[ref.key] == "Approved", "click: recorded")
+        // An older review: neither action leaves, whatever the confirm held.
+        var moved = pr; moved.head = other
         PRReviewAPI.sent = []
-        store.performOverride(on: pr, session: session)
-        for _ in 0..<60 where store.acting[ref.key] != nil || store.notices[ref.key] == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
-        expect(PRReviewAPI.sent.isEmpty && store.notices[ref.key]?.hasPrefix("Not sent") == true, "override click: an unresolved thread sends nothing: \(store.notices[ref.key] ?? "")")
-        PRReviewAPI.fixtureRaw = raw(resolved: [11, 12])
-        PRReviewAPI.sent = []
-        store.performOverride(on: pr, session: session)
-        for _ in 0..<60 where store.acting[ref.key] != nil || PRReviewAPI.sent.isEmpty { try? await Task.sleep(nanoseconds: 50_000_000) }
-        expect(PRReviewAPI.sent.map(\.url) == [base + "/approve"], "override click: one approve: \(PRReviewAPI.sent.map(\.url)) \(store.notices[ref.key] ?? "-")")
-        expect(store.ledger.record(ref.key, head: head)?.posted == "approved" && store.notices[ref.key] == "Approved anyway", "override click: recorded")
+        for action in [ReviewAction.approve, .requestChanges] { store.perform(action, on: moved, confirmed: PRReviewStore.confirmed(moved)) }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        expect(PRReviewAPI.sent.isEmpty && !store.gate(.approve, for: moved).isAllowed && !store.gate(.requestChanges, for: moved).isAllowed, "click: a review of an older commit sends nothing")
         PRReviewAPI.fixtureFresh = nil
-        PRReviewAPI.fixtureRaw = nil
 
         // One result per follow-up: the pass says APPROVE, an open should-fix card is left: the record, the note and the window say REQUEST CHANGES.
         let headA = "c3c3c3c3c3c3", headB = "d4d4d4d4d4d4"
@@ -860,7 +839,6 @@ enum PRReviewDev {
         if let mode = value("--branch") {
             if mode == "none" { model.overlay = .branch } else if let first = list.branches.first { model.selected = first.id }
         }
-        if args.contains("--model-menu") { model.modelMenuOpen = true }
         if args.contains("--cursor-fixture") { cursorMenuFixture(value("--cursor-fixture")) }
         switch value("--overlay") {
         case "post": model.overlay = .post
@@ -868,17 +846,6 @@ enum PRReviewDev {
         case "changes": model.overlay = .action(.requestChanges)
         case "combined": model.overlay = .combined(.postAndRequestChanges)
         case "thread": model.overlay = .thread(.replyAndResolve, 302)
-        case "override":
-            // The gate allows it once every card is skipped and no thread is open: switch the fixture's cards off.
-            if let pr = list.prs.first(where: { $0.id == model.selected }), let session = model.session(for: pr) {
-                for card in session.cards where !card.isPosted { session.setInclude(card.id, false) }
-                // Every thread of mine resolved on Bitbucket, so the gate reads as open for the confirm.
-                PRReviewAPI.fixtureFresh = PRReviewAPI.Fresh(isOpen: true, head: pr.head ?? "", pipeline: .green, alreadyApproved: false)
-                PRReviewAPI.fixtureRaw = []
-                session.loadExisting()
-                FileHandle.standardError.write(Data("override-gate \(store.overrideGate(for: pr, session: session))\n".utf8))
-            }
-            model.overlay = .override
         case "lessons": model.overlay = .lessons
         case "hard": model.overlay = .hard
         case "resolveall": model.overlay = .resolveAll
@@ -894,9 +861,9 @@ enum PRReviewDev {
     static func presentPreview(_ model: PRReviewWindowModel, _ args: [String]) {
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) } else if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
-        // The review lives in the dashboard now: the same fixtures, shown on Work > Pull requests.
+        // The review lives in the dashboard now: the same fixtures, shown on the Pull requests tab.
         PRReviewWindowController.shared.adopt(model)
-        ReleaseBoardDev.preview(Array(args) + ["--pane", DashPane.workPullRequests.rawValue])
+        ReleaseBoardDev.preview(Array(args) + ["--pane", DashPane.pullRequests.rawValue])
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             if let w = value("--width").flatMap(Double.init), let win = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) {
                 var f = win.frame; f.size.width = CGFloat(w); win.setFrame(f, display: true)   // a narrow window for the cramped row

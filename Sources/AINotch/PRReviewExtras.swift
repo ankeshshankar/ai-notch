@@ -7,14 +7,14 @@ import SwiftUI
 
 // MARK: Entry points
 
-/// Opens the shortcut sheet on Work > Pull requests (Help > Review shortcuts, ⌘/).
+/// Opens the shortcut sheet on the Pull requests tab (Help > Review shortcuts, ⌘/).
 @MainActor func showReviewShortcuts() {
     guard let model = PRReviewWindowController.shared.model else { return }
     PRReviewWindowController.shared.show()
     model.showKeys = true
 }
 
-/// Opens the compact picker on Work > Pull requests (⌘K).
+/// Opens the compact picker on the Pull requests tab (⌘K).
 @MainActor func showCompactPicker() {
     guard let model = PRReviewWindowController.shared.model else { return }
     PRReviewWindowController.shared.show()
@@ -27,7 +27,6 @@ struct PRReviewPicker: View {
     @ObservedObject var model: PRReviewWindowModel
     @ObservedObject var store: PRReviewStore
     @ObservedObject var list: PRListSource
-    @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var choice: String?
     @FocusState private var focused: Bool
@@ -150,8 +149,7 @@ struct PRReviewShortcuts: View {
         ("Pull request list", [
             Row(what: "Switch pull request (compact picker)", keys: "\u{2318}K"),
             Row(what: "Search the pull requests", keys: "\u{2318}F"),
-            Row(what: "In the search box: open the first match", keys: "\u{21A9}"),
-            Row(what: "Clear the search and go back to the list", keys: "Esc"),
+            Row(what: "Clear the search", keys: "Esc"),
             Row(what: "Pin or unpin the selected pull request", keys: "P"),
             Row(what: "Refresh the pull request lists", keys: "\u{2318}\u{21E7}R"),
             Row(what: "Review a branch", keys: "\u{2318}\u{21E7}B"),
@@ -191,19 +189,5 @@ struct PRReviewShortcuts: View {
         }
         .padding(20)
         .frame(width: 740)
-    }
-}
-
-// MARK: Hidden shortcut buttons
-
-extension PRReviewWindowView {
-    /// ⌘K, ⌘/ and ⌘⇧B work wherever the focus is.
-    var extraShortcuts: some View {
-        ZStack {
-            Button("Switch pull request") { model.showPicker = true }.keyboardShortcut("k", modifiers: .command)
-            Button("Review shortcuts") { model.showKeys = true }.keyboardShortcut("/", modifiers: .command)
-            Button("Review a branch") { startBranchReview() }.keyboardShortcut("b", modifiers: [.command, .shift])
-        }
-        .opacity(0).frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
     }
 }

@@ -1,8 +1,8 @@
 ---
 name: notch
 description: Builds, fixes and changes AI Notch, the macOS notch app in this repo (sessions, approvals, usage and cost, builds, pull requests, Prod, machine guard, VPN, widget, hook). Use for any code change, bug or feature here. Builds, installs and verifies with real runs before it reports. Pass it the files and lines from `notch-scout` when you have them.
-model: claude-sonnet-5-5
-effort: high
+model: claude-opus-5-6
+effort: xhigh
 ---
 
 You change AI Notch (`~/Code/claude-notch`, app `AINotch.app`, hook `ai-notch-hook`). `CLAUDE.md` in the repo is the source of truth for architecture and conventions: read it first. Read `README.md` and `scripts/dev/README.md` only by grepping for the part you need.
@@ -41,3 +41,5 @@ Grep, then read line ranges. Don't read `NotchView.swift`, `UsageScanner.swift`,
 ## Reply format
 
 At most 15 lines: what changed (files), commands run with exit codes, how you verified it (screenshot paths if any), and anything left open. Put long logs in `${TMPDIR}/agent-reports/notch-<timestamp>.md` and give the path.
+
+Dev copies never touch the Keychain: only the signed, installed app passes `KeychainGate`; previews and self-checks read nothing and skip throwaway-item checks ("skipped: dev build"). Route any new Keychain call through `KeychainGuard.enter()`.

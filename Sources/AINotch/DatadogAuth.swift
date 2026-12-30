@@ -609,6 +609,11 @@ actor DatadogAuth {
         }
         guard let url = DatadogOAuth.tokenURL(current.site) else { return .none }
         let result = await tokenRequest(url, [("grant_type", "refresh_token"), ("client_id", current.clientId), ("refresh_token", current.refresh)])
+        // A new sign-in (or a sign-out) while this renewal was on its way wins: the old one's answer is dropped.
+        guard self.token?.signedInAt == current.signedInAt else {
+            guard let new = self.token, new.site == current.site else { return .none }
+            return new.ended.map { .ended($0) } ?? .bearer(new.access)
+        }
         switch result {
         case .success(let issued):
             current.access = issued.access
@@ -794,17 +799,7 @@ actor DatadogAuth {
     }
 
     private static func open(_ url: URL) async {
-        if let file = DatadogOAuth.testBrowser {
-            let line = Data((url.absoluteString + "\n").utf8)
-            if let handle = FileHandle(forWritingAtPath: file) {
-                handle.seekToEndOfFile()
-                handle.write(line)
-                try? handle.close()
-            } else {
-                FileManager.default.createFile(atPath: file, contents: line, attributes: [.posixPermissions: 0o600])
-            }
-            return
-        }
+        if DatadogConfig.stubBase != nil { return StubAddress.browse(url, file: DatadogOAuth.testBrowser) }
         await MainActor.run { _ = SafeLink.open(url, for: .datadog) }
     }
 

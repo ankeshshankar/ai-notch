@@ -396,7 +396,6 @@ struct MachineRow: Equatable, Sendable, Identifiable {
     var kind: MachineKind
     var title: String
     var pid: Int32
-    var start: Double
     /// Rounded for display (10 MB under a gigabyte, else 100 MB), so a scan publishes only a change.
     var footprintMB: Int
     var state: MachineRowState
@@ -421,11 +420,6 @@ struct MachineMemory: Equatable, Sendable {
 
     var usedTenths: Int { max(0, totalTenths - availableTenths) }
     var availableMB: Int { availableTenths * 1024 / 10 }
-
-    init(totalTenths: Int, availableTenths: Int, compressedTenths: Int, pressure: Pressure) {
-        self.totalTenths = totalTenths; self.availableTenths = availableTenths
-        self.compressedTenths = compressedTenths; self.pressure = pressure
-    }
 
     init(_ reading: MemoryReading) {
         func tenths(_ bytes: UInt64) -> Int { Int((Double(bytes) / 1_073_741_824 * 10).rounded()) }

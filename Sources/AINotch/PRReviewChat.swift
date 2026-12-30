@@ -139,11 +139,11 @@ final class PRChatRunner: @unchecked Sendable {
     static func ensureWorktree(repo: String, dir: URL, head: String) -> Bool {
         let worktree = dir.appendingPathComponent("wt").path
         guard !FileManager.default.fileExists(atPath: worktree) else { return false }
-        _ = runProcess("/usr/bin/git", ["-C", repo, "worktree", "prune"], timeout: 30)
-        if let added = runProcess("/usr/bin/git", ["-C", repo, "worktree", "add", "--detach", worktree, head], timeout: 60), added.status == 0 { return true }
+        Git.run(repo, ["worktree", "prune"], timeout: 30)
+        if let added = Git.run(repo, ["worktree", "add", "--detach", worktree, head], timeout: 60), added.status == 0 { return true }
         // The commit may not be in the clone yet.
-        _ = runProcess("/usr/bin/git", ["-C", repo, "fetch", "--quiet", "origin"], timeout: 120)
-        if let added = runProcess("/usr/bin/git", ["-C", repo, "worktree", "add", "--detach", worktree, head], timeout: 60), added.status == 0 { return true }
+        Git.run(repo, ["fetch", "--quiet", "origin"], timeout: 120)
+        if let added = Git.run(repo, ["worktree", "add", "--detach", worktree, head], timeout: 60), added.status == 0 { return true }
         return false
     }
 }
@@ -183,7 +183,6 @@ final class PRChatSession: ObservableObject {
 
     private var rawStream = ""
     private var runner: PRChatRunner?
-    private var stopped = false
 
     /// Where the repository is cloned (nil: the chat cannot run, the cards still work).
     var repoPath: () -> String? = { nil }
@@ -570,16 +569,14 @@ final class PRChatSession: ObservableObject {
 
     func stop() {
         guard running else { return }
-        stopped = true
         runner?.cancel()
     }
 
     private func turn(prompt: String, drafting: Bool) {
-        guard let sessionID = log.sessionID else { notice = "No session to continue: use Re-review"; return }
+        guard let sessionID = log.sessionID else { notice = "No chat to continue: use Re-review"; return }
         guard let repo = repoPath() else { notice = "No local clone of \(ref.repo) in the repositories list"; return }
         running = true
         self.drafting = drafting
-        stopped = false
         notice = nil
         denied = []
         streaming = ""

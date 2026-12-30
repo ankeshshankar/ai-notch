@@ -33,7 +33,6 @@ struct LiveReviewPanel: View {
     var since: Double?
     /// The run ended without a result (failed, stopped, timed out): the step it reached is marked.
     var stopped: Bool = false
-    var compact = false
     /// A branch review: no pull request to read, so the steps use the branch wording.
     var branch = false
     /// Dev replay of a finished run: the moment it is read at.
@@ -420,7 +419,7 @@ struct QuietNotice: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
                     Text(long ? "Looks stuck \u{00B7} no activity for \(span)" : "No activity for \(span)").font(Typo.body(.semibold)).foregroundStyle(Palette.ink)
-                    InfoMark(text: "Nothing was written to the run's files or session for this long. A very large pull request can keep one reviewer thinking for ten minutes or more, so this is a heads-up, not an error. Stop ends the run. Restart stops it and reviews the same commit again; the reports the stopped run had written are not reused. Nothing restarts by itself.")
+                    InfoMark(text: "Nothing was written to the run's files or chat for this long. A very large pull request can keep one reviewer thinking for ten minutes or more, so this is a heads-up, not an error. Stop ends the run. Restart stops it and reviews the same commit again; the reports the stopped run had written are not reused. Nothing restarts by itself.")
                 }
                 Text("Last step: \(step)").font(Typo.label()).foregroundStyle(Palette.ink3)
             }

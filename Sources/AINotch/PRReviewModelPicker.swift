@@ -52,30 +52,31 @@ struct ReviewModelSetting: View {
     @State private var cursorModel = UserDefaults.standard.string(forKey: ReviewEngine.cursorModelKey) ?? ""
     @ObservedObject private var cursor = CursorMenuState.shared
 
-    var body: some View {
-        Form {
-            Picker("Engine", selection: Binding(get: { engine }, set: { engine = $0; UserDefaults.standard.set($0.rawValue, forKey: ReviewEngine.defaultsKey) })) {
+    /// Rows of Setup's Reviews box.
+    @ViewBuilder var body: some View {
+        SetupRow("Reviewer", info: "Who reviews when a pull request has no review yet. The Review button's arrow picks another for one review; a re-review and a follow-up reuse the pull request's last one. Stored on this Mac only.") {
+            Picker("Reviewer", selection: Binding(get: { engine }, set: { engine = $0; UserDefaults.standard.set($0.rawValue, forKey: ReviewEngine.defaultsKey) })) {
                 ForEach(ReviewEngine.allCases) { Text($0.label).tag($0) }
             }
-            .pickerStyle(.segmented)
-            Picker("Claude", selection: Binding(get: { claude }, set: { claude = $0; ReviewModel.saveDefault($0) })) {
+            .setupMenu()
+        }
+        .onAppear { cursor.load() }
+        SetupRow("Claude's model", info: ReviewModel.explanation) {
+            Picker("Claude's model", selection: Binding(get: { claude }, set: { claude = $0; ReviewModel.saveDefault($0) })) {
                 ForEach(ReviewModel.allCases) { Text($0.label).tag($0) }
             }
-            Picker("Cursor", selection: Binding(get: { selectedCursor }, set: { cursorModel = $0; UserDefaults.standard.set($0, forKey: ReviewEngine.cursorModelKey) })) {
+            .setupMenu()
+        }
+        SetupRow("Cursor's model") {
+            Picker("Cursor's model", selection: Binding(get: { selectedCursor }, set: { cursorModel = $0; UserDefaults.standard.set($0, forKey: ReviewEngine.cursorModelKey) })) {
                 ForEach(cursor.visible) { Text($0.name).tag($0.id) }
                 if !cursor.visible.contains(where: { $0.id == selectedCursor }) { Text(selectedCursor).tag(selectedCursor) }
             }
-            HStack(spacing: 6) {
-                Toggle("Show models without zero data retention", isOn: Binding(get: { cursor.showNoZDR }, set: { cursor.setShowNoZDR($0) }))
-                InfoMark(text: "Cursor lists some models as NO ZDR: the provider may keep what is sent. A review sends the code it reads, so these are hidden unless you turn this on.")
-            }
-            if cursor.showNoZDR {
-                Text("These models may keep the code a review reads.").font(.caption).foregroundStyle(.orange)
-            }
+            .setupMenu()
         }
-        .formStyle(.columns)
-        .controlSize(.small)
-        .onAppear { cursor.load() }
+        SetupSwitch("Cursor models that may keep your code", info: "Cursor lists some models as NO ZDR (no zero data retention): the provider may keep what is sent. A review sends the code it reads, so these are hidden unless you turn this on.",
+                    state: cursor.showNoZDR ? SetupState(text: "Shown", tone: .warn) : nil,
+                    isOn: Binding(get: { cursor.showNoZDR }, set: { cursor.setShowNoZDR($0) }))
     }
 
     private var selectedCursor: String {

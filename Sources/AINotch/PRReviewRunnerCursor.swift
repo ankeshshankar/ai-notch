@@ -16,6 +16,7 @@ extension PRReviewRunner {
         try? fm.createDirectory(at: job.dir, withIntermediateDirectories: true)
         Self.installHelper()
         ReviewRuns.begin(job.dir)
+        let extra = job.replayLines + Self.writeFacts(job)
         let home = NSHomeDirectory()
         let names = ReviewNames.load()
         let scratch = job.dir.path
@@ -46,7 +47,7 @@ extension PRReviewRunner {
             }
             if job.branch != nil { _ = PRChatRunner.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.branch!.head) }
             if !job.replayLines.isEmpty { _ = PRChatRunner.ensureWorktree(repo: job.repoPath, dir: job.dir, head: job.head) }
-            prompt = CursorRunner.prompt(prNumber: job.ref.id, scratch: scratch, skill: skill, bbget: bbget, branch: job.branch, extra: job.replayLines)
+            prompt = CursorRunner.prompt(prNumber: job.ref.id, scratch: scratch, skill: skill, bbget: bbget, branch: job.branch, extra: extra)
         }
         let agentFiles = [names.lens, names.verifier].compactMap { try? String(contentsOfFile: home + "/.claude/agents/\($0).md", encoding: .utf8) }
         let plan = CursorRunner.Plan(scratch: scratch, repo: job.repoPath, skillDir: skillDir, home: home, node: node, bbget: bbget, model: job.cursorModel, agentFiles: agentFiles)

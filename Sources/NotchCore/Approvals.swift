@@ -51,14 +51,27 @@ public struct ApprovalRequest: Codable, Sendable, Equatable, Identifiable {
         public var text: String
         public var header: String?
         public var options: [String]
+        /// What Claude wrote about each option, in the order of `options` ("" for one without). Nil when no option has any,
+        /// and from a hook older than this. Only for reading: the answer is always a label.
+        public var descriptions: [String]?
         /// Several options may be picked; the answer is their labels joined with ", ".
         public var multiSelect: Bool
 
-        public init(text: String, header: String?, options: [String], multiSelect: Bool = false) {
+        /// The most of a description that is kept: four questions of six options stay far below `ApprovalSocket.maxLine`.
+        public static let maxDescription = 500
+
+        public init(text: String, header: String?, options: [String], descriptions: [String]? = nil, multiSelect: Bool = false) {
             self.text = text
             self.header = header
             self.options = options
+            self.descriptions = descriptions
             self.multiSelect = multiSelect
+        }
+
+        /// What Claude wrote about the option, or nil when it wrote nothing.
+        public func description(of option: String) -> String? {
+            guard let descriptions, descriptions.count == options.count, let at = options.firstIndex(of: option), !descriptions[at].isEmpty else { return nil }
+            return descriptions[at]
         }
 
         public init(from decoder: Decoder) throws {
@@ -66,6 +79,7 @@ public struct ApprovalRequest: Codable, Sendable, Equatable, Identifiable {
             text = try c.decode(String.self, forKey: .text)
             header = try c.decodeIfPresent(String.self, forKey: .header)
             options = try c.decode([String].self, forKey: .options)
+            descriptions = try? c.decodeIfPresent([String].self, forKey: .descriptions)
             multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
         }
 
@@ -78,13 +92,21 @@ public struct ApprovalRequest: Codable, Sendable, Equatable, Identifiable {
             var found: [Question] = []
             for item in raw {
                 guard let text = item["question"] as? String, !text.isEmpty, text.count <= 1500 else { return nil }
-                let labels = (item["options"] as? [[String: Any]] ?? []).compactMap { $0["label"] as? String }
+                let offered = (item["options"] as? [[String: Any]] ?? []).filter { $0["label"] is String }
+                let labels = offered.compactMap { $0["label"] as? String }
                 guard (2...ApprovalRequest.maxOptions).contains(labels.count), Set(labels).count == labels.count,
                       labels.allSatisfy({ !$0.isEmpty && $0.count <= 200 }) else { return nil }
+                let about = offered.map { plain($0["description"] as? String ?? "") }
                 found.append(Question(text: text, header: item["header"] as? String, options: labels,
-                                      multiSelect: item["multiSelect"] as? Bool == true))
+                                      descriptions: about.allSatisfy(\.isEmpty) ? nil : about, multiSelect: item["multiSelect"] as? Bool == true))
             }
             return Set(found.map(\.text)).count == found.count ? found : nil
+        }
+
+        /// A description on one line, cut at `maxDescription`.
+        private static func plain(_ text: String) -> String {
+            let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return line.count <= maxDescription ? line : line.prefix(maxDescription - 1).trimmingCharacters(in: .whitespaces) + "\u{2026}"
         }
 
         /// The `answers` Claude Code takes back: each question's text and the labels picked for
@@ -218,6 +240,9 @@ public enum ApprovalSocket {
     /// The app's side: a listening socket at `path`, readable and writable by this user only.
     public static func listen(at path: String) -> Int32? {
         guard var addr = address(path) else { return nil }
+        // Another copy already answers at this path: leave it alone. Taking the path from a live
+        // listener strands it (it keeps accepting on an unreachable socket) and every hook is refused.
+        if isAnswering(path) { return nil }
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
@@ -232,6 +257,24 @@ public enum ApprovalSocket {
             return nil
         }
         return fd
+    }
+
+    /// Whether something accepts connections at `path` right now (a connection that sends nothing).
+    public static func isAnswering(_ path: String) -> Bool {
+        guard var addr = address(path) else { return false }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        let connected = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        return connected == 0
+    }
+
+    /// The inode of the file at `path`, nil when there is none.
+    public static func inode(at path: String) -> UInt64? {
+        var info = stat()
+        return lstat(path, &info) == 0 ? UInt64(info.st_ino) : nil
     }
 
     /// Writes one JSON line; false if the other end is gone.

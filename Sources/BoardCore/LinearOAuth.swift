@@ -3,18 +3,23 @@ import Foundation
 // Sign in with Linear, the pure part. Linear's own OAuth server for its MCP endpoint
 // (https://mcp.linear.app): dynamic client registration, PKCE S256, scope `read`. The token is for
 // the MCP endpoint, so issues are read through MCP over Streamable HTTP (initialize, tools/list,
-// tools/call list_issues), not api.linear.app/graphql. The token, client and parsing types are
+// tools/call; see LinearReader), not api.linear.app/graphql. The token, client and parsing types are
 // PostHogOAuth's (same OAuth shapes); this file holds Linear's endpoints and the MCP messages.
 
 public enum LinearOAuth {
     public static let host = "https://mcp.linear.app"
+    /// Read access only. Nothing else is ever asked for.
     public static let scopes = ["read"]
-    public static var registerURL: URL? { URL(string: host + "/register") }
-    public static var tokenURL: URL? { URL(string: host + "/token") }
-    public static var mcpURL: URL? { URL(string: host + "/mcp") }
+    // Each address takes the host, so a test can put its own server in Linear's place.
+    public static func registerURL(_ host: String = host) -> URL? { URL(string: host + "/register") }
+    public static func tokenURL(_ host: String = host) -> URL? { URL(string: host + "/token") }
+    public static func mcpURL(_ host: String = host) -> URL? { URL(string: host + "/mcp") }
+
+    /// What Linear granted beyond reading (empty when it gave just that). The pane shows it.
+    public static func beyondRead(_ granted: [String]) -> [String] { granted.filter { !scopes.contains($0) } }
     public static let protocolVersion = "2025-06-18"
 
-    public static func authorizeURL(clientId: String, redirect: String, state: String, challenge: String) -> URL? {
+    public static func authorizeURL(host: String = host, clientId: String, redirect: String, state: String, challenge: String) -> URL? {
         guard var components = URLComponents(string: host + "/authorize") else { return nil }
         components.queryItems = [
             URLQueryItem(name: "response_type", value: "code"),
@@ -48,50 +53,55 @@ public enum LinearOAuth {
             "clientInfo": ["name": "ai-notch", "version": "1"]] as [String: Any]])
     }
     public static var initializedBody: Data? { json(["jsonrpc": "2.0", "method": "notifications/initialized"]) }
-    public static var toolsListBody: Data? { json(["jsonrpc": "2.0", "id": 2, "method": "tools/list"]) }
-    public static func callBody(arguments: [String: Any]) -> Data? {
-        json(["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "list_issues", "arguments": arguments] as [String: Any]])
+    public static func toolsListBody(cursor: String? = nil) -> Data? {
+        var body: [String: Any] = ["jsonrpc": "2.0", "id": 2, "method": "tools/list"]
+        if let cursor { body["params"] = ["cursor": cursor] }
+        return json(body)
+    }
+    /// The only tools AI Notch can call: all of them read. A call takes this type, not a name, so nothing
+    /// that changes an issue can be sent.
+    public enum Tool: String, CaseIterable, Sendable {
+        case listIssues = "ListIssues"
+        case currentUser = "GetCurrentUser"
+        /// The issue list before Linear renamed it.
+        case oldListIssues = "list_issues"
+    }
+    public static func callBody(tool: Tool, arguments: [String: Any]) -> Data? {
+        json(["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": tool.rawValue, "arguments": arguments] as [String: Any]])
     }
 
-    /// The JSON-RPC message of an answer: plain JSON, or the `data:` line(s) of an event stream.
+    /// The JSON-RPC message of an answer: plain JSON, or an event of an event stream.
     public static func message(_ data: Data) -> [String: Any]? {
         if let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { return object }
-        let text = String(decoding: data, as: UTF8.self)
-        for line in text.split(whereSeparator: \.isNewline) where line.hasPrefix("data:") {
-            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if let object = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any], object["result"] != nil || object["error"] != nil { return object }
+        func reply(_ payload: Data) -> [String: Any]? {
+            guard let object = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any], object["result"] != nil || object["error"] != nil else { return nil }
+            return object
+        }
+        for event in events(data) {
+            // The lines of one event belong together; a server that leaves out the blank line between two is read line by line.
+            if let object = reply(Data(event.joined(separator: [0x0A]))) { return object }
+            for line in event { if let object = reply(line) { return object } }
         }
         return nil
     }
 
-    /// The arguments for `list_issues`, from the tool's own schema: the issues assigned to "me" in
-    /// a started state. Nil when the schema has no `assignee`.
-    public static func arguments(toolsList data: Data) -> [String: Any]? {
-        guard let tools = (message(data)?["result"] as? [String: Any])?["tools"] as? [[String: Any]],
-              let tool = tools.first(where: { $0["name"] as? String == "list_issues" }),
-              let properties = (tool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any],
-              properties["assignee"] != nil else { return nil }
-        var arguments: [String: Any] = ["assignee": "me"]
-        if properties["state"] != nil { arguments["state"] = "started" }
-        if properties["limit"] != nil { arguments["limit"] = 50 }
-        if properties["orderBy"] != nil { arguments["orderBy"] = "updatedAt" }
-        return arguments
-    }
-
-    /// The issues of a `tools/call` answer: the tool's text is JSON (`issues`, or a bare array).
-    public static func parseIssues(callAnswer data: Data) -> [LinearIssue]? {
-        guard let result = message(data)?["result"] as? [String: Any], result["isError"] as? Bool != true,
-              let content = result["content"] as? [[String: Any]] else { return nil }
-        for item in content {
-            guard let text = item["text"] as? String, let payload = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { continue }
-            let nodes = (payload as? [String: Any])?["issues"] as? [[String: Any]] ?? payload as? [[String: Any]]
-            guard let nodes else { continue }
-            return nodes.compactMap { node in
-                guard let id = node["identifier"] as? String ?? node["id"] as? String, id.contains("-"), let title = node["title"] as? String else { return nil }
-                return LinearIssue(identifier: id, title: title, url: node["url"] as? String ?? "",
-                                   branchName: node["gitBranchName"] as? String ?? node["branchName"] as? String)
-            }
+    /// The `data:` lines of each event. A line ends only at CR, LF or both: JSON may hold U+2028 and the
+    /// like as they are, and splitting there would cut a message in two.
+    private static func events(_ data: Data) -> [[Data]] {
+        var out: [[Data]] = [], event: [Data] = [], line = Data(), afterCR = false
+        let field = Data("data:".utf8)
+        func endLine() {
+            if line.isEmpty { if !event.isEmpty { out.append(event); event = [] } }
+            else if line.starts(with: field) { event.append(Data(line.dropFirst(field.count))) }
+            line = Data()
         }
-        return nil
+        for byte in data {
+            let crlf = byte == 0x0A && afterCR
+            afterCR = byte == 0x0D
+            if crlf { continue }
+            if byte == 0x0A || byte == 0x0D { endLine() } else { line.append(byte) }
+        }
+        endLine()
+        return event.isEmpty ? out : out + [event]
     }
 }

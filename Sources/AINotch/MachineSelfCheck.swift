@@ -135,7 +135,7 @@ enum MachineSelfCheck {
         }
 
         func row(_ kind: MachineKind, _ state: S, cpu: Double = 0, canClose: Bool = true) -> MachineRow {
-            MachineRow(id: "\(kind.rawValue)-\(cpu)-\(canClose)", kind: kind, title: kind.label, pid: 1, start: 0, footprintMB: 100,
+            MachineRow(id: "\(kind.rawValue)-\(cpu)-\(canClose)", kind: kind, title: kind.label, pid: 1, footprintMB: 100,
                        state: state, canClose: canClose, whyNot: nil, cpuLastMinute: cpu, processCount: 1)
         }
         let idle = S.idle(minutes: 20)

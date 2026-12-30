@@ -73,9 +73,6 @@ final class DictationPrefs: ObservableObject {
         DictationKey.remove()
         refreshKey()
     }
-
-    /// AI clean-up runs when it is on and a key is saved.
-    var aiActive: Bool { aiCleanup && hasKey }
 }
 
 enum DictationEngineChoice: String, CaseIterable {
@@ -101,6 +98,7 @@ enum DictationKey {
 
     /// Whether a key is saved, without reading it (no password prompt).
     static func exists() -> Bool {
+        guard KeychainGuard.enter() else { return false }
         var query = base
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -108,6 +106,7 @@ enum DictationKey {
     }
 
     static func read() -> String? {
+        guard KeychainGuard.enter() else { return nil }
         var query = base
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -120,7 +119,7 @@ enum DictationKey {
     @discardableResult
     static func save(_ key: String) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return false }
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8), KeychainGuard.enter() else { return false }
         remove()
         var item = base
         item[kSecValueData as String] = data
@@ -129,7 +128,10 @@ enum DictationKey {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    static func remove() { SecItemDelete(base as CFDictionary) }
+    static func remove() {
+        guard KeychainGuard.enter() else { return }
+        SecItemDelete(base as CFDictionary)
+    }
 }
 
 /// What dictation needs from macOS, and where to grant it.

@@ -1,4 +1,5 @@
 import Foundation
+import ReviewCore
 
 // Bitbucket Pipelines runs, read over the REST API with a read-only token from the Keychain.
 // One workspace request (the gate) every 2 minutes tells which repositories were pushed to; a
@@ -42,13 +43,6 @@ enum PipelineWait: Equatable, Sendable {
     case manualStep(String?)
     /// A deployment environment is locked by another run.
     case deploymentLock(String?)
-
-    var label: String {
-        switch self {
-        case .manualStep: return "Waiting for manual step"
-        case .deploymentLock: return "Waiting for deployment lock"
-        }
-    }
 
     var detail: String {
         switch self {
@@ -230,9 +224,10 @@ enum BitbucketConfig {
     static let truncatedLength = 128
     static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
 
-    /// Dev only: a stub server and its token, for tests without the real API.
-    static var apiBase: String { ProcessInfo.processInfo.environment["CLAUDE_NOTCH_BITBUCKET_API"] ?? "https://api.bitbucket.org/2.0" }
-    static var isStubbed: Bool { ProcessInfo.processInfo.environment["CLAUDE_NOTCH_BITBUCKET_API"] != nil }
+    /// Dev only: a stub server on this Mac and its token, for tests without the real API.
+    static var stub: String? { StubAddress.read("CLAUDE_NOTCH_BITBUCKET_API") }
+    static var apiBase: String { stub ?? "https://api.bitbucket.org/2.0" }
+    static var isStubbed: Bool { stub != nil }
 
     /// A run's page: `/pipelines/results/<n>` is the route bitbucket.org serves (checked on a
     /// public repository); the older `/addon/pipelines/home#!/results/<n>` now redirects to the
@@ -294,17 +289,13 @@ enum BitbucketConfig {
     static let saveCommand = "security add-generic-password -U -s \(tokenService) -a api-token -j \"expires YYYY-MM-DD\" -w \"$(pbpaste)\" && pbcopy < /dev/null"
 }
 
-/// Follows a finished step's log redirect (307 to storage) without the token, keeping the range
-/// and the ETag check.
-private final class RedirectWithoutToken: NSObject, URLSessionTaskDelegate {
+/// Follows a redirect with the range and the ETag check. The token goes along only to the same Bitbucket API host over
+/// https (`RedirectToken`): a step's log, which moves to storage, never gets it.
+private final class RedirectRule: NSObject, URLSessionTaskDelegate {
+    private static let apiHost = URL(string: BitbucketConfig.apiBase)?.host() ?? ""
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        var next = request
-        if request.url?.host != task.originalRequest?.url?.host { next.setValue(nil, forHTTPHeaderField: "Authorization") }
-        for header in ["Range", "If-None-Match"] {
-            if let value = task.originalRequest?.value(forHTTPHeaderField: header) { next.setValue(value, forHTTPHeaderField: header) }
-        }
-        completionHandler(next)
+        completionHandler(RedirectToken.next(request, from: response.url, original: task.originalRequest, apiHost: Self.apiHost))
     }
 }
 
@@ -315,7 +306,7 @@ enum BuildHTTP {
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30
         config.httpAdditionalHeaders = ["User-Agent": "AI-Notch"]
-        return URLSession(configuration: config, delegate: RedirectWithoutToken(), delegateQueue: nil)
+        return URLSession(configuration: config, delegate: RedirectRule(), delegateQueue: nil)
     }()
 
     /// A URL with its query encoded strictly: `+` (which Bitbucket reads as a space, or as "add
@@ -397,7 +388,7 @@ actor BitbucketSource {
         loop = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(2), tolerance: .milliseconds(200))
             }
         }
     }
@@ -405,11 +396,6 @@ actor BitbucketSource {
     /// The notch opened: the gate runs now if older than a minute, every unmuted repository not
     /// listed in the last minute is listed (a pipeline started by hand moves no updated_on), and
     /// a missing token is looked for. While it is open, a running step's last log line is read too.
-    func refreshSoon() {
-        wantsNow = true
-        openSweep = true
-    }
-
     func setPanelOpen(_ open: Bool) {
         panelOpen = open
         if open {

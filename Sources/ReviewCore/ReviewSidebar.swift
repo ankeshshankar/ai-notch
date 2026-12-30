@@ -12,7 +12,7 @@ public enum SidebarGroup: String, CaseIterable, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .needsYou: return "Needs you"
+        case .needsYou: return "Waiting for you"
         case .reviewingNow: return "Reviewing now"
         case .waitingOnAuthor: return "Waiting on author"
         case .approvedByYou: return "Approved by you"
@@ -21,15 +21,6 @@ public enum SidebarGroup: String, CaseIterable, Codable, Sendable {
 
     /// The finished groups start folded.
     public var startsCollapsed: Bool { self == .waitingOnAuthor || self == .approvedByYou }
-
-    public var info: String {
-        switch self {
-        case .needsYou: return "Not reviewed yet, new commits since your review, or a reply waiting on your comment."
-        case .reviewingNow: return "A review or follow-up is queued or running."
-        case .waitingOnAuthor: return "You asked for changes or posted comments, or it is a draft, and nothing new has arrived since."
-        case .approvedByYou: return "You approved it and nothing new has arrived since."
-        }
-    }
 
     /// A reply waiting on my comment needs me, unless a run is already under way. A pull request with no stage fits no
     /// group and goes to Needs you.
@@ -188,7 +179,6 @@ public struct SidebarSection: Equatable, Sendable, Identifiable {
 
     public var id: String
     public var kind: Kind
-    public var title: String
     /// The rows to draw (none while folded).
     public var keys: [String]
     /// Everything in the section, pinned ones included, for the number in the header.
@@ -196,19 +186,16 @@ public struct SidebarSection: Equatable, Sendable, Identifiable {
     /// How many of them show under Pinned instead.
     public var pinnedAbove: Int
     public var collapsed: Bool
-    public var collapsible: Bool
     /// While folded: every pull request in it, so a selection can open it.
     public var hidden: [String]
 
-    public init(id: String, kind: Kind, title: String, keys: [String], total: Int, pinnedAbove: Int, collapsed: Bool, collapsible: Bool, hidden: [String]) {
+    public init(id: String, kind: Kind, keys: [String], total: Int, pinnedAbove: Int, collapsed: Bool, hidden: [String]) {
         self.id = id
         self.kind = kind
-        self.title = title
         self.keys = keys
         self.total = total
         self.pinnedAbove = pinnedAbove
         self.collapsed = collapsed
-        self.collapsible = collapsible
         self.hidden = hidden
     }
 }
@@ -246,32 +233,32 @@ public enum SidebarBuilder {
 
         if searching {
             let hits = all.filter { SidebarSearch.matches(query, $0.fields) }.map(\.key)
-            let section = SidebarSection(id: "results", kind: .results, title: "Results", keys: hits, total: hits.count, pinnedAbove: 0, collapsed: false, collapsible: false, hidden: [])
+            let section = SidebarSection(id: "results", kind: .results, keys: hits, total: hits.count, pinnedAbove: 0, collapsed: false, hidden: [])
             return SidebarLayout(sections: hits.isEmpty ? [] : [section], searching: true, matches: hits.count, searched: all.count, navigable: hits)
         }
 
         var sections: [SidebarSection] = []
         let pinned = memory.pins.filter { byKey[$0] != nil }
         if !pinned.isEmpty {
-            sections.append(SidebarSection(id: "pinned", kind: .pinned, title: "Pinned", keys: pinned, total: pinned.count, pinnedAbove: 0, collapsed: false, collapsible: false, hidden: []))
+            sections.append(SidebarSection(id: "pinned", kind: .pinned, keys: pinned, total: pinned.count, pinnedAbove: 0, collapsed: false, hidden: []))
         }
         let recent = memory.recent.filter { byKey[$0] != nil && !memory.isPinned($0) }
         if !recent.isEmpty {
-            sections.append(SidebarSection(id: "recent", kind: .recent, title: "Recent", keys: recent, total: recent.count, pinnedAbove: 0, collapsed: false, collapsible: false, hidden: []))
+            sections.append(SidebarSection(id: "recent", kind: .recent, keys: recent, total: recent.count, pinnedAbove: 0, collapsed: false, hidden: []))
         }
-        func make(id: String, kind: SidebarSection.Kind, title: String, items: [SidebarItem], fallback: Bool) -> SidebarSection? {
+        func make(id: String, kind: SidebarSection.Kind, items: [SidebarItem], fallback: Bool) -> SidebarSection? {
             guard !items.isEmpty else { return nil }
             let shown = items.map(\.key).filter { !memory.isPinned($0) }
             let folded = memory.isCollapsed(id, default: fallback)
-            return SidebarSection(id: id, kind: kind, title: title, keys: folded ? [] : shown, total: items.count, pinnedAbove: items.count - shown.count,
-                                  collapsed: folded, collapsible: true, hidden: folded ? items.map(\.key) : [])
+            return SidebarSection(id: id, kind: kind, keys: folded ? [] : shown, total: items.count, pinnedAbove: items.count - shown.count,
+                                  collapsed: folded, hidden: folded ? items.map(\.key) : [])
         }
         for group in SidebarGroup.allCases {
-            if let section = make(id: group.rawValue, kind: .group(group), title: group.title, items: toReview.filter { $0.group == group }, fallback: group.startsCollapsed) {
+            if let section = make(id: group.rawValue, kind: .group(group), items: toReview.filter { $0.group == group }, fallback: group.startsCollapsed) {
                 sections.append(section)
             }
         }
-        if let section = make(id: "mine", kind: .mine, title: "Mine", items: mine, fallback: false) { sections.append(section) }
+        if let section = make(id: "mine", kind: .mine, items: mine, fallback: false) { sections.append(section) }
 
         var seen = Set<String>()
         let navigable = sections.filter { $0.kind != .recent }.flatMap(\.keys).filter { seen.insert($0).inserted }

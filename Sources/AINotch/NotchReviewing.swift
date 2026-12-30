@@ -4,7 +4,7 @@ import SwiftUI
 
 // Review in the notch: the reviews that are running, as their own "Reviewing" section under the queue (running
 // work, not something that needs you), and a "Review 6/18" chip on the closed strip. A row opens the dashboard on
-// Work > Pull requests with that pull request selected; its chevron lists the reviewer agents. The progress is the
+// the Pull requests tab with that pull request selected; its chevron lists the reviewer agents. The progress is the
 // dashboard's own (ReviewProgressCenter), kept read here while a review runs so the closed strip stays current.
 
 @MainActor
@@ -134,7 +134,7 @@ struct NotchReviewingSection: View {
             // A plain 30 s schedule (no animation): a silent run's minutes keep counting while nothing else changes.
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Reviewing \u{00B7} \(runs.runs.count)").font(Typo.label(.semibold)).foregroundStyle(Palette.ink3).padding(.top, 14).padding(.bottom, 2)
+                    PanelTitle(text: "Reviewing", count: runs.runs.count).padding(.top, NotchSize.section)
                     ForEach(runs.runs) { run in
                         row(run, progress: center.progress[run.key], quiet: center.quietSeconds(of: run.record, now: context.date.timeIntervalSince1970))
                     }
@@ -149,15 +149,15 @@ struct NotchReviewingSection: View {
     private func row(_ run: NotchReviewRuns.Run, progress: ReviewProgress?, quiet: Int?) -> some View {
         let expanded = isOpen(run)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button { open(run) } label: {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         if quiet != nil {
-                            Image(systemName: "pause.circle.fill").font(.system(size: 14)).foregroundStyle(Palette.waiting).frame(width: 14, height: 14).decorative()
+                            Image(systemName: "pause.circle.fill").font(.system(size: 14)).foregroundStyle(Palette.waiting).frame(width: NotchSize.mark).decorative()
                         } else {
-                            Spinner(color: Palette.claudeNS, size: 14)
+                            LoopLayer(kind: .spinner(lineWidth: 1.8), color: Palette.runningNS, animated: !Motion.reduce).frame(width: 14, height: 14).frame(width: NotchSize.mark)
                         }
-                        Text(run.title).font(.body.weight(.semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                        Text(run.title).font(Typo.title(.medium)).foregroundStyle(Palette.ink).lineLimit(1)
                         Spacer(minLength: 8)
                         badge(run, progress: progress, quiet: quiet)
                     }
@@ -166,34 +166,28 @@ struct NotchReviewingSection: View {
                 .buttonStyle(.plain)
                 .disabled(run.prID == nil)
                 .help(run.prID == nil ? "This pull request is not in the list" : "Open Pull requests in the dashboard on this pull request")
-                Button { withAnimation(.dashSnappy) { if expanded { collapsed.insert(run.key) } else { collapsed.remove(run.key) } } } label: {
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                NotchChevron(key: "review:" + run.key, open: expanded, help: "The reviewer agents", spoken: expanded ? "Hide reviewers" : "Show reviewers") {
+                    withAnimation(Motion.reshape) { if expanded { collapsed.insert(run.key) } else { collapsed.remove(run.key) } }
                 }
-                .buttonStyle(.plain).foregroundStyle(Palette.ink3)
-                .help("The reviewer agents")
-                .accessibilityLabel(expanded ? "Hide reviewers" : "Show reviewers")
+                .padding(.trailing, -6)
             }
             if let quiet { quietLine(run, seconds: quiet, step: progress?.current?.title ?? "Review") }
             if expanded { agents(run, progress: progress) }
         }
-        .padding(.vertical, 4).padding(.horizontal, 2)
+        .padding(.vertical, 4)
     }
 
     /// "Reviewing · 8m · 2/33", the dashboard row's own badge.
     private func badge(_ run: NotchReviewRuns.Run, progress: ReviewProgress?, quiet: Int?) -> some View {
         if let quiet {
             return AnyView(Text("Quiet \u{00B7} \(max(1, quiet / 60))m")
-                .font(Typo.label(.semibold, digits: true)).foregroundStyle(Palette.waiting)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Capsule().fill(Palette.waiting.opacity(0.14))))
+                .font(Typo.subtitle(digits: true)).foregroundStyle(Palette.waiting))
         }
         let started = run.record.startedAt ?? run.record.queuedAt
         return AnyView(TimelineView(.periodic(from: .now, by: 30)) { context in
             let minutes = max(0, Int((context.date.timeIntervalSince1970 - started) / 60))
             Text("Reviewing \u{00B7} \(minutes)m" + (progress?.shortCount.map { " \u{00B7} \($0)" } ?? ""))
-                .font(Typo.label(.semibold, digits: true)).foregroundStyle(Palette.claude)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Capsule().fill(Palette.claude.opacity(0.14)))
+                .font(Typo.subtitle(digits: true)).foregroundStyle(Palette.ink3)
         })
     }
 
@@ -203,34 +197,35 @@ struct NotchReviewingSection: View {
         let span = seconds >= 3600 ? "\(seconds / 3600)h \(seconds % 3600 / 60)m" : "\(max(1, seconds / 60)) min"
         return HStack(spacing: 8) {
             Text((long ? "Looks stuck \u{00B7} no activity for " : "No activity for ") + span + " \u{00B7} last step: \(step)")
-                .font(Typo.body()).foregroundStyle(Palette.waiting).lineLimit(1)
+                .font(Typo.subtitle()).foregroundStyle(Palette.waiting).lineLimit(1)
             InfoMark(text: "Nothing was written for this long. A very large pull request can be slow, so this is a heads-up, not an error. Stop ends the run. Restart stops it and reviews the same commit again; the stopped run's reviewer reports are not reused. Nothing restarts by itself.")
             Spacer(minLength: 6)
-            Button("Stop") { runs.stop(run) }.buttonStyle(.bordered).controlSize(.small).focusable(false)
-            if runs.canRestart(run) { Button("Restart") { runs.restart(run) }.buttonStyle(.borderedProminent).controlSize(.small).tint(Palette.waiting).focusable(false) }
+            PanelButton("Stop") { runs.stop(run) }.focusable(false)
+            if runs.canRestart(run) { Button("Restart") { runs.restart(run) }.buttonStyle(NotchGlass(prominent: true)).controlSize(.small).focusable(false) }
         }
-        .padding(.leading, 24)
+        .padding(.leading, NotchSize.words)
     }
 
     @ViewBuilder private func agents(_ run: NotchReviewRuns.Run, progress: ReviewProgress?) -> some View {
         if let progress {
             VStack(alignment: .leading, spacing: 6) {
-                Text(summary(progress)).font(Typo.body()).foregroundStyle(Palette.ink3).lineLimit(1)
+                if let counts = counts(progress) { Text(counts).font(Typo.subtitle()).foregroundStyle(Palette.ink3).lineLimit(1) }
                 NotchAgentLanes(progress: progress, since: run.record.startedAt ?? run.record.queuedAt)
             }
-            .padding(.leading, 24)
+            .padding(.leading, NotchSize.words)
         } else {
-            Text("Reading the run\u{2026}").font(Typo.body()).foregroundStyle(Palette.ink3).padding(.leading, 24)
+            Text("Reading the run\u{2026}").font(Typo.subtitle()).foregroundStyle(Palette.ink3).padding(.leading, NotchSize.words)
         }
     }
 
-    private func summary(_ p: ReviewProgress) -> String {
+    /// Nothing before the reviewers are known: the lanes under it already say which step the run is at.
+    private func counts(_ p: ReviewProgress) -> String? {
         var parts: [String] = []
         if p.reviewersTotal > 0 { parts.append("\(p.reviewersTotal) reviewers") }
         if p.filesTotal > 0 { parts.append("\(p.filesReported) of \(p.filesTotal) files checked") }
         let fix = p.liveFindings.blocking + p.liveFindings.shouldFix
         if fix > 0 { parts.append("\(fix) should fix") }
-        return parts.isEmpty ? (p.current?.title ?? "Starting") : parts.joined(separator: " \u{00B7} ")
+        return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 }
 
@@ -254,20 +249,20 @@ struct NotchAgentLanes: View {
                         let tone = item.failed ? Palette.failed : item.findings == 0 ? Palette.done : Palette.waiting
                         HStack(spacing: 8) {
                             Circle().fill(tone).frame(width: 6, height: 6)
-                            Text(item.title).font(Typo.label(.semibold)).foregroundStyle(Palette.ink2)
-                            Text("Done \u{00B7} " + item.result).font(Typo.label()).foregroundStyle(tone)
+                            Text(item.title).font(Typo.body(.semibold)).foregroundStyle(Palette.ink2)
+                            Text("Done \u{00B7} " + item.result).font(Typo.body()).foregroundStyle(tone)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 8).padding(.vertical, 2)
                     }
                     if board.lanes.count > Self.most {
-                        Text("+\(board.lanes.count - Self.most) more at work").font(Typo.label()).foregroundStyle(Palette.ink3)
+                        Text("+\(board.lanes.count - Self.most) more at work").font(Typo.body()).foregroundStyle(Palette.ink3)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
                     }
                 }
                 .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width = $0 }
             } else {
-                Text(progress.nowLine(elapsed: Date().timeIntervalSince1970 - since)).font(Typo.label()).foregroundStyle(Palette.ink2).lineLimit(2)
+                Text(progress.nowLine(elapsed: Date().timeIntervalSince1970 - since)).font(Typo.body()).foregroundStyle(Palette.ink2).lineLimit(2)
             }
         }
         .background(WindowVisibilityReader(visible: $visible))

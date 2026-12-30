@@ -367,11 +367,6 @@ enum DeployCheckSelfCheck {
         expect(DeployScopes.note(granted: DatadogOAuth.scopes, needs: "apm_read", message: "x") == nil && DeployScopes.note(granted: nil, needs: "apm_read", message: "x") == nil, "no note with the scope, or with keys")
         expect(DatadogOAuth.scopes.contains("apm_read") && DatadogOAuth.scopes.contains("events_read") && !old.contains("apm_read"), "the sign-in asks for apm_read and events_read")
 
-        // 13. The collapsed strip's chips come after a prod alert and before a build failure.
-        expect(WingSlot.pick(waiting: 0, justDone: false, prodAlert: false, buildFailure: true, deployWorse: true, subagents: 0) == .deployWorse, "deploy chip before a failed build")
-        expect(WingSlot.pick(waiting: 0, justDone: false, prodAlert: true, buildFailure: false, deployWorse: true, watchdog: true, subagents: 0) == .prodAlert, "a prod alert comes first")
-        expect(WingSlot.pick(waiting: 0, justDone: false, prodAlert: false, buildFailure: true, watchdog: true, subagents: 0) == .watchdog, "watchdog chip")
-
         print("deploy check selfcheck: \(checks - failures)/\(checks) passed")
         return failures == 0 ? 0 : 1
     }

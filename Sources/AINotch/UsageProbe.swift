@@ -79,9 +79,6 @@ enum UsageProbe {
                           at: Date().timeIntervalSince1970, source: "usage")
     }
 
-    /// "2026-10-09T08:20:00.003518+00:00": the fraction dropped, which the formatter can't take at six digits.
-    static func time(of text: String) -> Double? {
-        let plain = text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
-        return ISO8601DateFormatter().date(from: plain)?.timeIntervalSince1970
-    }
+    /// "2026-10-09T08:20:00.003518+00:00", without the fraction.
+    static func time(of text: String) -> Double? { ISODate.seconds(text)?.rounded(.down) }
 }

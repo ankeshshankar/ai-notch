@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import DashCore
 import NotchCore
 import ReviewCore
 import WidgetKit
@@ -11,8 +12,6 @@ final class SessionStore: ObservableObject {
     @Published private(set) var now = Date().timeIntervalSince1970
     /// When a session last finished a turn, for the brief "done" flash.
     @Published private(set) var lastDoneAt: Double = 0
-    /// When each running subagent last wrote to its transcript.
-    @Published private(set) var agentActivity: [String: Double] = [:]
     /// The model each subagent's replies came from, read from its transcript.
     @Published private(set) var agentModels: [String: String] = [:]
     /// Tokens and cost from the transcripts: per session, per day.
@@ -36,6 +35,8 @@ final class SessionStore: ObservableObject {
     private var scanner: UsageScanner?
     private var git: GitStats?
     private var gitReadAt: Double = 0
+    /// A reading is owed: once after launch, or the Code panel was opened before the usage scan had named the repositories.
+    private var gitWanted = true
     /// The widget's last snapshot, and when WidgetKit was last asked to reload (it has a daily budget).
     private var widgetRows: [WidgetSnapshot.Row] = []
     private var widgetReloadAt: Double = 0
@@ -65,6 +66,10 @@ final class SessionStore: ObservableObject {
     private var contextAlerted: Set<String> = []
     /// The failure each session was last told about (by when it failed).
     private var failureNotified: [String: Double] = [:]
+    /// When a notification last told that a session waits, so the later "it still waits" does not say it again.
+    private(set) var waitPosted: [String: Double] = [:]
+    /// Each chat's whole day: what it was asked, its steps and waits.
+    let dayHistory = DayHistoryStore()
     private var timer: Timer?
     /// `CLAUDE_NOTCH_LATENCY_LOG=1`: each change of the session list is written to stderr with its
     /// time in ms, to time a hook event against the list (scripts/dev/README.md).
@@ -81,7 +86,6 @@ final class SessionStore: ObservableObject {
 
     var working: [SessionState] { sessions.filter { $0.phase == .working } }
     var waiting: [SessionState] { sessions.filter { $0.phase == .waiting } }
-    var runningAgents: Int { sessions.reduce(0) { $0 + $1.runningAgents.count } }
 
     /// A finished turn shorter than this sends no notification.
     private let notifyAfterTurn: Double = 60
@@ -92,6 +96,8 @@ final class SessionStore: ObservableObject {
         Notifier.shared.onOpen = { [weak self] id in
             if let session = self?.sessions.first(where: { $0.id == id }) { Jump.to(session) }
         }
+        Notifier.shared.onReminder = { act, id in if let r = Reminders.shared.list[id] { Reminders.shared.act(act, r) } }
+        Notifier.shared.onStop = { no in StopWatcher.shared.answerNotice(notNow: no) { Notifier.shared.onOpen?($0) } }
         git = GitStats { [weak self] lines in
             Task { @MainActor in self?.gitLines = lines }
         }
@@ -116,7 +122,13 @@ final class SessionStore: ObservableObject {
         if !Self.pollOnly { watchSessions() }
     }
 
+    /// Made-up sessions for a check: nothing is started, read or written.
+    func injectForCheck(_ states: [SessionState]) { sessions = states }
+    /// What the clock does once a second, for a check whose store was never started.
+    func tickForCheck() { now = Date().timeIntervalSince1970 }
+
     func flushUsage() { scanner?.flush() }
+    func rescanUsage() { scanner?.scanNow() }
 
     /// The hook saves each event by renaming a new file over the old one, which is a write to the
     /// folder: that wakes a reload without waiting for the next tick.
@@ -142,6 +154,21 @@ final class SessionStore: ObservableObject {
         source.setCancelHandler { close(fd) }
         source.resume()
         folderWatch = source
+    }
+
+    /// Which sessions another one started (`parentId`): the launcher's own word, else the process tree. A link seen
+    /// once is kept in a small file, so it survives the launcher exiting and an app restart.
+    private lazy var parentLinks: ParentLinks = {
+        let seen = (try? Data(contentsOf: Self.linksFile)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        return ParentLinks(seen: seen)
+    }()
+    private static var linksFile: URL { NotchPaths.sessions.appendingPathComponent(".parent-links") }
+
+    private func linked(_ live: [SessionState], now: Double) -> [SessionState] {
+        let before = parentLinks.seen
+        let out = parentLinks.apply(live, now: now, parentOf: ProcessTree.parent(of:))
+        if parentLinks.seen != before, let data = try? JSONEncoder().encode(parentLinks.seen) { try? data.write(to: Self.linksFile, options: .atomic) }
+        return out
     }
 
     private func reload() {
@@ -191,6 +218,7 @@ final class SessionStore: ObservableObject {
         // Agents the hooks do not cover, seen as processes; one a hook reports is left to the hook.
         watcher.setHooked(Set(live.compactMap(\.pid)))
         live += watcher.sessions.filter { row in !live.contains { $0.pid != nil && $0.pid == row.pid } }
+        live = linked(live, now: time)
         live.sort(by: SessionOrder.before)
         approvals.reconcile(with: live)
         alert(for: live)
@@ -205,7 +233,7 @@ final class SessionStore: ObservableObject {
         LidAwake.shared.update(working: anyWorking, now: time)
         AgentControls.shared.refresh(sessions)
         CommandsStore.shared.setAgents(sessions.compactMap { session in
-            session.pid.map { CommandScanner.Agent(pid: $0, sessionId: session.id, title: title(of: session)) }
+            session.pid.map { CommandScanner.Agent(pid: $0, sessionId: session.id, title: title(of: session), notes: session.commandNotes ?? [], transcriptPath: session.transcriptPath) }
         })
         titleReader.refresh(live) { [weak self] found in
             MainActor.assumeIsolated {
@@ -213,9 +241,12 @@ final class SessionStore: ObservableObject {
                 self.titles = found
             }
         }
+        dayHistory.update(live.map { DayHistoryStore.Chat($0, name: name(of: $0)) }, now: time)
         feedWidget(live)
-        let activity = readAgentActivity(live)
-        if activity != agentActivity { agentActivity = activity }
+        // When each running helper's log last changed, and each chat's own (known from reading its end).
+        let logs = live.reduce(into: readAgentActivity(live)) { found, s in if let path = s.transcriptPath, let mtime = tails[path]?.mtime { found[s.id] = mtime } }
+        StopWatcher.shared.update(live, pending: approvals.pending, tasks: CommandsStore.shared.tasks, changed: logs, posted: waitPosted, name: { title(of: $0) }, now: now)
+        Reminders.shared.tick(now)
         let models = readAgentModels(live)
         if models != agentModels { agentModels = models }
         readLimits()
@@ -263,12 +294,25 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    /// A new usage snapshot; every five minutes, the git history of the repos Claude Code wrote in.
+    /// A new usage snapshot. The first complete one also reads the git history once, so the Code panel's first opening has it.
     private func took(_ snapshot: UsageSnapshot) {
         usage = snapshot
-        guard !snapshot.isScanning, now - gitReadAt > 300 else { return }
+        if gitWanted { readGitHistory() }
+    }
+
+    /// The notch's Code panel came on screen: the git history it compares with is read again when it is over five minutes old.
+    func codePanelOpened() {
+        gitWanted = true
+        readGitHistory()
+    }
+
+    /// Reads the git history of the repositories Claude Code wrote in.
+    private func readGitHistory() {
+        guard !usage.isScanning else { return }
+        gitWanted = false
+        guard GitStats.isDue(lastReadAt: gitReadAt, now: now) else { return }
         gitReadAt = now
-        let repos = Set(snapshot.lines.values.flatMap(\.keys)).filter { !$0.isEmpty }
+        let repos = Set(usage.lines.values.flatMap(\.keys)).filter { !$0.isEmpty }
         git?.refresh(Array(repos), days: 183)
     }
 
@@ -365,11 +409,7 @@ final class SessionStore: ObservableObject {
         return (found, model, context)
     }
 
-    private static func isoTime(_ text: String) -> Double? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return (formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text))?.timeIntervalSince1970
-    }
+    private static func isoTime(_ text: String) -> Double? { ISODate.seconds(text) }
 
     /// Each running subagent's transcript, `<session>/subagents/agent-<id>.jsonl`, by when it last changed.
     private func readAgentActivity(_ live: [SessionState]) -> [String: Double] {
@@ -408,15 +448,17 @@ final class SessionStore: ObservableObject {
     /// The chat's name as its editor lists it: your rename, else Claude Code's AI title (Cursor's
     /// own name for its chats), else the first prompt, else the project.
     func title(of session: SessionState) -> String {
+        name(of: session) ?? session.firstPrompt.flatMap { $0.hasPrefix("<") ? nil : $0 } ?? session.project
+    }
+
+    /// Its name alone; nil while it has none.
+    private func name(of session: SessionState) -> String? {
         let found = titles[session.id]
-        let prompt = session.firstPrompt.flatMap { $0.hasPrefix("<") ? nil : $0 }
-        let named: String?
         switch session.kind {
-        case .cursor: named = found?.cursor
-        case .claude: named = found?.custom ?? session.sessionTitle ?? found?.ai
-        default: named = session.sessionTitle
+        case .cursor: return found?.cursor
+        case .claude: return found?.custom ?? session.sessionTitle ?? found?.ai
+        default: return session.sessionTitle
         }
-        return named ?? prompt ?? session.project
     }
 
     /// The desktop widget's snapshot in the shared app group; a change asks WidgetKit to reload,
@@ -433,10 +475,10 @@ final class SessionStore: ObservableObject {
             return WidgetSnapshot.Row(id: session.id, project: session.project, title: title(of: session), phase: session.phase.rawValue, detail: detail,
                                       model: session.model.map(modelName), isCursor: session.isCursorAgent,
                                       turnStartedAt: session.phase == .working ? session.turnStartedAt : nil, agents: session.runningAgents.count,
-                                      context: session.contextPercent, failed: session.isFailed ? true : nil)
+                                      context: session.contextPercent, failed: session.isFailed ? true : nil, startedIn: session.secondaryProject)
         }
         // Idle rows' "Done … ago" changes every second; compare what matters to the widget.
-        let key: (WidgetSnapshot.Row) -> String = { "\($0.id)|\($0.title ?? "")|\($0.phase)|\($0.phase == "idle" && $0.failed != true ? "" : $0.detail)|\($0.agents)|\($0.context.map { $0 / 5 } ?? -1)|\($0.failed == true)" }
+        let key: (WidgetSnapshot.Row) -> String = { "\($0.id)|\($0.title ?? "")|\($0.phase)|\($0.phase == "idle" && $0.failed != true ? "" : $0.detail)|\($0.agents)|\($0.context.map { $0 / 5 } ?? -1)|\($0.failed == true)|\($0.project)|\($0.startedIn ?? "")" }
         let changed = rows.map(key) != widgetRows.map(key)
         guard changed || widgetReloadPending else { return }
         widgetRows = Array(rows)
@@ -477,6 +519,15 @@ final class SessionStore: ObservableObject {
 
     /// The sessions the notch lists as agents: every one but a review's own.
     var listed: [SessionState] { sessions.filter { !isReviewSession($0) } }
+
+    /// The sessions the notch, the Agents pane and the strip draw as agents: the listed ones that run, wait, have an open
+    /// process, or finished a turn lately. One filter, so their counts agree.
+    var shown: [SessionState] {
+        listed.filter { $0.phase != .idle || isOpen($0) || ($0.finishedAt.map { now - $0 < AgentGroups.readyFor } ?? false) }
+    }
+
+    /// The launcher tree over `shown`, with each session's chat title.
+    func tree() -> AgentTree { AgentTree.make(shown, now: now, title: { [self] in title(of: $0) }, models: agentModels) }
 
     /// Its process is still there (not a state file left from days ago).
     func isOpen(_ state: SessionState) -> Bool {
@@ -527,14 +578,15 @@ final class SessionStore: ObservableObject {
             }
             if session.phase == .waiting {
                 if shouldNotify(session) {
+                    waitPosted[session.id] = now
                     Notifier.shared.post(session: session.id, title: title(of: session), subtitle: "\(session.project) needs you",
-                                         body: "Waiting for \(session.waitingFor ?? "you")")
+                                         body: Self.withFrom("Waiting for \(session.waitingFor ?? "you")", session))
                 }
             } else if session.phase == .idle, before == .working {
                 lastDoneAt = now
                 if took >= notifyAfterTurn, shouldNotify(session) {
                     Notifier.shared.post(session: session.id, title: title(of: session), subtitle: "\(session.project) finished",
-                                         body: "Took \(elapsed(took))")
+                                         body: Self.withFrom("Took \(elapsed(took))", session))
                 }
             }
         }
@@ -542,6 +594,12 @@ final class SessionStore: ObservableObject {
         phases = phases.filter { ids.contains($0.key) }
         contextAlerted.formIntersection(ids)
         failureNotified = failureNotified.filter { ids.contains($0.key) }
+        waitPosted = waitPosted.filter { ids.contains($0.key) }
+    }
+
+    /// "<text> · from <start folder>" when the session acts in another repository than it started in.
+    static func withFrom(_ text: String, _ session: SessionState) -> String {
+        session.secondaryProject.map { "\(text) \u{00B7} from \($0)" } ?? text
     }
 
     /// One notification each time a session's context reaches the strong level (and not again
@@ -552,7 +610,7 @@ final class SessionStore: ObservableObject {
         if step.alerted { contextAlerted.insert(session.id) } else { contextAlerted.remove(session.id) }
         if step.fire, !firstSight, SessionAlerts.contextOn { SoundPlayer.shared.play(.contextFull) }
         guard step.fire, !firstSight, SessionAlerts.contextOn, shouldNotify(session) else { return }
-        Notifier.shared.post(session: session.id, title: title(of: session), subtitle: "\(session.project): context almost full",
+        Notifier.shared.post(session: session.id, title: title(of: session), subtitle: "\(session.project): chat memory nearly full",
                              body: "Will compact soon")
     }
 
@@ -563,7 +621,7 @@ final class SessionStore: ObservableObject {
         failureNotified[session.id] = at
         if !firstSight, SessionAlerts.failureOn { SoundPlayer.shared.play(.failed) }
         guard !firstSight, SessionAlerts.failureOn, shouldNotify(session) else { return }
-        Notifier.shared.post(session: session.id, title: title(of: session), subtitle: "\(session.project) failed",
+        Notifier.shared.post(session: session.id, title: title(of: session), subtitle: "\(session.project): agent stopped by an error",
                              body: session.failureText)
     }
 }

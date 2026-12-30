@@ -152,11 +152,7 @@ public enum ContextUse {
         return double >= 0 && double < 1e12 && double == double.rounded() ? Int(double) : nil
     }
 
-    private static func isoTime(_ text: String) -> Double? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return (formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text))?.timeIntervalSince1970
-    }
+    private static func isoTime(_ text: String) -> Double? { ISODate.seconds(text) }
 }
 
 /// Why a turn ended on an API error, in plain words (Claude Code's `StopFailure` `error` field).

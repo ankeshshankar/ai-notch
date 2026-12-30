@@ -113,9 +113,9 @@ final class CursorEngineTests: XCTestCase {
     }
 
     func testAgentFileIsConvertedWithTheModelAndWithoutClaudeKeys() throws {
-        let source = "---\nname: homes-pr-lens\ndescription: Reviews one area: correctness, security.\ntools: Read, Grep, Glob, Bash, Write\nmodel: opus\neffort: high\n---\nUse Bash for git. Write the report.\n"
+        let source = "---\nname: acme-pr-lens\ndescription: Reviews one area: correctness, security.\ntools: Read, Grep, Glob, Bash, Write\nmodel: opus\neffort: high\n---\nUse Bash for git. Write the report.\n"
         let agent = try XCTUnwrap(CursorRunner.convertAgent(source, model: "composer-2.5"))
-        XCTAssertEqual(agent.name, "homes-pr-lens")
+        XCTAssertEqual(agent.name, "acme-pr-lens")
         XCTAssertTrue(agent.text.contains("model: composer-2.5"))
         XCTAssertTrue(agent.text.contains("readonly: false"))
         XCTAssertTrue(agent.text.contains(#"description: "Reviews one area: correctness, security.""#))
@@ -224,7 +224,7 @@ final class CursorEngineTests: XCTestCase {
         let prompt = "Review. REPORT: /s/lens-correctness-1.md now"
         try write([
             #"{"type":"system","subtype":"init","session_id":"lead"}"#,
-            #"{"type":"tool_call","subtype":"started","call_id":"t1","timestamp_ms":1000000,"tool_call":{"taskToolCall":{"args":{"agentId":"call-id","prompt":"\#(prompt)","subagentType":{"custom":{"name":"homes-pr-lens"}}}}}}"#,
+            #"{"type":"tool_call","subtype":"started","call_id":"t1","timestamp_ms":1000000,"tool_call":{"taskToolCall":{"args":{"agentId":"call-id","prompt":"\#(prompt)","subagentType":{"custom":{"name":"acme-pr-lens"}}}}}}"#,
             #"{"type":"tool_call","subtype":"started","call_id":"r1","timestamp_ms":1001000,"tool_call":{"readToolCall":{"args":{"path":"/repo/main.ts"}}}}"#,
         ], to: stream)
         try write([

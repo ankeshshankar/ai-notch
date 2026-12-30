@@ -266,6 +266,7 @@ try? FileManager.default.createDirectory(at: NotchPaths.sessions, withIntermedia
 if name == "SessionEnd" || (isCursor && name == "sessionEnd") {
     try? FileManager.default.removeItem(at: NotchPaths.state(sessionId))
     try? FileManager.default.removeItem(at: NotchPaths.lock(sessionId))
+    DayRecorder.closed(chat: sessionId, source: isCursor ? "cursor-agent" : nil, now: now)
     exit(0)
 }
 
@@ -283,13 +284,18 @@ guard isLocked else { close(lockFd); exit(0) }
 
 let file = NotchPaths.state(sessionId)
 let env = ProcessInfo.processInfo.environment
-let cursorRoot = (event["workspace_roots"] as? [String])?.first ?? env["CURSOR_PROJECT_DIR"]
+let cursorRoots = (event["workspace_roots"] as? [String]) ?? []
+let cursorRoot = cursorRoots.first ?? env["CURSOR_PROJECT_DIR"]
 var state = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder.notch.decode(SessionState.self, from: $0) }
     ?? SessionState(id: sessionId, cwd: (isCursor ? cursorRoot : string("cwd")) ?? FileManager.default.currentDirectoryPath, now: now)
+let before = state
 
 state.updatedAt = now
 if isCursor {
     state.entrypoint = "cursor-agent"
+    // Every root of the window (a root that is gone is dropped); "multi-repo" shows until the first acting signal.
+    let live = cursorRoots.filter { FileManager.default.fileExists(atPath: $0) }
+    if !live.isEmpty { state.roots = live.count > 1 ? live : nil }
     if let model = string("model") { state.model = model }
     if state.appBundleId == nil { state.appBundleId = env["__CFBundleIdentifier"] ?? "com.todesktop.230313mzl4w4u92" }
 } else if isCodex || isGemini {
@@ -304,6 +310,8 @@ if isCursor {
     // How this process compacts (the app cannot read another process's environment).
     if (event["agent_id"] as? String) == nil, let compact = AutoCompactEnv.read(env), compact != state.autoCompact { state.autoCompact = compact }
 }
+// The session that launched this one, when its launcher said so (`AI_NOTCH_PARENT_SESSION`): an id only.
+if let parent = ParentLinks.explicit(env["AI_NOTCH_PARENT_SESSION"], own: state.id) { state.parentId = parent }
 // The terminal it runs in, once: the agent's controlling terminal, and tmux's pane.
 if state.tty == nil, let pid = state.pid { state.tty = terminal(of: pid) }
 if state.tmuxPane == nil, env["TMUX"] != nil, let pane = env["TMUX_PANE"], !pane.isEmpty { state.tmuxPane = pane }
@@ -628,6 +636,11 @@ case "PreToolUse":
         )
         state.pendingAgents = ((state.pendingAgents ?? []) + [pending]).filter { now - $0.since < 600 }
     }
+    // What Claude said this command is for, kept (cleaned) so the Commands list can say it in plain words.
+    if tool == "Bash", isClaude, let input = event["tool_input"] as? [String: Any], let command = input["command"] as? String,
+       let note = CommandPlain.note(command: command, description: input["description"] as? String, at: now) {
+        state.commandNotes = CommandPlain.adding(note, to: state.commandNotes)
+    }
     // A push or a deploy: the notch watches Prod for a while after it.
     if tool == "Bash", let command = (event["tool_input"] as? [String: Any])?["command"] as? String,
        let shipped = shipCommand(command) {
@@ -847,6 +860,12 @@ default:
 // A read, a search or an unchanged `cwd` never does, so one look at another tree cannot flip the
 // row. A subagent's signals go to the subagent only. A folder that is gone is dropped (a removed
 // worktree: the row falls back to the start folder).
+/// The repository the agent (or subagent) acts in, from the same signals as above but for any repository: a write,
+/// a shell command naming a folder, a change of working folder. A read, a search or a glob never counts, and a
+/// subagent's signals go to the subagent only. Last signal wins.
+func noteRepo(_ root: String?) {
+    state.noteRepo(root, agentId: agentId)
+}
 if isClaude || isCodex {
     func noteActing(_ path: String) {
         let dir: String?
@@ -860,11 +879,12 @@ if isClaude || isCodex {
     let eventCwd = name == "CwdChanged" ? string("new_cwd") : string("cwd")
     if let eventCwd {
         let last = agentIndex(agentId).map { state.agents[$0].lastCwd } ?? (agentId == nil ? state.lastCwd : nil)
-        if eventCwd != (last ?? state.cwd) { noteActing(eventCwd) }
+        if eventCwd != (last ?? state.cwd) { noteActing(eventCwd); noteRepo(ActingRepo.root(of: eventCwd)) }
         if let index = agentIndex(agentId) { state.agents[index].lastCwd = eventCwd } else if agentId == nil { state.lastCwd = eventCwd }
     }
     let input = event["tool_input"] as? [String: Any] ?? [:]
     let base = string("cwd") ?? state.lastCwd ?? state.cwd
+    if name == "PreToolUse" || name == "PostToolUse" { noteRepo(ActingRepo.signal(tool: tool, input: input, cwd: base)) }
     if name == "PreToolUse", ["Edit", "MultiEdit", "Write"].contains(tool ?? ""), let path = input["file_path"] as? String {
         noteActing(path)
     } else if name == "PreToolUse", tool == "NotebookEdit", let path = input["notebook_path"] as? String {
@@ -876,6 +896,18 @@ if isClaude || isCodex {
     if let dir = state.workDir, !FileManager.default.fileExists(atPath: dir) { state.workDir = nil }
     for index in state.agents.indices {
         if let dir = state.agents[index].workDir, !FileManager.default.fileExists(atPath: dir) { state.agents[index].workDir = nil }
+    }
+}
+
+// Cursor: its edits carry the file's path, its shell events a command and folder. Any root of the window can be it.
+if isCursor {
+    var input = event["tool_input"] as? [String: Any] ?? [:]
+    if let path = string("file_path") { input["file_path"] = path }
+    if let command = string("command") { input["command"] = command }
+    let base = string("cwd") ?? state.cwd
+    let tool = tool ?? (event["command"] != nil ? "Shell" : (event["file_path"] != nil ? "Write" : nil))
+    if ["postToolUse", "afterFileEdit", "beforeShellExecution", "afterShellExecution"].contains(name) {
+        noteRepo(ActingRepo.signal(tool: tool, input: input, cwd: base))
     }
 }
 
@@ -893,6 +925,12 @@ state.endWaits { wait in wait.agent.map { !liveAgents.contains($0) } ?? false }
 // Any thread still waiting keeps the session waiting, whatever else this event did to its phase.
 if state.waits?.isEmpty == false { state.settleWaits() }
 
+// The day's log, before the state: the app never sees a turn that is over with its log still open.
+if !isReview {
+    DayRecorder.record(event: name, input: event, before: before, after: state, now: now)
+} else if name == "UserPromptSubmit" {
+    DayRecorder.hide(chat: sessionId, now: now)
+}
 if let encoded = try? JSONEncoder.notch.encode(state) {
     try? encoded.write(to: file, options: .atomic)
 }
@@ -1028,10 +1066,12 @@ FileHandle.standardOutput.write(Data("\n".utf8))
 for _ in 0..<60 {
     if flock(lockFd, LOCK_EX | LOCK_NB) == 0 {
         if let data = try? Data(contentsOf: file), var after = try? JSONDecoder.notch.decode(SessionState.self, from: data) {
+            let asked = after
             after.pendingPermissions = after.pendingPermissions?.filter { $0.id != approval.request.id }
             // Only this prompt's own wait ends; another thread's keeps the session waiting.
             after.endWaits { $0.since == now && $0.agent == approval.request.agent && $0.tool == approval.request.tool }
             after.updatedAt = Date().timeIntervalSince1970
+            DayRecorder.answered(before: asked, after: after, now: after.updatedAt)
             if let encoded = try? JSONEncoder.notch.encode(after) { try? encoded.write(to: file, options: .atomic) }
         }
         flock(lockFd, LOCK_UN)

@@ -62,8 +62,6 @@ public final class CursorLiveTracker: @unchecked Sendable {
     private var main = LiveAgent()
     private var mainTimes: [Double] = []
     private var mainEnded = false
-    private var finalAgent: LiveAgent?
-    private var finalID: String?
     /// Task calls in the order they started: the reviewer each belongs to, and its agent id once known.
     private struct Dispatch { var callID: String; var key: LensReportName?; var isFinal: Bool; var agentID: String? }
     private var dispatches: [Dispatch] = []

@@ -1,3 +1,4 @@
+import NotchCore
 import ReviewCore
 import SwiftUI
 
@@ -109,11 +110,7 @@ struct PRReplyThreadView: View {
 
     /// "5m ago" from Bitbucket's ISO time.
     static func when(_ iso: String?) -> String? {
-        guard let iso else { return nil }
-        let plain = ISO8601DateFormatter()
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = plain.date(from: iso) ?? fractional.date(from: iso) else { return nil }
+        guard let iso, let date = ISODate.date(iso) else { return nil }
         return ago(Date().timeIntervalSince(date))
     }
 }

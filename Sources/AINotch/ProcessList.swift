@@ -45,10 +45,6 @@ enum ProcessList {
 
     private static let snapshotLock = NSLock()
     nonisolated(unsafe) private static var snapshot: (at: Double, table: [ProcEntry])?
-    nonisolated(unsafe) private static var snapshotReads = 0
-
-    /// How many full reads of the process table `sharedTable` has made (for the self-check).
-    static var sharedReads: Int { snapshotLock.lock(); defer { snapshotLock.unlock() }; return snapshotReads }
 
     /// The process table, shared: a read made less than `maxAge` seconds ago by any caller (the
     /// agent watcher, Commands, Machine) is handed out again instead of reading the table once
@@ -59,12 +55,11 @@ enum ProcessList {
         if let snapshot, now - snapshot.at < maxAge, now >= snapshot.at { return snapshot.table }
         guard let fresh = read() else { return nil }
         snapshot = (now, fresh)
-        snapshotReads += 1
         return fresh
     }
 
     /// Forgets the shared read (the self-check).
-    static func resetShared() { snapshotLock.lock(); snapshot = nil; snapshotReads = 0; snapshotLock.unlock() }
+    static func resetShared() { snapshotLock.lock(); snapshot = nil; snapshotLock.unlock() }
 
     /// One process now, or nil once it has exited (or is a zombie). Also the re-check before a signal.
     static func entry(_ pid: pid_t) -> ProcEntry? {
@@ -182,6 +177,28 @@ enum ProcessList {
                                      established: tcp.tcpsi_state == Int32(TSI_S_ESTABLISHED)))
         }
         return sockets
+    }
+
+    /// The files a process holds open (their paths), for matching a background task to the process
+    /// writing its output file. Empty when the process is gone or not ours.
+    static func openPaths(of pid: pid_t) -> [String] {
+        let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bytes > 0 else { return [] }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / stride + 16)
+        let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * stride))
+        guard got > 0 else { return [] }
+        var paths: [String] = []
+        for fd in fds.prefix(Int(got) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+            var info = vnode_fdinfowithpath()
+            let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { continue }
+            let path = withUnsafePointer(to: &info.pvip.vip_path) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+            }
+            if !path.isEmpty { paths.append(path) }
+        }
+        return paths
     }
 
     /// The machine's memory now: total, available as `vm_stat` counts it (free + inactive +

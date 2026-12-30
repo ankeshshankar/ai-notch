@@ -18,7 +18,7 @@ final class AgentControls: ObservableObject {
 
     /// Sessions (by id) whose last stop, pause or note did not go through, for a few seconds.
     @Published private(set) var troubled: Set<String> = []
-    static let troubleText = "Couldn't reach the session, try again"
+    static let troubleText = "Couldn't reach the chat, try again"
 
     private func flagTrouble(_ id: String) {
         troubled.insert(id)

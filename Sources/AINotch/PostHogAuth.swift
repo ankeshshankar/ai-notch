@@ -1,6 +1,7 @@
 import AppKit
 import BoardCore
 import Foundation
+import DashCore
 import Security
 
 // Sign in with PostHog: the same round trip as Sign in with Datadog (DatadogAuth.swift). Dynamic
@@ -12,28 +13,49 @@ import Security
 // `oauth`. The pasted personal key is the same service, account `api-key`, and stays as the
 // fallback. No token, code, verifier or secret ever reaches a log.
 
+/// Tests only: a stand-in for PostHog's sign-in on this Mac (scripts/dev/test-renewal-race.py).
+enum PostHogEndpoint {
+    private static var env: [String: String] { ProcessInfo.processInfo.environment }
+    static let stub: String? = StubAddress.read("CLAUDE_NOTCH_POSTHOG_STUB")
+    /// With a stub, the sign-in is a file in this folder; the Keychain is never used.
+    static var testDir: URL? { stub == nil ? nil : env["CLAUDE_NOTCH_POSTHOG_DIR"]?.nonEmpty.map { URL(fileURLWithPath: $0) } }
+    /// With a stub, the sign-in page's address is appended to this file; no browser opens.
+    static var testBrowser: String? { stub == nil ? nil : env["CLAUDE_NOTCH_POSTHOG_TEST_BROWSER"]?.nonEmpty }
+}
+
 enum PostHogStore {
     static let service = "ai-notch.posthog"
     static let account = "oauth"
     static let keyAccount = "api-key"
 
+    private static var testFile: URL? { PostHogEndpoint.testDir?.appendingPathComponent("token.json") }
+
     static func load() -> PostHogOAuth.Token? {
-        KeychainBlob.read(service: service, account: account).flatMap { try? JSONDecoder().decode(PostHogOAuth.Token.self, from: $0) }
+        if PostHogEndpoint.stub != nil { return testFile.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(PostHogOAuth.Token.self, from: $0) } }
+        return KeychainBlob.read(service: service, account: account).flatMap { try? JSONDecoder().decode(PostHogOAuth.Token.self, from: $0) }
     }
 
     @discardableResult
     static func save(_ token: PostHogOAuth.Token) -> Bool {
         guard let data = try? JSONEncoder().encode(token) else { return false }
+        if PostHogEndpoint.stub != nil { return testFile.map { (try? data.write(to: $0, options: .atomic)) != nil } ?? false }
         let status = KeychainBlob.write(data, service: service, account: account, label: "AI Notch: PostHog sign-in")
         if status != errSecSuccess { noteBuildLog("posthog: could not save the sign-in to the Keychain (OSStatus \(status))") }
         return status == errSecSuccess
     }
 
-    static func delete() { KeychainBlob.delete(service: service, account: account) }
+    static func delete() {
+        if PostHogEndpoint.stub != nil { testFile.map { try? FileManager.default.removeItem(at: $0) }; return }
+        KeychainBlob.delete(service: service, account: account)
+    }
 
     /// The pasted key: account `api-key`, else an item of the service that is not the sign-in.
+    /// The any-account lookup runs only when there is no sign-in item: it goes through
+    /// /usr/bin/security, which the app-made sign-in item does not trust, so it would prompt.
     nonisolated static func personalKey() -> String? {
+        if PostHogEndpoint.stub != nil { return nil }
         if let found = KeychainItem.read(service: service, account: keyAccount) { return found.secret }
+        guard KeychainBlob.read(service: service, account: account) == nil else { return nil }
         if let found = KeychainItem.read(service: service), found.account != account { return found.secret }
         return nil
     }
@@ -56,6 +78,8 @@ struct PostHogReply: Sendable {
     var problem: String?
     /// No sign-in and no key.
     var needsSignIn = false
+    /// Seconds the server asked to wait (Retry-After on a 429), capped at an hour.
+    var retryAfter: Double?
 }
 
 actor PostHogAuth {
@@ -141,7 +165,10 @@ actor PostHogAuth {
             return PostHogReply(problem: "no answer")
         }
         if http.statusCode == 401 || http.statusCode == 403 { return PostHogReply(status: http.statusCode, problem: rejected) }
-        guard http.statusCode == 200 else { return PostHogReply(status: http.statusCode, problem: "HTTP \(http.statusCode)") }
+        guard http.statusCode == 200 else {
+            let wait = http.statusCode == 429 ? (RetryAfter.seconds(http.value(forHTTPHeaderField: "Retry-After")) ?? 60) : nil
+            return PostHogReply(status: http.statusCode, problem: http.statusCode == 429 ? "rate limited" : "HTTP \(http.statusCode)", retryAfter: wait)
+        }
         return PostHogReply(data: data, status: 200)
     }
 
@@ -184,7 +211,12 @@ actor PostHogAuth {
             return nil
         }
         guard let url = PostHogOAuth.tokenURL(current.host) else { return nil }
-        switch await tokenRequest(url, PostHogOAuth.refreshForm(clientId: current.clientId, refresh: current.refresh)) {
+        let answer = await tokenRequest(url, PostHogOAuth.refreshForm(clientId: current.clientId, refresh: current.refresh))
+        // A new sign-in (or a sign-out) while this renewal was on its way wins: the old one's answer is dropped.
+        guard self.token?.signedInAt == current.signedInAt else {
+            return self.token.flatMap { $0.host == current.host && $0.ended == nil ? $0.access : nil }
+        }
+        switch answer {
         case .success(let issued):
             let next = PostHogOAuth.renewed(current, with: issued, now: now)
             token = next
@@ -338,6 +370,7 @@ actor PostHogAuth {
     }
 
     private static func open(_ url: URL) async {
+        if PostHogEndpoint.stub != nil { return StubAddress.browse(url, file: PostHogEndpoint.testBrowser) }
         await MainActor.run { _ = SafeLink.open(url, for: .posthog) }
     }
 

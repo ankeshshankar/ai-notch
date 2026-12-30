@@ -162,7 +162,7 @@ struct PRReviewGateBlock: View {
                 if older { Text("\u{00B7} older commit").foregroundStyle(.secondary) }
                 Spacer()
                 Text("Merge gate").foregroundStyle(.secondary)
-                InfoMark(text: "The review's merge gate. Approve is on only when this says Ready to merge. Problems that were there before the PR are listed but cap this at Needs your look. \(gate.deepCheck ? "A second, deeper check ran on this pull request." : "")")
+                InfoMark(text: "The review's merge gate. It only suggests: Approve and Request changes always ask first and name what is wrong. Problems that were there before the PR are listed but cap this at Needs your look. \(gate.deepCheck ? "A second, deeper check ran on this pull request." : "")")
             }
         }
     }
@@ -351,6 +351,7 @@ struct PRReviewTimeline: View {
                 }
                 .onChange(of: session.log.messages.count) { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } }
                 .onChange(of: session.streaming) { proxy.scrollTo("bottom", anchor: .bottom) }
+                .onAppear { if let id = model.focusedCard { DispatchQueue.main.async { proxy.scrollTo("card-" + id, anchor: .center) } } }
                 .focusable()
                 .focused($listFocused)
                 .focusEffectDisabled()
@@ -400,7 +401,7 @@ struct PRReviewTimeline: View {
             Button("Post") { perform(.post) }.keyboardShortcut(.return, modifiers: .command)
             Button("Chat") { perform(.focusChat) }.keyboardShortcut("l", modifiers: .command)
             if own {
-                Button("Copy for chat") {
+                Button("Copy") {
                     let handoff = model.handoff(for: pr)
                     if ReviewHandoff.canCopy(cards: session.cards, others: handoff.others) { handoff.copy(pr: pr, store: store, session: session) }
                 }.keyboardShortcut("c", modifiers: [.command, .shift])
@@ -664,7 +665,7 @@ struct PRReviewTimeline: View {
                 Text(notice).foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
-                TextField(session.canChat ? "Ask about this review\u{2026}" : "No session to continue: use Re-review", text: $input)
+                TextField(session.canChat ? "Ask about this review\u{2026}" : "No chat to continue: use Re-review", text: $input)
                     .textFieldStyle(.roundedBorder)
                     .disabled(!session.canChat)
                     .focused($inputFocused)

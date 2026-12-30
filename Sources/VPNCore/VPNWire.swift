@@ -20,6 +20,11 @@ public struct VPNRequest: Codable, Sendable {
         case sleepLease = "sleep-lease"
         /// Let the lease go. Takes no argument.
         case sleepRelease = "sleep-release"
+        /// The auto-connect hook: bring the VPN up if it is down (`splitHosts`, `name` = why), and
+        /// refresh the idle lease. Does nothing when auto mode is off.
+        case lease
+        /// Change auto mode: `auto` on or off, `idleMinutes`.
+        case auto
     }
 
     public var op: Op
@@ -30,9 +35,20 @@ public struct VPNRequest: Codable, Sendable {
     public var username: String?
     public var password: String?
     public var response: String?
+    /// connect: the hosts that go through the VPN (SplitTunnel.parse), and `fullTunnel` to send
+    /// everything through it instead. No hosts: what goes through is up to the server.
+    public var splitHosts: [String]?
+    public var fullTunnel: Bool?
+    public var auto: Bool?
+    public var idleMinutes: Int?
 
     public init(_ op: Op, id: String? = nil, name: String? = nil, config: String? = nil, prompt: Int? = nil,
-                username: String? = nil, password: String? = nil, response: String? = nil) {
+                username: String? = nil, password: String? = nil, response: String? = nil,
+                splitHosts: [String]? = nil, fullTunnel: Bool? = nil, auto: Bool? = nil, idleMinutes: Int? = nil) {
+        self.auto = auto
+        self.idleMinutes = idleMinutes
+        self.splitHosts = splitHosts
+        self.fullTunnel = fullTunnel
         self.op = op
         self.id = id
         self.name = name
@@ -79,9 +95,12 @@ public struct VPNStatus: Codable, Equatable, Sendable {
     public var lastEnd: VPNEnd?
     /// The sleep-lease protocol the helper speaks; absent on a helper from before it existed.
     public var leaseProtocol: Int?
+    /// Auto mode; absent on a helper from before it existed.
+    public var auto: AutoStatus?
 
     public init(version: String, engine: Bool, profiles: [VPNProfileInfo], session: VPNSession?, lastEnd: VPNEnd?,
-                leaseProtocol: Int? = nil) {
+                leaseProtocol: Int? = nil, auto: AutoStatus? = nil) {
+        self.auto = auto
         self.leaseProtocol = leaseProtocol
         self.version = version
         self.engine = engine
