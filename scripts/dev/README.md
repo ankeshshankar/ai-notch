@@ -326,3 +326,4 @@
 
 - `python3 scripts/dev/dictation-accuracy.py` — before/after jargon recall and word error rate of the speech
   engines on `say` audio (needs a release build).
+- `icon/make.sh` — draws the app icon again (`icon/scene.metal`: the host from the notch's room) and writes `Resources/AppIcon.iconset` and `AppIcon.icns`.

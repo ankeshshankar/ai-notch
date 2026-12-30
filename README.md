@@ -1,3 +1,5 @@
+<img src="Resources/AppIcon.iconset/icon_256x256.png" width="128" alt="The AI Notch icon: a small red bear looking up at the notch">
+
 # AI Notch
 
 A macOS app that shows your coding agents at work in the MacBook notch. When one needs you, you answer
