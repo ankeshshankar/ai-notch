@@ -530,8 +530,8 @@ private struct BranchLane: View, Equatable {
     /// An agent on a line of its own words, where the lane is high enough for them.
     @ViewBuilder private func agent(_ id: String, _ draw: BranchDrawing, _ urgent: (id: String, state: BranchState, since: Double)?) -> some View {
         if let a = draw.run.agents[id], let y = draw.y[id] {
-            let state = draw.run.state(of: id, at: draw.at), press = urgent.flatMap { press($0, in: draw.run) }
-            let taken: Double = press.map { Self.wide($0.words) + 8 } ?? 0, width: Double = room - taken
+            let state: BranchState = draw.run.state(of: id, at: draw.at), shown: Press? = urgent == nil ? nil : press(urgent, in: draw.run)
+            let taken: Double = shown.map { Self.wide($0.words) + 8 } ?? 0, width: Double = room - taken
             let left: Double = width - Double(DKFit.width(a.name, .cardName)) - 8
             let isCut = state.kind == .stuck && Double(DKFit.width(state.line, 12, .medium)) > left
             let line: String = isCut ? String(state.line.prefix { $0 != "," }) : state.line
