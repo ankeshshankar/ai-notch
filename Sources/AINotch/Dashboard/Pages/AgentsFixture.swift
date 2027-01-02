@@ -19,7 +19,8 @@ struct AgentsSample {
     /// Today at 3:40 PM, so every clock time in a picture is the same.
     static let clock = Calendar.current.date(bySettingHour: 15, minute: 40, second: 0, of: Date())!.timeIntervalSince1970
 
-    static func make(_ count: Int, ask: String = "bash", long: Bool = false) -> AgentsSample {
+    /// `runs`: as many automatic ones, two of them started by the first chat.
+    static func make(_ count: Int, ask: String = "bash", long: Bool = false, runs: Int = 0) -> AgentsSample {
         let now = clock, m = 60.0
         func at(_ h: Int, _ min: Int) -> Double { now + Double((h - 15) * 60 + min - 40) * 60 }
         func going(_ step: Double, _ request: Double, _ chat: Double) -> AgentTimes {
@@ -53,6 +54,8 @@ struct AgentsSample {
                                   times: i == 0 ? over(3, 40) : i < 4 ? going(d, 7 + d, 90 + d) : over(200 + d * 40, 300 + d * 60), lastRequest: i == 0 ? 12 * m : i < 4 ? nil : 14 * m))
         }
         for i in rows.indices { rows[i].work = [2, 5, 4, 3, 5, 1][i % 6] }
+        // With runs, the four chats of Today's picture.
+        if runs > 0 { rows = [0, 1, 2, 5, 3, 4].map { rows[$0] } + rows[6...] }
         rows = Array(rows.prefix(count))
         if ask == "none", !rows.isEmpty { rows[0].tone = .working; rows[0].doing = "Reading files" }
         if long, rows.count > 3 {
@@ -67,6 +70,20 @@ struct AgentsSample {
         var s = AgentsSample(now: now)
         s.snapshot = AgentsSnapshot(rows: rows.sorted(by: AgentsSnapshot.before), helpers: count > 3 ? 2 : 0, background: count > 1 ? 2 : 0)
         if count > 0 { s.asks = asks(ask, now: now) }
+        if runs > 0 {
+            let names = ["Check the refund rules", "Read the booking service", "Compare the two layouts", "Look for old flags", "Count the slow requests", "Write the release note", "Name the new icons", "Sort the parcel list"]
+            let all = (0..<runs).map { i -> AgentsRow in
+                let d = Double(i), isLive = i < 4
+                var r = AgentsRow(id: "run\(i)", name: names[i % 8], place: i % 3 == 0 ? "Backend" : "Mobile app", tone: isLive ? .working : i == 6 ? .failed : i > 24 ? .idle : .done,
+                                  doing: i == 3 ? "Looks stuck, quiet for 14 min" : isLive ? ["Reading files", "Searching the code", "Running tests"][i] : i == 6 ? "Stopped by an error" : i > 24 ? "Ended before it was done" : "Finished",
+                                  times: isLive ? going(i == 3 ? 14 : d + 1, d * 2 + 3, d * 2 + 3) : over(d * 6, d * 6 + 4), lastRequest: isLive ? nil : 4 * m, agent: i % 2 == 0 ? "Cursor" : "Claude Code")
+                r.isRun = true; r.canOpen = false; r.isHanging = i == 3; r.place += count > 0 && i < 2 ? ", started by Booking payment fix" : ", started by a program"
+                return r
+            }
+            let mine = count > 0 ? min(2, runs) : 0
+            if mine > 0, let first = s.snapshot.rows.firstIndex(where: { $0.id == "a1" }) { s.snapshot.rows[first].runs = Array(all.prefix(mine)) }
+            s.snapshot.automatic = Array(all.dropFirst(mine))
+        }
 
         func step(_ i: Int, _ h: Int, _ min: Int, _ text: String, _ length: Double?) -> AgentsStep { AgentsStep(id: "s\(i)", start: at(h, min), end: length.map { at(h, min) + $0 * m }, text: text, tone: length == nil ? .working : .done) }
         func request(_ i: Int, _ h: Int, _ min: Int, _ title: String, _ length: Double) -> AgentsRequest { AgentsRequest(id: "r\(i)", start: at(h, min), end: at(h, min) + length * m, title: title, tone: .done) }
@@ -109,7 +126,7 @@ private struct AgentsPicture: View {
     @StateObject var page: AgentsPageModel
     let query: String, filter: AgentsFilter?, opened: Set<String>, hovered: String?
     var body: some View {
-        DashPicture(pane: .agents, query: query) {
+        DashPicture(pane: .agents, counts: DashCounts(needsYou: 2, agents: page.snapshot.rows.count { [.waiting, .working].contains($0.tone) }, pullRequests: 3), query: query) {
             AgentsContent(page: page, query: query, opened: opened, filter: filter, hovered: hovered, isOnPicture: hovered != nil)
         }
     }
@@ -119,7 +136,7 @@ private struct AgentsPicture: View {
 enum AgentsPicturePage {
     static func register() {
         DashRender.pages["agents"] = { a in
-            var s = AgentsSample.make(DashRender.option("--count", a).flatMap(Int.init) ?? 8, ask: DashRender.option("--ask", a) ?? "bash", long: a.contains("--long"))
+            var s = AgentsSample.make(DashRender.option("--count", a).flatMap(Int.init) ?? 8, ask: DashRender.option("--ask", a) ?? "bash", long: a.contains("--long"), runs: DashRender.option("--runs", a).flatMap(Int.init) ?? 0)
             s.picked = DashRender.option("--picked", a)
             switch DashRender.option("--source", a) {
             case "reading": s = AgentsSample(snapshot: AgentsSnapshot(source: .reading), now: s.now)
@@ -127,7 +144,7 @@ enum AgentsPicturePage {
             case "off": s = AgentsSample(snapshot: AgentsSnapshot(source: .off(reason: "This window has no chats to read.")), now: s.now)
             default: break
             }
-            return AnyView(AgentsPicture(page: AgentsPageModel(s), query: DashRender.option("--query", a) ?? "", filter: DashRender.option("--filter", a).flatMap(AgentsFilter.init(rawValue:)), opened: a.contains("--open") ? ["a2"] : [], hovered: DashRender.option("--hover", a)))
+            return AnyView(AgentsPicture(page: AgentsPageModel(s), query: DashRender.option("--query", a) ?? "", filter: DashRender.option("--filter", a).flatMap(AgentsFilter.init(rawValue:)), opened: Set(a.contains("--open") ? ["a2"] : []).union(a.contains("--open-runs") ? [AgentsLine.othersKey, AgentsLine.key("a1")] : []), hovered: DashRender.option("--hover", a)))
         }
         // The parts that open over the page: a picture of a window has no popovers in it.
         DashRender.pages["agents-changes"] = { _ in
@@ -305,7 +322,7 @@ enum AgentsPageCheck {
         let kids = AgentsKids.of(s, tasks: [task], now: now)
         expect(kids.map(\.name) == ["Search tests", "Watch the deploy"], "helpers and tasks, and no old ones")
         expect(kids.map(\.isBackground) == [false, true], "which is which")
-        expect(AgentsKids.of(s, tasks: [], now: now).last?.name == "2 background tasks", "tasks that cannot be named are counted")
+        expect(AgentsKids.of(s, tasks: nil, now: now).last?.name == "2 background tasks" && AgentsKids.of(s, tasks: [], now: now).map(\.name) == ["Search tests"], "before its log is read its last count is used, then only what the log has")
         let server = AgentTask(id: "c", kind: .shell, title: "Dev server", start: now - 40, agent: "k1"), left = AgentTask(id: "d", kind: .shell, title: "Log reader", start: now - 40, agent: "k2")
         let twin = AgentTask(id: "k1", kind: .agent, title: "Search tests", start: now - 100), over = AgentTask(id: "e", kind: .shell, title: "Old build", start: now - 900, end: .failed, endedAt: now - 400)
         let all = [left, server, twin, task, over]
@@ -362,6 +379,7 @@ enum AgentsPageCheck {
         expect(whole.whole && !cut.whole && cut.text.hasSuffix("\u{2026}") && "git push origin main && rm -rf build && npm run deploy".hasPrefix(cut.text.dropLast()), "a command that does not fit says so")
         expect(!AgentsCommand.fit("ls\nrm -rf build", width: 40).whole, "a second line is never hidden")
         expect(AgentsChanges.isPrivate("/a/.env.local") && AgentsChanges.isPrivate("/a/AuthKey_1.p8") && !AgentsChanges.isPrivate("/a/environment.ts"), "a file for secrets is not shown")
+        runs(expect)
         for kind in ["bash", "long", "edit", "question", "form", "plan", "three", "none"] {
             let over = DashShrink.over(AgentsContent(page: AgentsPageModel(AgentsSample.make(8, ask: kind)), query: ""), [1512, 1232, 1183, 1112, 1032, 904])
             expect(over.allSatisfy { $0 < 1 }, "\(kind): the page is wider than its window by \(over.map { Int($0) }) at 1512, 1232, 1183, 1112, 1032 and 904")
@@ -370,6 +388,65 @@ enum AgentsPageCheck {
     }
 
     /// Changed files, from a transcript written for this.
+    /// Automatic runs: in no count, closed at first, and never out of reach.
+    private static func runs(_ expect: (Bool, String) -> Void) {
+        // The list: two under the first chat, 28 in the last row.
+        let s = AgentsSample.make(4, runs: 30).snapshot, key = AgentsLine.key("a1")
+        func lines(_ opened: Set<String> = [], filter: AgentsFilter? = nil, query: String = "") -> [AgentsLine] { AgentsLine.list(s, filter: filter, query: query, opened: opened) }
+        func n(_ lines: [AgentsLine]) -> Int { lines.count { if case .run = $0 { true } else { false } } }
+        expect(s.rows.count == 4 && AgentsFilter.allCases.reduce(0) { $0 + s.count($1) } == 4, "the counts are of your own chats")
+        expect(lines().map(\.id) == ["a1", key, "a2", "a3", "a6", "runs"], "closed: one line under the chat that started some, one at the end")
+        expect(n(lines(["runs"])) == 28 && n(lines([key])) == 2 && lines([key])[2].id == "run0", "a click opens one of them")
+        expect(n(lines(["runs"], filter: .running)) == 0 && !lines(filter: .running).contains(.others), "a count that was clicked shows your chats only")
+        expect(lines(query: "refund").map(\.id) == ["a1", key, "run0", "runs"] + s.automatic.filter { $0.matches("refund") }.map(\.id), "a search opens what it finds")
+        expect(Set(lines(["runs", key]).map(\.id)).count == lines(["runs", key]).count, "no line twice")
+        expect(AgentsRunsMark(s.automatic).words.map(\.text) == ["1 running", "1 failed", "1 looks stuck"] && AgentsRunsMark(s.automatic).words.map(\.isBad) == [false, true, true], "the closed row marks one that failed and one that hangs")
+        expect(AgentsRunsMark([]).words.isEmpty, "nothing to say, nothing said")
+        expect(s.row("run9")?.isRun == true && s.row("run1")?.isRun == true && s.first == "a2", "a run can be picked; the panel begins with a chat of yours")
+        expect(AgentsLine.more(Array(lines().suffix(1)), runs: 28) == "28 automatic runs below" && AgentsLine.more(Array(lines(["runs"]).suffix(3)), runs: 28) == "3 more runs below" && AgentsLine.more(Array(lines().suffix(2)), runs: 28) == "1 more below, finished", "what is below the edge: chats first")
+        let only = AgentsSample.make(0, runs: 30).snapshot
+        expect(!only.isEmpty && AgentsLine.list(only, filter: nil, query: "", opened: []) == [.others] && AgentsSample.make(0).snapshot.isEmpty, "with runs only the page is not empty")
+
+        // From the chats: who counts, who stands where.
+        let now = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 + 50_000
+        func chat(_ id: String, _ phase: Phase, _ starter: Starter? = nil, parent: String? = nil) -> SessionState {
+            var c = SessionState(id: id, cwd: "/work/app", now: now - 900)
+            c.phase = phase; c.turnStartedAt = now - 600; c.updatedAt = now - 5; c.startedBy = starter?.rawValue; c.parentId = parent
+            return c
+        }
+        func day(_ id: String, _ title: String, _ outcome: DayOutcome, ago: Double, parent: String? = nil) -> DayLane {
+            var l = DayLane(id: id, title: title, requests: [DayRequest(id: id, title: title, start: now - ago - 60, end: now - ago, outcome: outcome)])
+            l.isAutomatic = true; l.parent = parent
+            return l
+        }
+        let mine = chat("m", .working), child = chat("r1", .working, .chat, parent: "m"), script = chat("r2", .working, .script)
+        let over = [day("d1", "Done one", .finished, ago: 300, parent: "m"), day("d2", "Broken one", .failed, ago: 200), day("d3", "Killed one", .stopped, ago: 100), day("d4", "Of a closed chat", .finished, ago: 400, parent: "z"), day("old", "Yesterday", .finished, ago: 60_000)]
+        var closed = day("z", "Closed chat", .finished, ago: 500); closed.isAutomatic = false
+        let lanes = Dictionary(uniqueKeysWithValues: (over + [closed]).map { ($0.id, $0) })
+        func live(_ shown: [SessionState], _ folded: [SessionState], asking: [String: Double] = [:], hanging: [String: Double] = [:]) -> AgentsSnapshot {
+            AgentsSnapshot.live(shown, folded: folded, title: { ["m": "My chat", "r1": "Child", "r2": "Script"][$0.id] ?? $0.project }, lanes: lanes, tasks: .shared, asking: asking, hanging: hanging, now: now)
+        }
+        let all = live([mine], [child, script])
+        expect(all.rows.map(\.id) == ["m"] && all.count(.running) == 1 && AgentsSnapshot.active([mine], asking: [], now: now) == 1, "one agent at work, whatever programs started")
+        expect(all.rows[0].runs.map(\.id) == ["r1", "d1"], "its runs under it, what goes on first: \(all.rows[0].runs.map(\.id))")
+        expect(all.automatic.map(\.id) == ["r2", "d3", "d2", "d4"] && all.ofEnded == 1, "the others at the end, not yesterday's: \(all.automatic.map(\.id))")
+        expect(all.automatic.first { $0.id == "d3" }.map { $0.tone == .idle && $0.doing == "Ended before it was done" } == true, "one whose process went away is not called finished")
+        expect(all.automatic.first { $0.id == "d2" }?.tone == .failed && AgentsRunsMark(all.automatic).failed == 1, "one that failed is marked")
+        expect(all.rows[0].runs.allSatisfy { $0.isRun && !$0.canOpen } && all.rows[0].runs[0].place.hasSuffix("started by My chat") && all.automatic[0].place.hasSuffix("started by a program") && all.automatic[3].place.hasSuffix("started by Closed chat"), "each says who started it")
+        let asks = live([mine, child], [script], asking: ["r1": now - 30])
+        expect(asks.rows.map(\.id) == ["r1", "m"] && asks.rows[0].tone == .waiting && !asks.rows[0].isRun && asks.rows[1].runs.map(\.id) == ["d1"], "one that asks stands first among your chats, and is counted once")
+        let stuck = live([mine], [child, script], hanging: ["r2": now - 840]).automatic[0]
+        expect(stuck.isHanging && stuck.doing.hasPrefix("Looks stuck, quiet for 14 min"), "one that hangs says since when: \(stuck.doing)")
+
+        // The wish of Today's quiet entry is taken once.
+        AgentsAim.showRuns()
+        expect(AgentsAim.shared.takeRuns() && !AgentsAim.shared.takeRuns(), "Today's entry opens the runs once")
+        for (count, open) in [(4, false), (4, true), (0, false), (0, true)] {
+            let over = DashShrink.over(AgentsContent(page: AgentsPageModel(AgentsSample.make(count, runs: 30)), query: "", opened: open ? ["runs", key] : []), [1512, 1232, 1032, 904])
+            expect(over.allSatisfy { $0 < 1 }, "with runs the page is wider than its window by \(over.map { Int($0) })")
+        }
+    }
+
     nonisolated static func files() async -> (Int, Int) {
         var failures = 0, checks = 0
         func expect(_ ok: Bool, _ what: String) { checks += 1; if !ok { failures += 1; print("FAIL \(what)") } }

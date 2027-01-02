@@ -5,10 +5,10 @@ import DashCore
 import SwiftUI
 
 // The window around every page: the sky, the bar with the pages (a picture and its name, always) and search at its right,
-// the week as a line of light under it, then the page. The window's own three buttons stand at the bar's left.
+// then the page. The window's own three buttons stand at the bar's left.
 //
 // How a page lives in it
-// - A page gets the whole width and starts under the line of the week: `DK.bar` points down. It draws no background of its
+// - A page gets the whole width and starts under the bar: `DK.bar` points down. It draws no background of its
 //   own; the sky shows between its panels.
 // - Colours, night and day: `DK`. Sizes: `DashShellSize`; `@Environment(\.dkSmall)` is true under `DK.smallWidth` points.
 // - Going from Today to another page moves towards the place in the street that page is about, and back the same way
@@ -18,8 +18,9 @@ import SwiftUI
 /// has nothing to say, or its source was not read yet.
 struct DashCounts: Equatable {
     struct Count: Equatable {
-        var number: Int
-        /// What it counts, for the tooltip and VoiceOver: "need you".
+        /// A number, or a mark where the page has a state and no number.
+        var text: String
+        /// What it says, for the tooltip and VoiceOver: "3 need you".
         var words: String
         /// Set when it asks for something: the number takes its colour.
         var tone: DKTone?
@@ -28,12 +29,15 @@ struct DashCounts: Equatable {
     subscript(_ tab: DashTab) -> Count? { all[tab] }
 
     /// Nil is not known. Neither that nor a zero is shown.
-    init(needsYou: Int? = nil, agents: Int? = nil, pullRequests: Int? = nil, alerts: Int? = nil) {
-        func set(_ tab: DashTab, _ n: Int?, _ words: String, _ tone: DKTone? = nil) { if let n, n > 0 { all[tab] = Count(number: n, words: words, tone: tone) } }
+    init(needsYou: Int? = nil, agents: Int? = nil, pullRequests: Int? = nil, alerts: Int? = nil, tasks: Int? = nil, memory: MachineStore.Level = .normal) {
+        func set(_ tab: DashTab, _ n: Int?, _ words: String, _ tone: DKTone? = nil) { if let n, n > 0 { all[tab] = Count(text: "\(n)", words: "\(n) \(words)", tone: tone) } }
         set(.today, needsYou, needsYou == 1 ? "needs you" : "need you", .waiting)
         set(.agents, agents, "waiting or running")
         set(.pullRequests, pullRequests, pullRequests == 1 ? "needs you" : "need you")
         set(.production, alerts, alerts == 1 ? "alert" : "alerts", .failed)
+        set(.tasks, tasks, "running in the background")
+        // A word with the mark, so that the colour is never alone.
+        if memory > .normal { all[.machine] = Count(text: "!", words: memory == .critical ? "memory is nearly full" : "memory is running low", tone: memory == .critical ? .failed : .waiting) }
     }
 
     /// From the counts and the rules the pages use themselves; nothing is read for it.
@@ -50,7 +54,9 @@ struct DashCounts: Equatable {
         let reviews = model.reviews.map { TodaySource.of(on: $0.isOn, status: $0.status, at: $0.updatedAt, now: now).hasData } ?? false
         return DashCounts(needsYou: isKnown ? counts.needsYou : nil,
                           agents: AgentsSnapshot.active(sessions.shown, asking: asking, now: now),
-                          pullRequests: reviews ? counts.pullRequestsNeedingYou.count : nil, alerts: counts.production)
+                          pullRequests: reviews ? counts.pullRequestsNeedingYou.count : nil, alerts: counts.production,
+                          tasks: CommandsStore.isEnabled ? sessions.runningTasks : nil,
+                          memory: model.machine.map { $0.isOn ? $0.level : .normal } ?? .normal)
     }
 }
 
@@ -65,15 +71,9 @@ enum DashShellSize {
     /// From this width the pages have their large sizes.
     static let big: CGFloat = 1240
     static func isBig(_ window: CGFloat) -> Bool { window >= big }
-    /// The bar, and the band of the line of the week, whose middle is `rail` points down.
-    static let bar: CGFloat = 56, week: CGFloat = 20, rail: CGFloat = 62
-    /// A page in the bar.
-    static func tab(isBig: Bool) -> CGFloat { isBig ? 88 : 80 }
+    static let bar: CGFloat = 56
     /// The middle of a page's place in the bar, from the window's left edge.
-    static func middle(_ tab: DashTab, _ window: CGFloat) -> CGFloat {
-        let all = DashTab.allCases, i = CGFloat(all.firstIndex(of: tab) ?? 0)
-        return window / 2 + (i + 0.5 - CGFloat(all.count) / 2) * DashShellSize.tab(isBig: isBig(window))
-    }
+    static func middle(_ tab: DashTab, _ window: CGFloat) -> CGFloat { DashNavPlan.make(window).frame(tab).midX }
     static func search(isBig: Bool) -> CGFloat { isBig ? 250 : 186 }
     /// The window's three buttons end 79 points from its left edge.
     static let buttons: CGFloat = 92
@@ -84,7 +84,7 @@ enum DashShellSize {
 struct DashShell<Ground: View, Bar: View, Page: View>: View {
     /// Under the bar, over the whole window: the street of Today.
     @ViewBuilder var ground: Ground
-    @ViewBuilder var bar: (_ isBig: Bool) -> Bar
+    @ViewBuilder var bar: (_ width: CGFloat) -> Bar
     @ViewBuilder var page: Page
 
     /// The room given, not the room the page takes: a page too wide for it must still turn to its small form.
@@ -93,7 +93,7 @@ struct DashShell<Ground: View, Bar: View, Page: View>: View {
             ZStack(alignment: .top) {
                 ground.frame(maxWidth: .infinity, maxHeight: .infinity)
                 // The page is drawn over the bar: a question on it dims the whole window.
-                bar(DashShellSize.isBig(g.size.width))
+                bar(g.size.width)
                 page.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .environment(\.dkSmall, g.size.width < DK.smallWidth)
@@ -103,7 +103,7 @@ struct DashShell<Ground: View, Bar: View, Page: View>: View {
     }
 }
 extension DashShell where Ground == EmptyView {
-    init(@ViewBuilder bar: @escaping (_ isBig: Bool) -> Bar, @ViewBuilder page: () -> Page) { self.init(ground: { EmptyView() }, bar: bar, page: page) }
+    init(@ViewBuilder bar: @escaping (_ width: CGFloat) -> Bar, @ViewBuilder page: () -> Page) { self.init(ground: { EmptyView() }, bar: bar, page: page) }
 }
 
 // MARK: From page to page
@@ -148,114 +148,123 @@ private struct DashPageFade: ViewModifier, Animatable {
 
 // MARK: The bar
 
-/// The bar with its numbers and the week. They follow the window's own clock and the board's changes: no reads and no timer.
+/// The bar with its numbers. They follow the window's own clock and the board's changes: no reads and no timer.
 struct DashLiveBar: View {
     @ObservedObject var model: ReleaseBoardModel
     @ObservedObject var state: DashboardState
-    let isBig: Bool
+    let width: CGFloat
     @AppStorage(AgentsLook.key) private var look = AgentsLook.list
     @AppStorage(UsageMeasure.key) private var measure = UsageMeasure.cost
     @State private var counts = DashCounts()
-    @State private var week = DashWeek()
 
     var body: some View {
-        DashBar(pane: state.pane, counts: counts, week: week, isBig: isBig, prompt: DashBarWords.prompt(state.pane), query: $model.query, pick: { [state] in state.tab = $0 }) {
+        DashBar(pane: state.pane, counts: counts, width: width, prompt: DashBarWords.prompt(state.pane), query: $model.query, pick: { [state] in state.tab = $0 },
+                isPinned: state.isPinned, pin: { [state] in state.onPin() }, setup: { [state] in state.onSetup() }) {
             if state.pane == .agents { AgentsLookSwitch(look: $look) }
             if state.pane == .usage { UsageMeasureSwitch(measure: $measure) }
         }
         .onAppear(perform: count)
         .onReceive(model.$now) { _ in count() }
         .onReceive(model.$snapshot) { _ in count() }
+        .onReceive(CommandsStore.shared.$tasks.dropFirst().receive(on: RunLoop.main)) { _ in if state.visible { count() } }
     }
 
     private func count() {
         let next = model.fixture ? DashCounts.sample : DashCounts.live(model)
         if next != counts { counts = next }
-        let line = model.fixture ? DashWeek.sample : DashWeek.live(model, now: Date().timeIntervalSince1970)
-        if line != week { week = line }
     }
 }
 
 enum DashBarWords {
-    static func prompt(_ pane: DashPane) -> String { pane == .pullRequests ? "Search pull requests" : pane == .today ? "Search today" : "Search" }
+    static func prompt(_ pane: DashPane) -> String { pane == .pullRequests ? "Search pull requests" : pane == .today ? "Search today" : pane == .tasks ? "Search tasks" : pane == .code ? "Search repositories" : pane == .machine ? "Search processes" : "Search" }
 }
 
-/// The pages in the middle, search at the right, and beside it the choice of how the page is shown, where a page has one.
+/// The pages, then at the right the choice of how the page is shown, where a page has one, search, the pin and Setup.
 struct DashBar<Choice: View>: View {
     let pane: DashPane
     let counts: DashCounts
-    let week: DashWeek
-    let isBig: Bool
+    let width: CGFloat
     let prompt: String
     @Binding var query: String
     let pick: (DashTab) -> Void
+    var isPinned = false
+    var pin: () -> Void = {}
+    var setup: () -> Void = {}
     @ViewBuilder var choice: Choice
     @State private var isSearching = false
+    static var pinWords: (off: String, on: String) { ("Keep the dashboard in front", "Stop keeping it in front") }
 
     var body: some View {
+        let isBig = DashShellSize.isBig(width), plan = DashNavPlan.make(width)
         ZStack(alignment: .top) {
             DashDragArea().frame(height: DashShellSize.bar)
-            DashNav(tab: pane.tab, counts: counts, isBig: isBig, pick: pick).equatable()
+            DashNav(tab: pane.tab, counts: counts, width: width, pick: pick).equatable()
             HStack(spacing: 10) {
-                // A page that is not its tab's first says its own name.
-                if pane != pane.tab.panes[0] { Text(pane.title).font(StudioFont.system(13, 600)).foregroundStyle(DK.ink1).lineLimit(1).fixedSize().allowsHitTesting(false).accessibilityAddTraits(.isHeader) }
+                // A page that is not its tab's first says its own name, where there is room for it.
+                if pane != pane.tab.panes[0], DashShellSize.buttons + DKFit.width(pane.title, 13) + 12 <= plan.ends.lowerBound { Text(pane.title).font(StudioFont.system(13, 600)).foregroundStyle(DK.ink1).lineLimit(1).fixedSize().allowsHitTesting(false).accessibilityAddTraits(.isHeader) }
                 Spacer(minLength: 0)
                 // The field takes its place while it is open.
-                choice.opacity(isSearching ? 0 : 1).allowsHitTesting(!isSearching).accessibilityHidden(isSearching).padding(.trailing, 38)
+                choice.opacity(isSearching ? 0 : 1).allowsHitTesting(!isSearching).accessibilityHidden(isSearching).padding(.trailing, DashNavPlan.choiceRight)
             }
-            .frame(height: 32).padding(.top, 12).padding(.leading, DashShellSize.buttons).padding(.trailing, 16)
+            .frame(height: 32).padding(.top, 12).padding(.leading, DashShellSize.buttons)
             DashSearch(query: $query, isOpen: $isSearching, prompt: prompt, width: DashShellSize.search(isBig: isBig))
-                .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 12).padding(.trailing, 16)
-            DashWeekLine(week: week) { pick(.usage) }.equatable().padding(.top, DashShellSize.rail - DashShellSize.week / 2)
+                .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 12).padding(.trailing, DashNavPlan.searchRight)
+            HStack(spacing: DashNavPlan.near) {
+                DashBarButton(icon: .pin, name: isPinned ? Self.pinWords.on : Self.pinWords.off, isOn: isPinned, turn: isPinned ? 0 : 40, action: pin)
+                DashBarButton(icon: .setup, name: "Setup (\u{2318},)", action: setup)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 12).padding(.trailing, DashNavPlan.edge)
         }
         .animation(.easeOut(duration: 0.16), value: isSearching)
     }
 }
 
-/// The seven pages. The arrow keys go from one to the next once the keyboard is here.
+/// The ten pages. The arrow keys go from one to the next once the keyboard is here.
 struct DashNav: View, Equatable {
     let tab: DashTab
     let counts: DashCounts
-    let isBig: Bool
+    let width: CGFloat
     let pick: (DashTab) -> Void
     @FocusState private var focused: Bool
     /// A click brings the arrow keys here too, but the ring is only for the keyboard.
     @State private var hasRing = false
     @State private var over: DashTab?
 
-    nonisolated static func == (a: DashNav, b: DashNav) -> Bool { a.tab == b.tab && a.counts == b.counts && a.isBig == b.isBig }
+    nonisolated static func == (a: DashNav, b: DashNav) -> Bool { a.tab == b.tab && a.counts == b.counts && a.width == b.width }
 
     var body: some View {
-        HStack(spacing: 0) { ForEach(DashTab.allCases) { item($0) } }
+        let plan = DashNavPlan.make(width)
+        HStack(spacing: 0) { ForEach(DashTab.allCases) { item($0, plan.frame($0).width) } }
             .focusable().focused($focused).focusEffectDisabled()
             .onChange(of: focused) { hasRing = focused && !PageFocus.isByMouse }
             .onMoveCommand { hasRing = true; move($0) }
             .accessibilityElement(children: .contain).accessibilityLabel("Pages")
+            .padding(.leading, plan.ends.lowerBound).frame(width: width, alignment: .leading)
     }
 
-    private func item(_ t: DashTab) -> some View {
+    private func item(_ t: DashTab, _ wide: CGFloat) -> some View {
         let on = t == tab, count = counts[t], strong = on || over == t
         return Button { pick(t) } label: {
             ZStack(alignment: .top) {
                 DashIconView(icon: t.icon).padding(.top, 9)
-                Text(t.title).font(StudioFont.system(isBig ? 12 : 11.5, on ? 600 : 500)).lineLimit(1).fixedSize().frame(height: 15).padding(.top, 30)
+                Text(t.title).font(StudioFont.system(DashNavPlan.fontSize(isBig: DashShellSize.isBig(width)), on ? 600 : 500)).lineLimit(1).fixedSize().frame(height: 15).padding(.top, 30)
                 if let count {
-                    Text("\(count.number)").font(StudioFont.system(11, 650)).monospacedDigit().foregroundStyle(count.tone == .waiting ? DK.navNeed : count.tone == .failed ? DK.navBad : DK.navCount)
-                        .fixedSize().frame(height: 13).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, DashShellSize.tab(isBig: isBig) / 2 + 14).padding(.top, 5)
+                    Text(count.text).font(StudioFont.system(11, 650)).monospacedDigit().foregroundStyle(count.tone == .waiting ? DK.navNeed : count.tone == .failed ? DK.navBad : DK.navCount)
+                        .fixedSize().frame(height: 13).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, wide / 2 + 14).padding(.top, 5)
                         .opacity(tab == .today ? 0 : 1).animation(.easeInOut(duration: 0.2), value: tab == .today)
                 }
                 if on { Capsule().fill(DK.navLine).frame(width: 16, height: 2).padding(.top, 50) }
             }
             .foregroundStyle(strong ? DK.navOn : DK.nav)
-            .frame(width: DashShellSize.tab(isBig: isBig), height: DashShellSize.bar, alignment: .top)
-            .overlay { if focused, hasRing, on { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DK.ring, lineWidth: 2).padding(EdgeInsets(top: 3, leading: 3, bottom: 1, trailing: 3)) } }
+            .frame(width: wide, height: DashShellSize.bar, alignment: .top)
+            .overlay { if focused, hasRing, on { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DK.ring, lineWidth: 2).padding(EdgeInsets(top: 3, leading: 1, bottom: 1, trailing: 1)) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).focusable(false)
         .onHover { over = $0 ? t : over == t ? nil : over }
         .animation(.easeOut(duration: 0.12), value: strong)
-        .help(count.map { "\(t.title), \($0.number) \($0.words)" } ?? "")
-        .accessibilityLabel(t.title).accessibilityValue(count.map { "\($0.number) \($0.words)" } ?? "")
+        .help(t.says(count))
+        .accessibilityLabel(t.title).accessibilityValue(count?.words ?? "")
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -277,7 +286,15 @@ extension DashTab {
         case .production: .production
         case .issues: .issues
         case .usage: .usage
+        case .tasks: .tasks
+        case .code: .code
+        case .machine: .machine
         }
+    }
+    /// The tooltip: the page's full name where the bar has a shorter one, and what its number counts.
+    func says(_ count: DashCounts.Count?) -> String {
+        let name = self == .tasks ? panes[0].title : title
+        return count.map { "\(name), \($0.words)" } ?? (name == title ? "" : name)
     }
 }
 
@@ -348,25 +365,22 @@ struct DashSearch: View {
 
 extension DashCounts {
     /// Made up, for pictures.
-    static let sample = DashCounts(needsYou: 2, agents: 5, pullRequests: 3)
-}
-extension DashWeek {
-    @MainActor static let sample = DashWeek(TodayFixture.today().snapshot.limit)
+    static let sample = DashCounts(needsYou: 2, agents: 5, pullRequests: 3, tasks: 12)
 }
 
 /// A page drawn off the screen in the window it lives in, so that it has the room it really has.
 struct DashPicture<Page: View>: View {
     let pane: DashPane
     var counts = DashCounts.sample
-    var week = DashWeek.sample
     var query = ""
     var look = AgentsLook.list
     var measure = UsageMeasure.cost
+    var isPinned = false
     @ViewBuilder var page: Page
 
     var body: some View {
         DashShell {
-            DashBar(pane: pane, counts: counts, week: week, isBig: $0, prompt: DashBarWords.prompt(pane), query: .constant(query), pick: { _ in }) {
+            DashBar(pane: pane, counts: counts, width: $0, prompt: DashBarWords.prompt(pane), query: .constant(query), pick: { _ in }, isPinned: isPinned) {
                 if pane == .agents { AgentsLookSwitch(look: .constant(look)) }
                 if pane == .usage { UsageMeasureSwitch(measure: .constant(measure)) }
             }

@@ -59,23 +59,54 @@ struct PullRequestsLine: View {
     }
 }
 
+/// Its news is muted: a crossed-out bell at the right of its title; VoiceOver says the word.
+struct PullRequestsMuted: View {
+    static let help = "Muted: no notifications about this pull request until it closes."
+    static func size(_ isBig: Bool) -> CGFloat { isBig ? 11 : 10 }
+    /// What it takes from the title, with the gap before it.
+    static func width(_ isBig: Bool, gap: CGFloat) -> CGFloat { size(isBig) + 2 + gap }
+    let isBig: Bool
+    var body: some View {
+        Image(systemName: "bell.slash.fill").font(.system(size: Self.size(isBig) - 1, weight: .semibold)).foregroundStyle(PageInk.quiet)
+            .frame(width: Self.size(isBig) + 2).help(Self.help).accessibilityLabel("Muted")
+    }
+}
+
+/// A row's menu: the way to mute one whose page is on Bitbucket.
+struct PullRequestsMenu: View {
+    let id: String, isMuted: Bool, isOnBitbucket: Bool, actions: PullRequestsActions
+    var word: String { isMuted ? "Unmute notifications" : "Mute notifications" }
+    /// What a click on the row does, where it is not the page here.
+    var note: String { (isMuted ? "\n" + PullRequestsMuted.help : "") + (isOnBitbucket ? "\nOpens on Bitbucket: this Mac has no clone of the repository" : "") }
+    /// What the row says to VoiceOver, with the mute after it.
+    func said(_ text: String) -> String { isMuted ? (text.hasSuffix(".") ? String(text.dropLast()) : text) + ". Muted" : text }
+    func mute() { actions.mute(id) }
+    var body: some View {
+        Button(isOnBitbucket ? "Open on Bitbucket" : "Open the pull request") { actions.open(id) }
+        Button(word, action: mute)
+    }
+}
+
 /// My pull request whose tests failed: a click opens it, the button opens the log.
 struct PullRequestsFailedRow: View {
-    let f: PullRequestsData.Failed, width: CGFloat, isBig: Bool, look: PullRequestsLook, over: (Bool) -> Void, actions: PullRequestsActions
+    let f: PullRequestsData.Failed, width: CGFloat, isBig: Bool, look: PullRequestsLook, over: (Bool) -> Void, actions: PullRequestsActions, menu: PullRequestsMenu
     var body: some View {
         let label = f.log == nil ? "See details" : "Open the log", button = DKFit.width(label, 12.5, .semibold) + 24, room = width - button - 12
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: isBig ? 1 : 0) {
-                AgentsText(f.title, room, page: .title(isBig), 550).foregroundStyle(PageInk.row).frame(height: isBig ? 19 : 17)
+                HStack(spacing: 8) {
+                    AgentsText(f.title, room - (menu.isMuted ? PullRequestsMuted.width(isBig, gap: 8) : 0), page: .title(isBig), 550).foregroundStyle(PageInk.row)
+                    if menu.isMuted { Spacer(minLength: 0); PullRequestsMuted(isBig: isBig) }
+                }.frame(height: isBig ? 19 : 17)
                 PullRequestsFit(options: [f.line, f.what], width: room, size: .second(isBig), css: 500).foregroundStyle(PageInk.bad).frame(height: isBig ? 17 : 15)
             }
             .frame(width: room, alignment: .leading).contentShape(Rectangle()).onTapGesture { actions.open(f.id) }
-            .accessibilityElement(children: .ignore).accessibilityLabel("\(f.title), \(f.repo), yours. \(f.line)").accessibilityAddTraits(.isButton)
-            .accessibilityAction { actions.open(f.id) }
+            .accessibilityElement(children: .ignore).accessibilityLabel(menu.said("\(f.title), \(f.repo), yours. \(f.line)")).accessibilityAddTraits(.isButton)
+            .accessibilityAction { actions.open(f.id) }.accessibilityAction(named: menu.word, menu.mute)
             Button(label) { if let log = f.log { actions.log(log) } else { actions.open(f.id) } }.buttonStyle(.page(isBig ? 28 : 25)).accessibilityLabel("\(label): \(f.title)")
         }
-        .frame(width: width, height: PullRequestsLook.row(isBig), alignment: .leading).help("\(f.title)\n\(f.repo), yours").field(look, over)
-        .contextMenu { Button("Open the pull request") { actions.open(f.id) } }
+        .frame(width: width, height: PullRequestsLook.row(isBig), alignment: .leading).help("\(f.title)\n\(f.repo), yours" + menu.note).field(look, over)
+        .contextMenu { menu }
     }
 }
 
@@ -87,7 +118,7 @@ struct PullRequestsReviewRow: View {
     let width: CGFloat, isBig: Bool, isFull: Bool
     var isFailed = false
     let look: PullRequestsLook, over: (Bool) -> Void
-    let open: () -> Void, again: () -> Void
+    let open: () -> Void, again: () -> Void, menu: PullRequestsMenu
 
     private var ready: PullRequestChange? { if case .ready(let c) = change { c } else { nil } }
     private var isUnread: Bool { if case .failed = change { true } else { false } }
@@ -97,7 +128,7 @@ struct PullRequestsReviewRow: View {
 
     var body: some View {
         let pr = item.pr, repo = RepoName.shown(pr.ref.repo), age = item.opened.replacingOccurrences(of: "Opened ", with: "").replacingOccurrences(of: " ago", with: ""), size = CGFloat.second(isBig), high: CGFloat = isBig ? 17 : 14
-        let place = min(DKFit.width(repo, size, .regular), width * 0.45), room = width - DKFit.width(age, size, .regular) - 10
+        let place = min(DKFit.width(repo, size, .regular), width * 0.45), room = width - DKFit.width(age, size, .regular) - 10 - (menu.isMuted ? PullRequestsMuted.width(isBig, gap: 9) : 0)
         // The name of the repository stands after the title only where both are whole.
         let both = DKFit.width(pr.title, .title(isBig), .medium) + 9 + place <= room
         // The failed one is mine: there is nothing to review.
@@ -108,6 +139,7 @@ struct PullRequestsReviewRow: View {
                     AgentsText(pr.title, both ? room - place - 9 : room, page: .title(isBig), 600).foregroundStyle(PageInk.strong).fixedSize(horizontal: both, vertical: false)
                     if both { AgentsText(repo, place, page: size).foregroundStyle(PageInk.quiet).fixedSize(horizontal: true, vertical: false) }
                     Spacer(minLength: 0)
+                    if menu.isMuted { PullRequestsMuted(isBig: isBig) }
                     Text(age).font(.page(size)).foregroundStyle(PageInk.quiet).fixedSize()
                 }.frame(height: isBig ? 20 : 17)
                 AgentsText(ready?.summary ?? Self.byline(pr), width, page: isBig ? 13 : 12).foregroundStyle(PageInk.line).frame(height: isBig ? 18 : 15, alignment: .leading)
@@ -120,7 +152,7 @@ struct PullRequestsReviewRow: View {
             .frame(width: width, height: PullRequestsLook.review(isBig, full: isFull), alignment: .leading).field(look, over)
         }
         .buttonStyle(.plain).help(help)
-        .accessibilityElement(children: .ignore).accessibilityLabel(spoken(repo)).accessibilityAddTraits(.isButton).accessibilityAction { open() }
+        .accessibilityElement(children: .ignore).accessibilityLabel(menu.said(spoken(repo))).accessibilityAddTraits(.isButton).accessibilityAction { open() }.accessibilityAction(named: menu.word, menu.mute)
         .overlay(alignment: .bottomLeading) {
             // On top of the row, not in its button: it takes its own click.
             if isUnread {
@@ -132,6 +164,7 @@ struct PullRequestsReviewRow: View {
         .overlay(alignment: .bottomTrailing) {
             if !isFailed { Button("Review", action: open).buttonStyle(.page(last)).padding(.trailing, 10).padding(.bottom, isBig ? 6 : 4).accessibilityLabel("Review: \(pr.title)") }
         }
+        .contextMenu { menu }
     }
 
     private func fact(_ label: String, _ value: String, _ size: CGFloat, _ high: CGFloat) -> some View {
@@ -160,7 +193,7 @@ struct PullRequestsReviewRow: View {
         if let c = ready { if let s = c.summary { out.append(s) }; if let b = c.biggest { out.append("Biggest change: \(c.biggestPath ?? b)") } }
         if case .failed(_, let why) = change { out.append("Couldn\u{2019}t read the changed files: \(why)") }
         if let ai = item.ai { out.append("AI review: \(ai)") }
-        return out.joined(separator: "\n")
+        return out.joined(separator: "\n") + menu.note
     }
     private func spoken(_ repo: String) -> String {
         var out = ["\(item.pr.title), \(repo), \(item.opened)", ready?.summary ?? Self.byline(item.pr), isFailed ? "Tests failed" : "Tests passed", item.approved]
@@ -175,7 +208,7 @@ struct PullRequestsReviewRow: View {
 struct PullRequestsWaitingRow: View {
     let r: PullRequestsData.Row, width: CGFloat, isBig: Bool, look: PullRequestsLook, over: (Bool) -> Void
     @ObservedObject var reminders: Reminders
-    let open: () -> Void
+    let more: PullRequestsMenu, open: () -> Void
     @State private var menu = false
 
     private var set: Reminder? { reminders.list[r.thing.id] }
@@ -188,8 +221,10 @@ struct PullRequestsWaitingRow: View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: isBig ? 1 : 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    AgentsText(r.title, words - (age.isEmpty ? 0 : DKFit.width(age, size, .regular) + 10), page: .title(isBig), 550).foregroundStyle(PageInk.row)
-                    if !age.isEmpty { Spacer(minLength: 0); Text(age).font(.page(size)).foregroundStyle(PageInk.quiet).fixedSize() }
+                    AgentsText(r.title, words - (age.isEmpty ? 0 : DKFit.width(age, size, .regular) + 10) - (more.isMuted ? PullRequestsMuted.width(isBig, gap: 10) : 0), page: .title(isBig), 550).foregroundStyle(PageInk.row)
+                    if more.isMuted || !age.isEmpty { Spacer(minLength: 0) }
+                    if more.isMuted { PullRequestsMuted(isBig: isBig) }
+                    if !age.isEmpty { Text(age).font(.page(size)).foregroundStyle(PageInk.quiet).fixedSize() }
                 }.frame(height: isBig ? 19 : 17)
                 PullRequestsFit(options: ["\(status) \u{00B7} \(r.repo)", status, "\(r.status) \u{00B7} \(r.repo)", r.status], width: words, size: size).foregroundStyle(PageInk.quiet).frame(width: words, height: isBig ? 17 : 15, alignment: .leading)
             }
@@ -197,10 +232,11 @@ struct PullRequestsWaitingRow: View {
             .overlay(alignment: .trailing) { if shows { Color.clear.frame(width: pill, height: RemindFace.height).anchorPreference(key: RemindPlace.self, value: .bounds) { $0 } } }
             .field(look, over)
         }
-        .buttonStyle(.plain).help(r.help)
-        .accessibilityElement(children: .ignore).accessibilityLabel("\(r.title), \(r.repo). \(r.why.isEmpty ? "" : r.why + ". ")\(r.status), open for \(r.age)").accessibilityAddTraits(.isButton)
-        .accessibilityAction { open() }
+        .buttonStyle(.plain).help(r.help + more.note)
+        .accessibilityElement(children: .ignore).accessibilityLabel(more.said("\(r.title), \(r.repo). \(r.why.isEmpty ? "" : r.why + ". ")\(r.status), open for \(r.age)")).accessibilityAddTraits(.isButton)
+        .accessibilityAction { open() }.accessibilityAction(named: more.word, more.mute)
         .modifier(RemindRotor(thing: r.thing, store: reminders))
+        .contextMenu { more }
         .overlayPreferenceValue(RemindPlace.self) { place in
             GeometryReader { g in
                 if let place {

@@ -3,9 +3,9 @@ import DashCore
 import ReviewCore
 import SwiftUI
 
-/// What the main thread does while Agents, Branches, Pull requests and a pull request's own page are used, on made-up
+/// What the main thread does while Agents, Branches, Pull requests, a pull request's own page and Background tasks are used, on made-up
 /// data in the whole window frame. The window is on the screen but not to be seen, lets every click through and never takes the focus.
-/// `AINotch --pages-live-bench [agents|branches|chats|pull-requests|own-page] [--size 980x620] [--light] [--drawn]`;
+/// `AINotch --pages-live-bench [agents|branches|chats|pull-requests|own-page|tasks] [--size 980x620] [--light] [--drawn]`;
 /// how to read the lines: Kit/DashTurns.swift. Measure with a release build.
 @MainActor enum PagesLiveBench {
     nonisolated static func runIfAsked(_ arguments: [String]) {
@@ -32,7 +32,7 @@ import SwiftUI
         @ViewBuilder let page: () -> Page
         var body: some View {
             DashShell {
-                DashBar(pane: pane, counts: .sample, week: .sample, isBig: $0, prompt: DashBarWords.prompt(pane), query: $way.query, pick: { _ in }) {
+                DashBar(pane: pane, counts: .sample, width: $0, prompt: DashBarWords.prompt(pane), query: $way.query, pick: { _ in }) {
                     if pane == .agents { AgentsLookSwitch(look: $way.look) }
                 }
             } page: { page().padding(.top, DK.bar) }
@@ -57,7 +57,7 @@ import SwiftUI
         PagesLiveCheck.begin()
         let sides = DashRender.option("--size", arguments).map { $0.split(separator: "x").compactMap { Double($0) } } ?? [], size = sides.count == 2 ? CGSize(width: sides[0], height: sides[1]) : CGSize(width: 1440, height: 900)
         let parts: [(String, () -> Void)] = [("agents", { agents(size, arguments) }), ("branches", { branches(size, arguments) }), ("chats", { chats(size, arguments) }),
-                                             ("pull-requests", { requests(size, arguments) }), ("own-page", { ownPage(size, arguments) })]
+                                             ("pull-requests", { requests(size, arguments) }), ("own-page", { ownPage(size, arguments) }), ("tasks", { tasks(size, arguments) })]
         let asked = parts.filter { arguments.contains($0.0) }
         print("pages-live-bench \(Int(size.width))x\(Int(size.height)), one frame of a 120 Hz screen is 8.3 ms")
         for (_, go) in asked.isEmpty ? parts : asked { go() }
@@ -83,9 +83,9 @@ import SwiftUI
         /// The pointer, from the window's top left corner.
         func point(_ x: Double, _ y: Double) {
             let p = NSPoint(x: x, y: stage.size.height - y)
-            stage.window.pointer = p
+            stage.window.acceptsMouseMovedEvents = true; stage.window.pointer = p
             guard let e = NSEvent.mouseEvent(with: .mouseMoved, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: stage.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return }
-            stage.window.contentView?.mouseMoved(with: e)
+            stage.window.sendEvent(e)
             if let band = stage.band { band.mouseMoved(with: e) }
         }
         func along(_ what: String, from a: CGPoint, to b: CGPoint) {
@@ -212,6 +212,35 @@ import SwiftUI
             b.go("\(name) closed", 0.7) { way.ui.mode = .overview }
         }
         b.rest("at rest")
+        b.end()
+    }
+
+    private struct Tasks: View {
+        @ObservedObject var feed: TasksPageFeed
+        @State private var filter = TasksFilter.all
+        @State private var sort = TasksSort.active
+        var body: some View { TasksBoard(state: feed.state, filter: $filter, sort: $sort, actions: TasksActions(hold: feed.actions.hold)).onChange(of: filter) { show() }.onChange(of: sort) { show() } }
+        private func show() { feed.show(filter: filter, sort: sort, query: "") }
+    }
+    /// Forty chats with ten tasks each. A scan comes every three seconds while the page is seen, as the app does it.
+    private static func tasks(_ size: CGSize, _ arguments: [String]) {
+        let feed = TasksPageFeed(), way = Way()
+        feed.take(TasksPageFixture.many())
+        let b = Bench("Background tasks, 404", Root(pane: .tasks, way: way) { Tasks(feed: feed) }, size, arguments, turns: turns), at = TasksPlace(PageRoom(size), isWhole: false)
+        b.along("the pointer over the houses", from: CGPoint(x: 30, y: Double(at.floor) - 14), to: CGPoint(x: size.width - 30, y: Double(at.floor) - 14))
+        b.along("the pointer over the rows", from: CGPoint(x: 300, y: Double(at.ground) + 80), to: CGPoint(x: 300, y: size.height - 50))
+        b.scroll()
+        b.each("ten scans", Array(1...10), 0.3) { feed.take(TasksPageFixture.many(turn: $0)) }
+        b.go("search", 0.8) { feed.show(filter: .all, sort: .active, query: "parcel") }
+        b.go("search ends", 0.8) { feed.show(filter: .all, sort: .active, query: "") }
+        b.go("only the ended ones", 0.8) { feed.show(filter: .ended, sort: .active, query: "") }
+        b.go("all again", 0.8) { feed.show(filter: .all, sort: .active, query: "") }
+        b.rest("at rest")
+        // As in the app: a scan every three seconds.
+        turns.clear()
+        let used = DashTurns.used()
+        for turn in 11...14 { feed.take(TasksPageFixture.many(turn: turn)); Stage.spin(3) }
+        print(String(format: "Background tasks, 404, with a scan every 3 s: processor %.2f%% of one core", (DashTurns.used() - used) / 12 * 100))
         b.end()
     }
 }

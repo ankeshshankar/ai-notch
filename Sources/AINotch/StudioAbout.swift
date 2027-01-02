@@ -69,14 +69,8 @@ enum StudioAbout {
 
     // MARK: the menu
 
-    static let pages: [(title: String, panel: String)] = [
-        ("Agents", NotchController.agentsPanel), ("Pull requests", NotchController.pullRequestsPanel), ("Board", NotchController.boardPanel),
-        ("Usage", "Usage"), ("Code", "Code"), ("Background tasks", NotchController.commandsPanel), ("Machine", NotchController.machinePanel),
-        ("VPN", NotchController.vpnPanel), ("Production", NotchController.prodPanel)]
-
-    /// A page whose feature is off in Setup would open empty, so it is not offered.
-    static func menu(off: Set<String>, isPinned: Bool) -> [StudioMenuItem] {
-        pages.filter { !off.contains($0.panel) }.map { StudioMenuItem(id: $0.panel, title: $0.title) }
-            + [.init(id: "pin", title: isPinned ? "Unpin" : "Pin open"), .init(id: "setup", title: "Setup"), .init(id: "quit", title: "Quit AI Notch")]
+    /// What has no page on the dashboard. VPN off in Setup would open empty, so it is not offered.
+    static func menu(hasVPN: Bool) -> [StudioMenuItem] {
+        (hasVPN ? [.init(id: "vpn", title: "VPN")] : []) + [.init(id: "setup", title: "Setup"), .init(id: "quit", title: "Quit AI Notch")]
     }
 }

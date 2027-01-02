@@ -18,6 +18,8 @@ enum PullRequestsCheck {
         merged(expect)
         street(expect, now)
         sight(expect)
+        opens(expect)
+        looked(expect, now)
         print("pull requests page: \(checks - failures)/\(checks) passed")
         return failures == 0 ? 0 : 1
     }
@@ -302,5 +304,121 @@ enum PullRequestsCheck {
             let wide = scrolls(host).filter { ($0.documentView?.frame.width ?? 0) > $0.frame.width + 1 }
             expect(!scrolls(host).isEmpty && wide.isEmpty, "long names at \(Int(size.width)): nothing wider than its panel")
         }
+    }
+
+    // MARK: Where one opens, and what was seen
+
+    /// The app's one way to a pull request, with a browser and a dashboard that only count.
+    private static func opens(_ expect: (Bool, String) -> Void) {
+        let controller = PRReviewWindowController.shared, reviews = ReviewStore(), was = (controller.browse, controller.showPane)
+        var sites: [String] = [], panes = 0
+        controller.browse = { sites.append($0.absoluteString) }; controller.showPane = { panes += 1 }
+        defer { (controller.browse, controller.showPane) = was; controller.reviews = nil }
+        reviews.loadFixtures()
+        controller.reviews = reviews
+        // The made-up repository has no clone on any Mac.
+        for id in [reviews.mine[0].id, reviews.toReview[0].id] {
+            sites = []; panes = 0
+            controller.openPullRequest(id: id)
+            expect(sites.count == 1 && sites.first?.hasPrefix("https://bitbucket.org/") == true && sites.first?.hasSuffix(id.split(separator: "#").last.map { "/\($0)" } ?? "-") == true, "no clone: \(id) opens on Bitbucket: \(sites)")
+            expect(panes == 0 && !controller.isOpening && controller.model?.notListed == nil, "no clone: \(id) opens no page that says it is gone")
+        }
+        // One the app does not hold any more is said to be gone, as before.
+        sites = []
+        controller.openPullRequest(id: "ws/app#99999")
+        expect(sites.isEmpty && panes == 1 && controller.model?.notListed == "ws/app#99999", "one that is merged or declined: the page says so")
+        controller.didOpen()
+
+        let acts = PullRequestsActions(), away = PullRequestsMenu(id: "a", isMuted: false, isOnBitbucket: true, actions: acts), here = PullRequestsMenu(id: "a", isMuted: true, isOnBitbucket: false, actions: acts)
+        expect(away.word == "Mute notifications" && away.note.contains("Bitbucket") && here.word == "Unmute notifications" && !here.note.contains("Bitbucket"), "a row's menu: its words, and where it opens")
+        muted(expect)
+    }
+
+    /// A muted one shows it, on every kind of row and on its own page, and VoiceOver says it.
+    private static func muted(_ expect: (Bool, String) -> Void) {
+        let state = PullRequestsFixture.state("normal"), d = state.data, acts = PullRequestsActions(), look = PullRequestsLook()
+        func menu(_ id: String, _ isMuted: Bool) -> PullRequestsMenu { PullRequestsMenu(id: id, isMuted: isMuted, isOnBitbucket: false, actions: acts) }
+        func picture(_ view: some View) -> Data? {
+            let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark).frame(width: 340, height: 120))
+            host.frame = CGRect(x: 0, y: 0, width: 340, height: 120)
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            return rep.tiffRepresentation
+        }
+        func differ(_ what: String, _ make: (Bool) -> some View) {
+            let on = picture(make(true)), off = picture(make(false))
+            expect(on != nil && on != off && off == picture(make(false)), "\(what): a muted one looks muted")
+        }
+        if let f = d.failed.first { differ("a failed row") { PullRequestsFailedRow(f: f, width: 320, isBig: true, look: look, over: { _ in }, actions: acts, menu: menu(f.id, $0)) } }
+        if let r = d.review.first { differ("a row to review") { PullRequestsReviewRow(item: r, change: nil, width: 320, isBig: true, isFull: false, look: look, over: { _ in }, open: {}, again: {}, menu: menu(r.id, $0)) } }
+        if let r = d.inReview.first { differ("a row that waits") { PullRequestsWaitingRow(r: r, width: 320, isBig: true, look: look, over: { _ in }, reminders: .shared, more: menu(r.id, $0), open: {}) } }
+        var page = PullRequestDetailFixture.shown("muted").state
+        expect(page.menu.muted == true, "the made-up pull request is muted")
+        differ("its own page") { on in page.menu.muted = on; return PRDetailWords(state: page, listed: true, width: 320, isBig: true, actions: PullRequestDetailActions()) }
+        expect(menu("a", true).said("T, backend. Approved.") == "T, backend. Approved. Muted" && menu("a", false).said("T.") == "T." && menu("a", true).note.contains("Muted"), "VoiceOver and the help say it")
+    }
+
+    /// New comments count as seen only where they were on show. The page itself says what that is, also when it opens on one.
+    private static func looked(_ expect: (Bool, String) -> Void, _ now: Double) {
+        let prs = (1...3).map { PullRequestsFixture.pr($0, "T\($0)", "backend", mine: true, openedHours: 1, comments: $0 == 3 ? 0 : 2, now: now) }, a = prs[0].id, b = prs[1].id, page = UUID(), next = UUID()
+        func seen(_ steps: (inout ReviewLook) -> Void) -> [String] { var l = ReviewLook(); steps(&l); return l.turn(false) }
+        expect(seen { $0.shows(.list, by: page); _ = $0.turn(true); $0.sees(a, true); $0.sees(b, true); $0.note(prs) } == [a, b], "the list: the new comments of the rows on screen")
+        expect(seen { $0.shows(.list, by: page); _ = $0.turn(true); $0.sees(a, true); $0.note(prs) } == [a], "one in a folded list, or further down, was not seen")
+        expect(seen { $0.shows(.list, by: page); _ = $0.turn(true); $0.sees(a, true); $0.note(prs); $0.sees(a, false); $0.sees(b, true); $0.note(prs) } == [a, b], "scrolled past one and on to the next: both were seen")
+        expect(seen { $0.shows(.list, by: page); _ = $0.turn(true); $0.sees(a, true); $0.sees(a, false); $0.note(prs) }.isEmpty, "a row that left the screen before its comments came was not seen with them")
+        expect(seen { _ = $0.turn(true); $0.note(prs); $0.shows(.one(b), by: page); $0.note(prs) } == [b], "one on its own page: that one's comments alone")
+        expect(seen { _ = $0.turn(true); $0.shows(.one(a), by: page); $0.note(prs); $0.shows(.one(b), by: page); $0.note(prs) } == [a, b], "the next one on its page: both were seen")
+        expect(seen { _ = $0.turn(true); $0.note(prs) }.isEmpty && seen { $0.shows(.list, by: page); $0.note(prs) }.isEmpty, "before the page is there, or with the window closed, nothing was seen")
+        expect(seen { _ = $0.turn(true); $0.shows(.one(a), by: page); $0.shows(.one(b), by: next); $0.shows(nil, by: page); $0.note(prs) } == [b], "a page on its way out takes nothing from the next one")
+        expect(seen { _ = $0.turn(true); $0.shows(.list, by: page); $0.shows(nil, by: page); $0.note(prs) }.isEmpty, "a page that is gone shows nothing")
+
+        // The real page: opened from another tab on one pull request, then back at its list.
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let controller = PRReviewWindowController.shared, reviews = ReviewStore(), list = PRListSource(), pane = controller.showPane
+        defer { controller.showPane = pane; controller.reviews = nil }
+        controller.showPane = {}
+        list.mine = prs
+        controller.reviews = reviews
+        controller.adopt(PRReviewWindowModel(store: reviews.autoReview, list: list, defaults: UserDefaults(suiteName: "ai-notch.pull-requests-check") ?? .standard))
+        let board = ReleaseBoardStore(fixture: true), model = ReleaseBoardModel(board: board, sessions: nil, builds: nil, reviews: reviews, prod: nil, fixture: true)
+        func open() -> NSWindow {
+            let window = NSWindow(contentRect: CGRect(x: -30000, y: -30000, width: 1232, height: 848), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: PullRequestsPage(model: model, board: board).frame(width: 1232, height: 848))
+            window.orderBack(nil)
+            for _ in 0..<12 { window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+            return window
+        }
+        func close(_ window: NSWindow) { window.contentView = NSView(); window.orderOut(nil); RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        // Which rows the list says are on screen.
+        func rows(_ name: String) -> (on: Set<String>, all: PullRequestsData) {
+            let state = PullRequestsFixture.state(name, now: now)
+            var on: Set<String> = []
+            let window = NSWindow(contentRect: CGRect(x: -30000, y: -30000, width: 1232, height: 848), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: PullRequestsBoard(state: state, actions: PullRequestsActions(sees: { if $1 { on.insert($0) } else { on.remove($0) } })).frame(width: 1232, height: 848))
+            window.orderBack(nil)
+            for _ in 0..<12 { window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+            let seen = on
+            close(window)
+            return (seen, state.data)
+        }
+        let normal = rows("normal"), inLists = Set(normal.all.failed.map(\.id) + normal.all.review.map(\.id) + (normal.all.inReview + normal.all.fixing).map(\.id)), folded = Set(((normal.all.requests?.rows ?? []) + (normal.all.rest?.rows ?? [])).map(\.id))
+        expect(!folded.isEmpty && normal.on.isSubset(of: inLists) && normal.on.isSuperset(of: normal.all.failed.map(\.id) + normal.all.review.map(\.id)), "the list says what is on screen, and nothing of its folded lists: \(normal.on.sorted()), folded \(folded.sorted())")
+        let many = rows("many"), total = many.all.failed.count + many.all.review.count + many.all.inReview.count
+        expect(!many.on.isEmpty && many.on.count * 3 < total, "a long list: the rows further down are not on screen (\(many.on.count) of \(total))")
+
+        controller.openPullRequest(id: b)
+        var window = open()
+        expect(reviews.look.page == .one(b) && !controller.isOpening, "asked for one from another tab: the page opens on it, not on its list: \(String(describing: reviews.look.page))")
+        controller.model?.select(a)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1)); window.contentView?.layoutSubtreeIfNeeded()
+        expect(reviews.look.page == .one(a), "another one on the page: \(String(describing: reviews.look.page))")
+        close(window)
+        expect(reviews.look.page == nil, "the page is gone: \(String(describing: reviews.look.page))")
+        window = open()
+        expect(reviews.look.page == .list, "the tab itself opens the list: \(String(describing: reviews.look.page))")
+        close(window)
     }
 }

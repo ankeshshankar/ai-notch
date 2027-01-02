@@ -19,7 +19,7 @@ struct PullRequestsStreet {
     @MainActor init(_ s: PullRequestsState, room: PageRoom) {
         let d = s.data, isBig = room.isBig, isEmpty = Self.isEmpty(s)
         // Without a list under it the picture has the whole window.
-        let quay = isEmpty ? (room.h * 0.76).rounded() : room.pick(432, 300) + room.extra
+        let quay = isEmpty ? (room.h * 0.76).rounded() : room.pick(418, 286) + room.extra
         size = BandSize(width: Double(room.w), isBig: isBig, quay: Double(quay - DK.bar), foot: Double(quay + room.pick(40, 30) - DK.bar), window: Double(room.h))
         let gap = room.pick(40, 22), shares: [CGFloat] = isBig ? [452, 232, 318, 230] : [310, 168, 226, 166], free = room.w - 2 * room.pad - 3 * gap
         var x = room.pad

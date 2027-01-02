@@ -59,6 +59,8 @@ struct StudioActions {
     var dashboard: () -> Void = {}
     /// A click on something in the room, on a notice, on a line of the menu.
     var go: (StudioSpot) -> Void = { _ in }
+    /// The agents that have no place in the room.
+    var crew: () -> Void = {}
     var notice: (String) -> Void = { _ in }
     var choose: (String) -> Void = { _ in }
     /// VoiceOver pressed the closed notch.

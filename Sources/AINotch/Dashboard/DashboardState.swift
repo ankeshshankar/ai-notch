@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The tabs along the top of the window, in order (Command-1 to Command-7).
+/// The tabs along the top of the window, in order (Command-1 to Command-9, then Command-0).
 enum DashTab: String, CaseIterable, Identifiable, Hashable {
-    case today, agents, pullRequests, releases, production, issues, usage
+    case today, agents, pullRequests, releases, production, issues, usage, tasks, code, machine
     var id: String { rawValue }
 
     var title: String {
@@ -15,7 +15,16 @@ enum DashTab: String, CaseIterable, Identifiable, Hashable {
         case .production: "Production"
         case .issues: "Issues"
         case .usage: "Usage"
+        case .tasks: "Tasks"
+        case .code: "Code"
+        case .machine: "Machine"
         }
+    }
+    /// Its key with Command; the tenth has 0.
+    var key: String { "\(((Self.allCases.firstIndex(of: self) ?? 0) + 1) % 10)" }
+    init?(key: String) {
+        guard let tab = Self.allCases.first(where: { $0.key == key }) else { return nil }
+        self = tab
     }
     /// The pages a tab holds; the first is the one it opens on.
     var panes: [DashPane] {
@@ -27,6 +36,9 @@ enum DashTab: String, CaseIterable, Identifiable, Hashable {
         case .production: [.production]
         case .issues: [.linear]
         case .usage: [.usage]
+        case .tasks: [.tasks]
+        case .code: [.code]
+        case .machine: [.machine]
         }
     }
 }
@@ -34,7 +46,7 @@ enum DashTab: String, CaseIterable, Identifiable, Hashable {
 /// One page of the window. `rawValue` is its name on the command line (`--show-dashboard <name>`, `--pane <name>`);
 /// `init(rawValue:)` also takes every earlier name and every tab's name, so old links open the right tab.
 enum DashPane: RawRepresentable, CaseIterable, Identifiable, Hashable {
-    case today, agents, pullRequests, builds, health, production, linear, usage
+    case today, agents, pullRequests, builds, health, production, linear, usage, tasks, code, machine
 
     var rawValue: String {
         switch self {
@@ -46,6 +58,9 @@ enum DashPane: RawRepresentable, CaseIterable, Identifiable, Hashable {
         case .production: "production"
         case .linear: "linear"
         case .usage: "usage"
+        case .tasks: "tasks"
+        case .code: "code"
+        case .machine: "machine"
         }
     }
 
@@ -58,6 +73,7 @@ enum DashPane: RawRepresentable, CaseIterable, Identifiable, Hashable {
         case "releases": self = .builds
         case "alerts", "app", "prod": self = .production
         case "issues": self = .linear
+        case "background", "commands", "background tasks": self = .tasks
         default: return nil
         }
     }
@@ -71,6 +87,9 @@ enum DashPane: RawRepresentable, CaseIterable, Identifiable, Hashable {
         case .today: "Today"
         case .agents: "Agents"
         case .usage: "Usage"
+        case .tasks: "Background tasks"
+        case .code: "Code"
+        case .machine: "Machine"
         case .pullRequests: "Pull requests"
         case .linear: "Linear"
         case .builds: "Releases"
@@ -111,6 +130,17 @@ func dashAgo(_ time: Double, now: Double) -> String {
 extension DashPane {
     /// The page whose figures follow the time range; the menu hides it on the others.
     var usesRange: Bool { self == .production }
+
+    /// Where Setup opens from this page; nil is Setup's own first page.
+    var setup: SetupPage? {
+        switch self {
+        case .tasks, .machine: .machine
+        case .production: .production
+        case .pullRequests: .pullRequests
+        case .usage: .accounts
+        case .today, .agents, .builds, .health, .linear, .code: nil
+        }
+    }
 }
 
 /// What the dashboard window shows right now. Pages read it from the environment; the menu
@@ -126,6 +156,10 @@ final class DashboardState: ObservableObject {
     @Published var range: DashRange = .day
     /// The window can be seen. Hidden, covered or minimised, a page stops its clock and its reads.
     @Published var visible = false
+    /// Kept in front of other apps' windows, on one desktop (DashPin.swift). The controller holds the choice.
+    @Published var isPinned = false
+    var onPin: () -> Void = {}
+    var onSetup: () -> Void = {}
     /// The page each tab was left on.
     private var lastPane: [DashTab: DashPane] = [:]
     var tab: DashTab {

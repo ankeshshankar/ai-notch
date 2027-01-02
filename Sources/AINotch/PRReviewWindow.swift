@@ -8,7 +8,7 @@ extension Notification.Name { static let launchPROpened = Notification.Name("inf
 
 // The pull-request review window: the PRs I review on the left, the selected one on the right
 // with its header and actions, the review's chat, the suggested comment cards and the composer.
-// It opens from a row of the notch's PRs panel. Nothing is posted, approved or requested from
+// It opens from a pull request on the dashboard. Nothing is posted, approved or requested from
 // here without a click and a confirm that says what will be sent.
 
 @MainActor
@@ -70,6 +70,8 @@ final class PRReviewWindowModel: ObservableObject {
     /// The manual Refresh (nil in a preview on fixtures): its state and the read.
     var refresh: PRRefreshState?
     var refreshAction: ((String?) -> Void)?
+    /// Every pull request the app holds, for muting one and its merge checks (nil in a preview on fixtures).
+    weak var reviews: ReviewStore?
     /// Every pull request the shared rule (`WorkCounts`) counts as needing me, with the ones this list cannot open. The app
     /// gives the stores' own; without them it is worked out from this list alone.
     var liveNeeds: ((Double) -> [PullRequest])?
@@ -260,9 +262,31 @@ final class PRReviewWindowController {
     private(set) var model: PRReviewWindowModel?
     private var cancellable: AnyCancellable?
 
+    /// The dashboard was asked for one pull request and its page has not come on show yet: a page that is only being made
+    /// cannot hear `.launchPROpened`.
+    private(set) var isOpening = false
+    /// How a page on Bitbucket is opened, and the dashboard's own (a check puts others in their place).
+    var browse: (URL) -> Void = { SafeLink.open($0, for: .bitbucket) }
+    var showPane: () -> Void = {
+        let dashboard = DashboardController.shared
+        dashboard.show(pane: .pullRequests)
+        // An open dashboard keeps its pane on show; move it here.
+        dashboard.state.pane = .pullRequests
+    }
+
+    /// Where one pull request opens. Its page here needs a clone of the repository on this Mac; one without a clone opens on
+    /// Bitbucket. One that is not in the lists any more has no page either way, and the dashboard says so.
+    enum Place: Equatable { case page, bitbucket(URL) }
+    static func place(of id: String?, in held: [PullRequest]) -> Place {
+        guard let pr = held.first(where: { $0.id == id }), !hasPage(pr), let url = pr.url else { return .page }
+        return .bitbucket(url)
+    }
+    static func hasPage(_ pr: PullRequest) -> Bool { PRReviewStore.supports(pr) || PRReviewStore.supportsOwn(pr) }
+
     /// Opens the dashboard on a pull request (or the first one I review).
     func show(_ id: String? = nil, confirm: ReviewAction? = nil) {
         guard let reviews else { return }
+        if case .bitbucket(let url) = Self.place(of: id, in: reviews.mine + reviews.toReview) { return browse(url) }
         let model = ensureModel(reviews)
         if let id, model.list.all.contains(where: { $0.id == id }) {
             model.notListed = nil
@@ -287,12 +311,13 @@ final class PRReviewWindowController {
     func adopt(_ model: PRReviewWindowModel) { self.model = model }
 
     private func route() {
-        let dashboard = DashboardController.shared
-        dashboard.show(pane: .pullRequests)
-        // An open dashboard keeps its pane on show; move it here.
-        dashboard.state.pane = .pullRequests
+        isOpening = true
+        showPane()
         NotificationCenter.default.post(name: .launchPROpened, object: nil)
     }
+
+    /// The page shows the pull request it was asked for.
+    func didOpen() { isOpening = false }
 
     private func makeModel(_ reviews: ReviewStore) -> PRReviewWindowModel {
         let list = PRListSource()
@@ -304,6 +329,7 @@ final class PRReviewWindowController {
         }
         let model = PRReviewWindowModel(store: reviews.autoReview, list: list)
         model.refresh = reviews.refresh
+        model.reviews = reviews
         model.refreshAction = { [weak reviews] repoKey in reviews?.refreshNow(repoKey: repoKey) }
         self.model = model
         return model

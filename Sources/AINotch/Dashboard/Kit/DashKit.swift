@@ -120,8 +120,8 @@ enum DK {
     static let gap: CGFloat = 12
     static func pageSide(_ small: Bool) -> CGFloat { small ? 16 : 20 }
     static func pageBottom(_ small: Bool) -> CGFloat { small ? 16 : 20 }
-    /// What stands over every page: the bar with the pages and the line of the week.
-    static let bar: CGFloat = 78
+    /// What stands over every page: the bar with the pages, and a little air under it.
+    static let bar: CGFloat = 64
     /// The title bar with the window's three buttons, which have their middle 26 points down. Setup has only that.
     static let titleBar: CGFloat = 52
     /// A row of a list.

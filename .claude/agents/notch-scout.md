@@ -15,12 +15,13 @@ You find things in AI Notch (`~/Code/claude-notch`) and report exact file:line. 
 | Hook (every agent event, approvals, statusline wrapper) | `Sources/ai-notch-hook/main.swift` |
 | Shared model: session state, approvals wire, ask rules, limits, widget snapshot | `Sources/NotchCore/*.swift` |
 | Session list: reload every 0.5 s, merge process rows | `SessionStore.swift`, `AgentWatcher.swift`, `ProcessList.swift`, `OpenCode.swift` |
-| Window and UI | `NotchPanel.swift`, `NotchView.swift`, `StatusStrip.swift`, `NotchEffects.swift`, `LayerAnimations.swift` |
+| Notch window and UI | `NotchPanel.swift`, `NotchView.swift`, `NotchPage.swift`, `Studio*.swift` (the scene and its speech), `LayerAnimations.swift` |
+| Dashboard | `Dashboard/DashboardWindow.swift`, `Dashboard/DashboardRoot.swift`, `Dashboard/Today`, `Dashboard/Pages` |
 | Approvals socket | `ApprovalCenter.swift`, `NotchCore/Approvals.swift`, `NotchCore/AskRules.swift`, `Hotkeys.swift` |
 | Usage, cost, lines | `UsageScanner.swift` (ledger, Anthropic prices), `PriceBook.swift`, `GitStats.swift`, `UsageProbe.swift` |
 | Setup (writes agents' hook settings) | `Setup.swift`, `SetupWindow.swift`, `OrderedJSON.swift` |
-| Builds | `Builds.swift`, `BuildsConfig.swift`, `BuildStore.swift`, `BuildViews.swift`, `EASBuilds.swift`, `BitbucketPipelines.swift` |
-| Pull requests | `PullRequests.swift`, `PullRequestSource.swift`, `ReviewStore.swift`, `PullRequestViews.swift`, `BitbucketClient.swift` |
+| Builds | `Builds.swift`, `BuildsConfig.swift`, `BuildStore.swift`, `EASBuilds.swift`, `BitbucketPipelines.swift` |
+| Pull requests | `PullRequests.swift`, `PullRequestSource.swift`, `ReviewStore.swift`, `PRReview*.swift`, `Dashboard/Pages/PullRequest*.swift`, `BitbucketClient.swift` |
 | Prod (Datadog) | `Datadog.swift`, `DatadogAuth.swift`, `ProdAlerts.swift`, `ProdStore.swift` |
 | Machine guard | `Machine*.swift` |
 | VPN | `VPN*.swift` (app), `Sources/VPNCore`, `Sources/ai-notch-vpnd` |

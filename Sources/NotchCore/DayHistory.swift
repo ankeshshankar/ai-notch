@@ -63,11 +63,15 @@ public struct DayLane: Codable, Sendable, Equatable, Identifiable {
     public var waitsAreComplete: Bool
     /// Oldest first.
     public var requests: [DayRequest]
+    /// Another chat or a script started it, not you; which chat, when that is known.
+    public var isAutomatic: Bool
+    public var parent: String?
 
     public init(id: String, title: String, repository: String? = nil, waitsAreComplete: Bool = true,
-                requests: [DayRequest]) {
+                requests: [DayRequest], isAutomatic: Bool = false, parent: String? = nil) {
         self.id = id; self.title = title; self.repository = repository
         self.waitsAreComplete = waitsAreComplete; self.requests = requests
+        self.isAutomatic = isAutomatic; self.parent = parent
     }
 }
 

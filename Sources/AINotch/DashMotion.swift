@@ -29,21 +29,9 @@ private struct DashArrive: ViewModifier {
     }
 }
 
-private struct DashSymbolBounce<V: Equatable>: ViewModifier {
-    let value: V
-    @Environment(\.accessibilityReduceMotion) private var reduce
-
-    func body(content: Content) -> some View {
-        if reduce { content } else { content.symbolEffect(.bounce, value: value) }
-    }
-}
-
 extension View {
     /// Comes into its place once, when it is first shown.
     func dashArrive() -> some View { modifier(DashArrive()) }
-
-    /// A symbol that bounces once when `value` changes (a new alert, a finished run).
-    func dashBounce<V: Equatable>(on value: V) -> some View { modifier(DashSymbolBounce(value: value)) }
 }
 
 /// A spinner: a rotating arc on a CAShapeLayer, run by the render server at no more than 30 fps.

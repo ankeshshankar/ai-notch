@@ -12,8 +12,8 @@ final class StudioStage: NSView {
     let studio: StudioView
     private unowned let controller: NotchController
     let stores: Stores
-    /// A page of the menu over the room, and how tall each was, so it opens at its size.
-    private var page: (view: ClickThroughHostingView<AnyView>, panel: String)?, heights: [String: Double] = [:]
+    /// The VPN page over the room, and how tall it was, so it opens at its size.
+    private var page: ClickThroughHostingView<AnyView>?, pageHeight = 220.0
     private var leaving: DispatchWorkItem?
     /// Finished chats that were opened from here, by when they finished: they only rest now.
     private var seen: [String: Double] = [:]
@@ -49,7 +49,7 @@ final class StudioStage: NSView {
         studio.onShape = { [weak self] rect in self?.controller.shapeRect = rect }
         studio.onReady = { [weak self] in self?.busyUntil = 0; self?.refresh() }
         studio.actions = StudioActions(act: { [weak self] in self?.act($0, $1) }, pick: { [weak self] in self?.pick($0, $1) }, turn: { [weak self] in self?.turn($0) },
-                                       dashboard: { [weak self] in self?.showDashboard() }, go: { [weak self] in self?.go($0) }, notice: { [weak self] in self?.open(notice: $0) }, choose: { [weak self] in self?.choose($0) }, open: { [weak self] in self?.controller.open() })
+                                       dashboard: { [weak self] in self?.showDashboard() }, go: { [weak self] in self?.go($0) }, crew: { [weak self] in self?.leave(to: .agents) }, notice: { [weak self] in self?.open(notice: $0) }, choose: { [weak self] in self?.choose($0) }, open: { [weak self] in self?.controller.open() })
         look = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] app, _ in
             MainActor.assumeIsolated { self?.studio.setLight(app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua) }
         }
@@ -72,7 +72,7 @@ final class StudioStage: NSView {
 
     // MARK: told by the controller
 
-    /// It opened, closed, or another panel is on show.
+    /// It opened, closed, or its page came or went.
     func follow() {
         if controller.isExpanded, history == nil, made == nil {
             let days = stores.sessions.dayHistory
@@ -91,11 +91,11 @@ final class StudioStage: NSView {
         studio.react(id, mood)
     }
 
-    /// Esc: what lies on top goes first, the menu, then a page. False when there is only the room.
+    /// Esc: what lies on top goes first, the menu, then the page. False when there is only the room.
     func back() -> Bool {
         if studio.over.isMenuOpen { studio.setMenu(false); return true }
-        guard controller.openPanel != nil else { return false }
-        controller.openPanel = nil
+        guard controller.isVPNOpen else { return false }
+        controller.isVPNOpen = false
         return true
     }
     /// ← and →: the arrows on the board.
@@ -128,15 +128,15 @@ final class StudioStage: NSView {
                 self.controller.dismiss()
             case ("why", .stuck(let stops)): self.controller.dismiss(); AgentsAim.open(stops)
             case ("hide", _): HiddenFailures.shared.hide(need); self.controller.stay()
-            case ("log", .failure(let work)): if let url = work.url { self.controller.collapse(); NSWorkspace.shared.open(url) }
+            case ("log", .failure(let work)): if let url = work.url { self.controller.dismiss(); NSWorkspace.shared.open(url) }
             case ("send", .failure(let work)):
                 guard let id = work.session else { return }
                 self.stores.reviews.sessionLinks.handOver(work.mark, to: id)
                 self.answered(item.id, action.mood)
-            case ("alert", .production(let alert)): self.controller.collapse(); ProductionAim.open(alert.first)
-            case ("datadog", .production): self.controller.collapse(); self.stores.prod.open()
+            case ("alert", .production(let alert)): self.controller.dismiss(); ProductionAim.open(alert.first)
+            case ("datadog", .production): self.controller.dismiss(); self.stores.prod.open()
             case ("snooze", .production): self.stores.prod.snooze(); self.controller.stay()
-            case ("remind", .reminder(let due)): self.controller.collapse(); Reminders.shared.act(.open, due.reminder)
+            case ("remind", .reminder(let due)): self.controller.dismiss(); Reminders.shared.act(.open, due.reminder)
             case ("later", .reminder(let due)): self.controller.dismiss(); Reminders.shared.act(.later, due.reminder)
             case ("done", .reminder(let due)): self.controller.dismiss(); Reminders.shared.act(.done, due.reminder)
             default: break
@@ -178,14 +178,14 @@ final class StudioStage: NSView {
         turnedAt = Date().timeIntervalSince1970
         refresh()
     }
-    private func heard(_ ask: NotchQueue.Ask) {
+    private func heard(_ ask: NotchAsk) {
         guard !stores.sessions.approvals.pending.contains(where: { $0.id == ask.pending.id }) else { return }
         controller.stay()
         answered("ask:\(ask.pending.id)", .glad)
     }
     private func jump(_ id: String) {
         guard let session = stores.sessions.sessions.first(where: { $0.id == id }) else { return }
-        controller.collapse()
+        controller.dismiss()
         Jump.to(session)
     }
     /// A preview's made-up item: done with.
@@ -259,8 +259,8 @@ final class StudioStage: NSView {
         let limits = shownLimits(store.claudeLimits), five = current(limits?.fiveHour, now: now)?.usedPercent, week = current(limits?.weekly, now: now)?.usedPercent
         scene.week = 1 - min(100, week ?? 0) / 100
         if let five, NotchFooter.limit(fiveHour: five, weekly: week)?.percent == five, five != week { scene.fiveHours = 1 - min(100, five) / 100 }
-        scene.background = CommandsStore.shared.runningTotal(sessions: store.listed)
-        scene.sky = .at(Date(timeIntervalSince1970: now))
+        scene.background = store.runningTasks
+        scene.sky = StudioFixture.sky ?? .at(Date(timeIntervalSince1970: now))
         return scene
     }
     /// An agent changes its tool many times a minute; its hands keep one for a few seconds.
@@ -315,17 +315,12 @@ final class StudioStage: NSView {
         out.reel = StudioAbout.reel(scene.background, names: tasks.reduce(into: []) { if !$0.contains($1) { $0.append($1) } })
         let ended = s.sessions.listed.filter { $0.phase == .idle && !$0.isFailed }.compactMap { chat in chat.finishedAt.map { (name: s.sessions.title(of: chat), finishedAt: $0) } }
         out.host = StudioAbout.host(needs: needs.count, working: s.sessions.listed.filter { $0.phase == .working }.count, hasAlert: scene.frontItem?.id == "production", quiet: NotchNow.quietLine(ended, now: now))
-        out.notices = NotchNow.notices(builds: s.builds, machine: s.machine, vpn: s.vpn).map { StudioNotice(id: $0.id, text: $0.text, isCalm: $0.tone == .quiet) }
-        var off: Set<String> = []
-        if !s.machine.isOn { off.insert(NotchController.machinePanel) }
-        if !s.vpn.isOn { off.insert(NotchController.vpnPanel) }
-        if !prod.isOn { off.insert(NotchController.prodPanel) }
-        if !s.reviews.isOn { off.insert(NotchController.pullRequestsPanel) }
-        out.menu = StudioAbout.menu(off: off, isPinned: controller.isPinned)
+        out.notices = NotchNow.notices(builds: s.builds, machine: s.machine, vpn: s.vpn).map { StudioNotice(id: $0.id, text: $0.text, isCalm: $0.isCalm) }
+        out.menu = StudioAbout.menu(hasVPN: s.vpn.isOn)
         return out
     }
 
-    /// A click on something in the room.
+    /// A click on something in the room: an agent's question or chat, else the dashboard page it stands for.
     private func go(_ spot: StudioSpot) {
         switch spot {
         case .agent(let id):
@@ -337,28 +332,42 @@ final class StudioStage: NSView {
                 if let s = stores.sessions.sessions.first(where: { $0.id == id }), let end = s.finishedAt { seen[id] = end }
                 jump(id)
             }
-        case .window: controller.openPanel = NotchController.prodPanel
-        case .rail: controller.openPanel = "Usage"
-        case .reel: controller.openPanel = NotchController.commandsPanel
-        case .host: showDashboard()
-        case .words: break
+        case .window, .rail, .reel, .host, .words: if let pane = Self.pane(spot) { leave(to: pane) }
         }
     }
-    private func showDashboard() { controller.collapse(); DashboardController.shared.show() }
+    /// The dashboard page a thing in the room stands for.
+    static func pane(_ spot: StudioSpot) -> DashPane? {
+        switch spot {
+        case .window: .production
+        case .rail: .usage
+        case .reel: .tasks
+        case .host: .today
+        case .agent, .words: nil
+        }
+    }
+    /// The notch closes, whatever held it open, and the dashboard opens on that page.
+    private func leave(to pane: DashPane) { controller.dismiss(); DashboardController.shared.show(pane: pane) }
+    private func showDashboard() { controller.dismiss(); DashboardController.shared.show() }
     private func open(notice id: String) {
         switch id {
-        case "vpn": controller.openPanel = NotchController.vpnPanel
-        case "memory": controller.openPanel = NotchController.machinePanel
-        case "review": controller.openPanel = NotchController.agentsPanel
+        case "vpn": controller.isVPNOpen = true
+        case "memory": leave(to: .machine)
+        case "review":
+            // One review is read on its pull request; of several, the page lists them.
+            let runs = NotchReviewRuns.shared.runs
+            guard runs.count == 1, let id = runs[0].prID else { return leave(to: .pullRequests) }
+            controller.dismiss()
+            PRReviewWindowController.shared.openPullRequest(id: id)
+        case "builds": leave(to: .builds)
         default: showDashboard()
         }
     }
     private func choose(_ id: String) {
         switch id {
-        case "pin": controller.togglePin(); refresh()
-        case "setup": controller.collapse(); SetupWindowController.shared.show()
+        case "vpn": controller.isVPNOpen = true
+        case "setup": controller.dismiss(); SetupWindowController.shared.show()
         case "quit": quit()
-        default: controller.openPanel = id
+        default: break
         }
     }
     private func quit() {
@@ -372,11 +381,13 @@ final class StudioStage: NSView {
         if alert.window.runModalAboveNotch({ alert.runModal() }) == .alertFirstButtonReturn { NSApp.terminate(nil) }
     }
 
-    // MARK: pages
+    // MARK: the page
 
-    /// The menu's pages lie over the room. One at a time is laid out, and only while someone can see it.
+    /// VPN lies over the room. It is laid out only while someone can see it.
     private func showPage() {
-        guard controller.isExpanded, let panel = controller.openPanel else {
+        // Switched off in Setup while it was open: there is nothing to show.
+        if controller.isVPNOpen, !stores.vpn.isOn { return controller.isVPNOpen = false }
+        guard controller.isExpanded, controller.isVPNOpen else {
             // On the way shut the page goes with the notch.
             if controller.isExpanded { studio.setPage(nil) }
             guard page != nil, leaving == nil else { return }
@@ -386,26 +397,23 @@ final class StudioStage: NSView {
         }
         leaving?.cancel()
         leaving = nil
-        let g = controller.geometry, top = max(g.notchHeight, 38), wide = min(g.queueWidth, 700)
-        if page?.panel != panel {
+        let g = controller.geometry, top = max(g.notchHeight, 38)
+        if page == nil {
             let s = stores
-            let body = NotchBody(store: s.sessions, approvals: s.sessions.approvals, builds: s.builds, prod: s.prod, machine: s.machine, vpn: s.vpn, reviews: s.reviews, prLinks: s.reviews.sessionLinks,
-                                 controller: controller, openPanel: panel, panelWidth: wide, maxHeight: min(g.maxHeight, 612 - top)) { [weak self] size in
-                DispatchQueue.main.async { self?.pageGrew(panel, size.height + top) }
+            let body = NotchVPNPage(store: s.sessions, approvals: s.sessions.approvals, vpn: s.vpn, needs: { [weak self] in self?.needs ?? [] },
+                                    back: { [weak self] in self?.controller.isVPNOpen = false }, maxHeight: min(g.maxHeight, 612 - top)) { [weak self] height in
+                DispatchQueue.main.async { self?.pageGrew(Double(height + top)) }
             }
-            let root = AnyView(body.animation(Motion.reduce ? nil : .easeOut(duration: 0.18), value: panel).padding(.top, top).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea().environment(\.hoverHub, controller.hover))
-            if page != nil { page!.view.rootView = root; page!.panel = panel } else {
-                let view = ClickThroughHostingView(rootView: root)
-                view.sizingOptions = []
-                view.safeAreaRegions = []
-                page = (view, panel)
-            }
+            let view = ClickThroughHostingView(rootView: AnyView(body.padding(.top, top).frame(width: g.pageWidth).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea().environment(\.hoverHub, controller.hover)))
+            view.sizingOptions = []
+            view.safeAreaRegions = []
+            page = view
         }
-        studio.setPage(page!.view, width: wide, height: heights[panel] ?? 420)
+        studio.setPage(page, width: g.pageWidth, height: pageHeight)
     }
-    private func pageGrew(_ panel: String, _ height: Double) {
-        heights[panel] = height
-        if let page, page.panel == panel, controller.isExpanded, controller.openPanel == panel { studio.setPage(page.view, width: min(controller.geometry.queueWidth, 700), height: height) }
+    private func pageGrew(_ height: Double) {
+        pageHeight = height
+        if let page, controller.isExpanded, controller.isVPNOpen { studio.setPage(page, width: controller.geometry.pageWidth, height: height) }
     }
 }

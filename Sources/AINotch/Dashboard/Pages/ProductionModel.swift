@@ -117,8 +117,6 @@ struct ProductionState: Equatable {
         var open: String
         var url: URL?
         var release: URL?
-        /// An alert or incident: quieting applies to it.
-        var alerts = false
     }
     struct Group: Identifiable, Equatable {
         var id: String { name }
@@ -177,6 +175,11 @@ struct ProductionState: Equatable {
     var last: Mark?
     var releasesKnown = false
     var query = ""
+
+    /// Production is not set up: nothing here can be read.
+    var isOff: Bool { if case .off = monitors { health == .unknown } else { false } }
+    /// The alerts can be quieted for an hour whenever production is on, whatever the page speaks of.
+    var canSnooze: Bool { !isOff && snoozedUntil == nil }
 
     static func rangeWords(_ r: DashRange) -> String {
         switch r { case .week: "last 7 days"; case .month: "last 30 days"; case .hour: "last hour"; case .sixHours: "last 6 hours"; case .day: "last 24 hours" }
@@ -325,7 +328,7 @@ struct ProductionState: Equatable {
         var out = snap.incidents.map { n -> Card in
             let (words, release) = after(n.createdAt)
             return Card(id: "i\(n.id)", tone: .bad, over: "Production\(lately(n.createdAt))", title: n.title, detail: [n.severity.map { "Incident, \($0)." } ?? "Incident.", words].filter { !$0.isEmpty }.joined(separator: " "),
-                        open: "Open the incident", url: DatadogConfig.incidentURL(site: snap.site, incident: n), release: release, alerts: true)
+                        open: "Open the incident", url: DatadogConfig.incidentURL(site: snap.site, incident: n), release: release)
         }
         for status in ["Alert", "Warn"] {
             let some = count.list.filter { $0.status == status }.sorted { ($0.triggeredAt ?? 0) > ($1.triggeredAt ?? 0) }
@@ -333,7 +336,7 @@ struct ProductionState: Equatable {
                 let (words, release) = after(m.triggeredAt), service = Self.service(m)
                 return Card(id: "m\(m.id)", tone: status == "Alert" ? .bad : .look, over: "Production\(lately(m.triggeredAt))", title: m.name,
                             detail: [status == "Warn" ? "A warning, not an alert yet." : "", words, service.map { "Service: \($0)." } ?? "", ProductionLimit.words(m).map { "Limit \($0)." } ?? ""].filter { !$0.isEmpty }.joined(separator: " "),
-                            open: "Open the alert", url: DatadogConfig.monitorURL(site: snap.site, id: m.id), release: release, alerts: true)
+                            open: "Open the alert", url: DatadogConfig.monitorURL(site: snap.site, id: m.id), release: release)
             }
         }
         out += snap.deploys.filter(\.isWorse).map { r in

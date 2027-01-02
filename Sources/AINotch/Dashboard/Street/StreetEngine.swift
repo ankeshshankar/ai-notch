@@ -123,8 +123,8 @@ extension StudioWho.Springs {
 struct StreetSizes: Equatable {
     var isBig: Bool, line: Double, gf: Double, u: Double, top: Double, left: Double, right: Double, need: Double, rest: Double, counter: Double, card: Double, fu: Double, lamp: Double, lh: Double
     var gap: Double, gw: Double, sel: Double, place: [Double], pw: Double, bench: Double, button: Double, least: Double, most: Double
-    static let big = StreetSizes(isBig: true, line: 74, gf: 68, u: 2.4, top: 146, left: 92, right: 262, need: 284, rest: 196, counter: 88, card: 122, fu: 4.6, lamp: 97, lh: 26, gap: 13, gw: 90, sel: 424, place: [30, 558], pw: 500, bench: 10, button: 34, least: 76, most: 168)
-    static let small = StreetSizes(isBig: false, line: 71, gf: 54, u: 1.95, top: 130, left: 78, right: 138, need: 232, rest: 160, counter: 66, card: 104, fu: 3.7, lamp: 84, lh: 19, gap: 9, gw: 62, sel: 338, place: [20, 440], pw: 384, bench: 8.5, button: 32, least: 60, most: 120)
+    static let big = StreetSizes(isBig: true, line: 62, gf: 68, u: 2.4, top: 134, left: 92, right: 262, need: 284, rest: 196, counter: 88, card: 122, fu: 4.6, lamp: 85, lh: 26, gap: 13, gw: 90, sel: 424, place: [30, 558], pw: 500, bench: 10, button: 34, least: 76, most: 168)
+    static let small = StreetSizes(isBig: false, line: 59, gf: 54, u: 1.95, top: 118, left: 78, right: 138, need: 232, rest: 160, counter: 66, card: 104, fu: 3.7, lamp: 72, lh: 19, gap: 9, gw: 62, sel: 338, place: [20, 440], pw: 384, bench: 8.5, button: 32, least: 60, most: 120)
 }
 
 /// Everything that moves on the street: who lives there, what is lit, who comes to the counter. No drawing and no views in here.

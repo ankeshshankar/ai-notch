@@ -262,6 +262,7 @@ enum CursorUsageSelfCheck {
         check("shape: events of the wrong type", CursorEvents.parse(Data(#"{"usageEventsDisplay":"x"}"#.utf8)) == nil)
 
         runCatchUpChecks(check)
+        CursorKeySelfCheck.run(check)
 
         // The cookie: the token's subject (percent-encoded), then the token.
         let claims = Data(#"{"sub":"auth0|user_1"}"#.utf8).base64EncodedString()

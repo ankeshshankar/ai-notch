@@ -16,6 +16,8 @@ final class SetupModel: ObservableObject {
     @Published private(set) var cursor: ItemStatus?
     /// Nil without `~/.codex` or `~/.gemini`: their rows are not shown.
     @Published private(set) var codex: ItemStatus?
+    /// Whether Codex runs the hooks that are in its file: it asks the user first. Nil: not asked yet.
+    @Published private(set) var codexTrust: CodexTrust?
     @Published private(set) var gemini: ItemStatus?
     /// Nil without `~/.config/opencode`.
     @Published private(set) var opencode: ItemStatus?
@@ -67,6 +69,8 @@ final class SetupModel: ObservableObject {
     @Published private(set) var didSetUp = false
     private var probedAt = Date.distantPast
     private var pendingProbe: HookProbe.Run?
+    private var trustAskedAt = Date.distantPast
+    private var isAskingTrust = false
     private var timer: Timer?
 
     var hookBlocked: Bool { probe.map { !$0.runs } ?? false }
@@ -76,7 +80,8 @@ final class SetupModel: ObservableObject {
     }
     /// Hooks in the user's files point at this copy (all of them or some).
     var connected: Bool {
-        [claude, cursor, codex, gemini, opencode].contains { $0 == .done || $0 == .incomplete }
+        let all: [ItemStatus?] = [claude, cursor, codex, gemini, opencode]
+        return all.contains { (status: ItemStatus?) -> Bool in status == .done || status == .incomplete }
     }
     var unquarantineCommand: String { HookProbe.unquarantineCommand(location.bundle) }
 
@@ -95,6 +100,7 @@ final class SetupModel: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        AccountStore.shared.setupShows(false)
         didSetUp = false
     }
 
@@ -129,6 +135,28 @@ final class SetupModel: ObservableObject {
             set(\.machineNotify, machine.notifyCritical)
         }
         Notifier.shared.permission { [weak self] status in self?.set(\.notifications, status) }
+        AccountStore.shared.setupShows(page == .accounts)
+        askCodex()
+    }
+
+    /// Asks Codex whether it runs the hooks, off the main thread, while General shows them: every 15 seconds while they wait
+    /// for the user's yes, else once a minute. The yes itself is only ever given in Codex.
+    private func askCodex() {
+        guard codex == .done else { trustAskedAt = .distantPast; return set(\.codexTrust, nil) }
+        let isWaiting = if case .waiting = codexTrust { true } else { codexTrust == .notConnected }
+        guard page == .general, !isAskingTrust, Date().timeIntervalSince(trustAskedAt) >= (isWaiting ? 15 : 60) else { return }
+        isAskingTrust = true; trustAskedAt = Date()
+        let folder = SetupPaths.isTestHome ? SetupPaths.codexDir.path : nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let trust = CodexProbe.trust(folder: folder)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isAskingTrust = false
+                    if self.codex == .done { self.set(\.codexTrust, trust) }
+                }
+            }
+        }
     }
 
     /// Publishes only a change, so the once-a-second refresh redraws nothing when nothing moved.
@@ -186,6 +214,7 @@ final class SetupModel: ObservableObject {
             }
             if wantsAccessibility, !accessibility { askForAccessibility() }
         }
+        trustAskedAt = .distantPast
         refresh()
         didSetUp = requiredDone
     }
@@ -315,7 +344,7 @@ struct ProdSetupInfo: Equatable {
     /// Not connected, the sign-in ended, or keys Datadog refused.
     var needsKeys = false
 
-    static let about = "The Production panel and Production in the notch's footer: Datadog monitors (a search query from \(BuildsConfig.displayPath), muted ones count as OK), active incidents, and a few numbers, read with your Datadog sign-in (monitors_read, incident_read, timeseries_query, apm_read, events_read) or, without one, a read-only service-account key from the Keychain (\(DatadogConfig.keyService)). Monitors every minute (3 while the screen is locked), incidents every 3 minutes, the numbers every 5 and Watchdog every 15 (not while locked): about 110 requests an hour, up to 144 in the 20 minutes after a push from a linked repo (the deploy check), never more than 150, backing off on Datadog's rate-limit headers. Never mutes or changes anything in Datadog."
+    static let about = "The dashboard's Production page, and the window in the open notch: Datadog monitors (a search query from \(BuildsConfig.displayPath), muted ones count as OK), active incidents, and a few numbers, read with your Datadog sign-in (monitors_read, incident_read, timeseries_query, apm_read, events_read) or, without one, a read-only service-account key from the Keychain (\(DatadogConfig.keyService)). Monitors every minute (3 while the screen is locked), incidents every 3 minutes, the numbers every 5 and Watchdog every 15 (not while locked): about 110 requests an hour, up to 144 in the 20 minutes after a push from a linked repo (the deploy check), never more than 150, backing off on Datadog's rate-limit headers. Never mutes or changes anything in Datadog."
 
     @MainActor static func make(_ prod: ProdStore?) -> ProdSetupInfo {
         guard BuildsConfig.current?.datadog != nil else {
@@ -479,6 +508,8 @@ final class SetupWindowController: NSObject, NSWindowDelegate {
             let size = NSSize(width: min(Self.size.width, screen.width - 2 * Self.margin), height: min(Self.size.height, screen.height - 2 * Self.margin))
             window.setFrame(NSRect(x: (screen.midX - size.width / 2).rounded(), y: (screen.midY - size.height / 2).rounded(), width: size.width, height: size.height), display: true)
         }
+        // On this desktop first: an app with no window here is taken to one it has, such as a dashboard pinned on another desktop.
+        window.orderFrontRegardless()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }

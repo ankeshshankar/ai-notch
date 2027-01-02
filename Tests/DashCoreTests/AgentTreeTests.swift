@@ -90,11 +90,11 @@ final class AgentTreeTests: XCTestCase {
         var l = sample
         l[2].phase = .waiting
         let t = AgentTree.make(l, now: 100)
-        XCTAssertEqual(t.needsText, "A9 needs you")
+        XCTAssertEqual(t.needs.map(\.shortName), ["A9"])
         XCTAssertEqual(t.groups[0].children[1].state, .needsYou)
         XCTAssertEqual(t.groups[0].children[0].title, "Invoice export V1 build", "the tag is not said twice")
         l[3].phase = .waiting
-        XCTAssertEqual(AgentTree.make(l, now: 100).needsText, "2 need you")
+        XCTAssertEqual(AgentTree.make(l, now: 100).needs.count, 2)
         XCTAssertEqual(AgentTree.tag(of: s("x", prompt: "I need a fix")), nil)
         XCTAssertEqual(AgentTree.tag(of: s("x", prompt: "M3: table")), "M3")
         XCTAssertEqual(AgentTree.tag(of: s("x", prompt: "A9, the")), "A9")

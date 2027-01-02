@@ -11,8 +11,8 @@ struct NotchGeometry {
     var notchWidth: CGFloat
     var notchHeight: CGFloat
     var hasNotch: Bool
-    /// The opened notch: one "Needs you" queue, as wide as the mockup (kept 40 pt from each screen edge).
-    var queueWidth: CGFloat { min(700, screen.width - 80) }
+    /// The VPN page over the room (kept 40 pt from each screen edge).
+    var pageWidth: CGFloat { min(560, screen.width - 80) }
     /// The tallest the expanded body may grow below the strip, about half the screen at most;
     /// past it the list scrolls. The window is a fixed transparent box, and its size costs
     /// nothing to draw.
@@ -71,46 +71,24 @@ final class NotchPanel: NSPanel {
         ignoresMouseEvents = true
     }
 
-    /// Never key except while typing in the reply field: a click on it (the pin, Details, a row) must
-    /// leave your keystrokes with the app you were typing in. Buttons still take the first
-    /// click (see ClickThroughHostingView).
-    override var canBecomeKey: Bool { typing }
-    /// True only while the reply field has focus: then the panel takes keys (it still does not
-    /// activate the app), and gives them back the moment the field is done.
-    var typing = false
+    /// Never key: a click on it must leave your keystrokes with the app you were typing in.
+    /// Buttons still take the first click (see ClickThroughHostingView).
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
 /// Hover for views in the panel. SwiftUI's onHover never fires there: the panel is never key and
 /// the app is rarely active. A view names its frame (`.global`, the window's top-left points) as
-/// a zone, or a grid of cells; the controller's pointer tick says where the pointer is, and this
-/// publishes which zone (the smallest that holds the pointer) or which cell it is over, only when
-/// that changes.
+/// a zone; the controller's pointer tick says where the pointer is, and this publishes which zone
+/// it is over (the smallest that holds it), only when that changes.
 @MainActor
 final class HoverHub: ObservableObject {
-    struct Cell: Equatable {
-        var grid: String
-        var column: Int
-        var row: Int
-    }
-
     var zones: [String: CGRect] = [:]
-    /// A grid's frame and its pitch (a cell and the gap after it).
-    var grids: [String: (frame: CGRect, pitch: CGFloat)] = [:]
     @Published private(set) var hovered: String?
-    @Published private(set) var cell: Cell?
 
     func update(_ point: CGPoint?) {
-        var over: String?
-        var overCell: Cell?
-        if let point {
-            over = zones.filter { $0.value.contains(point) }.min { $0.value.width * $0.value.height < $1.value.width * $1.value.height }?.key
-            for (name, grid) in grids where grid.frame.contains(point) && grid.pitch > 0 {
-                overCell = Cell(grid: name, column: Int((point.x - grid.frame.minX) / grid.pitch), row: Int((point.y - grid.frame.minY) / grid.pitch))
-            }
-        }
+        let over = point.flatMap { point in zones.filter { $0.value.contains(point) }.min { $0.value.width * $0.value.height < $1.value.width * $1.value.height }?.key }
         if over != hovered { hovered = over }
-        if overCell != cell { cell = overCell }
     }
 }
 
@@ -146,7 +124,7 @@ final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
 
 /// Owns the panel. The window never moves or resizes: it is a fixed, transparent box under the
 /// notch that lets every click through except over the black shape, and SwiftUI alone animates
-/// the shape between hugging the notch and the dropped-down session list.
+/// the shape between hugging the notch and the opened room.
 @MainActor
 final class NotchController: ObservableObject {
     @Published private(set) var isExpanded = false {
@@ -154,7 +132,7 @@ final class NotchController: ObservableObject {
             guard isExpanded != oldValue else { return }
             // Whoever opens it says first whether the pointer is over it (`isLooking`).
             if isExpanded {
-                if let closedAt, openPanel != nil, !PanelMemory.keeps(closedFor: Date().timeIntervalSince(closedAt), needs: stage?.count ?? 0) { openPanel = nil }
+                if let closedAt, isVPNOpen, !PanelMemory.keeps(closedFor: Date().timeIntervalSince(closedAt), needs: stage?.count ?? 0) { isVPNOpen = false }
                 store.panelOpened()
                 builds.panelOpened(looking: isLooking)
                 reviews.panelOpened()
@@ -168,9 +146,7 @@ final class NotchController: ObservableObject {
                 StopWatcher.shared.show(nil)
                 builds.panelClosed()
             }
-            machine.setPanelOpen(isExpanded && openPanel == Self.machinePanel)
-            vpn.setPanelOpen(isExpanded && openPanel == Self.vpnPanel)
-            CommandsStore.shared.setPanelOpen(isExpanded && openPanel == Self.commandsPanel)
+            vpn.setPanelOpen(isExpanded && isVPNOpen)
             if !isExpanded { stayUntil = nil; pager.arm = NotchPages.armDelay }
             stage?.follow()
             retime()
@@ -182,32 +158,18 @@ final class NotchController: ObservableObject {
     private var stayUntil: Date?
     /// The pointer has to stay this long before the studio opens: passing over it on the way to a menu opens nothing.
     private var openWork: DispatchWorkItem?
-    /// When the notch last closed; nil when a panel was asked for by name since.
+    /// When the notch last closed; nil when its page was asked for since.
     private var closedAt: Date?
-    /// Which full-width panel is open under the header: Usage, Code, Board, Machine, VPN or PRs, one at a time.
-    @Published var openPanel: String? {
+    /// The VPN page lies over the room: the one page the notch has, since everything else you go and read is on the dashboard.
+    @Published var isVPNOpen = false {
         didSet {
-            machine.setPanelOpen(isExpanded && openPanel == Self.machinePanel)
-            vpn.setPanelOpen(isExpanded && openPanel == Self.vpnPanel)
-            CommandsStore.shared.setPanelOpen(isExpanded && openPanel == Self.commandsPanel)
-            if let openPanel, openPanel != oldValue { OpenCounter.panel(openPanel) }
-            if openPanel != oldValue { stage?.follow() }
+            guard isVPNOpen != oldValue else { return }
+            vpn.setPanelOpen(isExpanded && isVPNOpen)
+            if isVPNOpen { OpenCounter.panel("VPN") }
+            stage?.follow()
         }
     }
-    /// The full list of agents, with their details, replies and helpers.
-    nonisolated static let agentsPanel = "Agents"
-    nonisolated static let machinePanel = "Machine"
-    nonisolated static let commandsPanel = "Background tasks"
-    nonisolated static let vpnPanel = "VPN"
-    nonisolated static let pullRequestsPanel = "Pull requests"
-    nonisolated static let boardPanel = "Board"
-    nonisolated static let prodPanel = "Production"
-    /// The pull request a session's link (or a chip) asked the PRs section to show; read once there.
-    @Published var focusedPullRequest: String?
     @Published private(set) var geometry = NotchGeometry.current()
-    /// Pinned open: the notch stays expanded until unpinned, and no click or pointer leaving
-    /// collapses it. Remembered across restarts.
-    @Published private(set) var isPinned = UserDefaults.standard.bool(forKey: NotchController.pinnedKey)
     /// The shape as the studio laid it out, in the window's top-left points; zero until its first layout. Closed, a name
     /// beside the notch is part of it, so it is not centred in the window.
     var shapeRect: CGRect = .zero
@@ -216,15 +178,16 @@ final class NotchController: ObservableObject {
     /// Hover for the views in the panel (see HoverHub): SwiftUI's onHover never fires there.
     let hover = HoverHub()
 
-    private static let pinnedKey = "notch.pinned"
+    /// The notch could once be pinned open. That is gone: a value an older version saved is dropped, never read.
+    nonisolated static func forgetPin(_ defaults: UserDefaults = .standard) { defaults.removeObject(forKey: "notch.pinned") }
+
     private let store: SessionStore
     private let builds: BuildStore
     private let prod: ProdStore
-    private let machine: MachineStore
     private let vpn: VPNStore
     let reviews: ReviewStore
-    /// A notification's Open showed the Machine panel: it stays open, as if pinned, until the
-    /// pointer has been over it and left, or 20 seconds pass untouched.
+    /// It opened by itself or a notification's Open showed the VPN page: it stays open until
+    /// the pointer has been over it and left, or 20 seconds pass untouched.
     private var revealHold: Date?
     /// A menu of the opened notch is showing. It hangs below the notch, so the pointer leaves the
     /// shape to use it: the notch stays open, and until `menuHold`, for what was picked.
@@ -239,7 +202,7 @@ final class NotchController: ObservableObject {
     private var menuHold: Date?
     /// `--preview`: always expanded, in the middle of the screen, for a look without hovering;
     /// `--preview --collapsed`: the collapsed strip there instead; `--preview --hover`: there,
-    /// but opening on hover and closing (or staying pinned) as the real notch does.
+    /// but opening on hover and closing as the real notch does.
     private let isPreview = CommandLine.arguments.contains("--preview")
     private let isCollapsedPreview = CommandLine.arguments.contains("--preview") && CommandLine.arguments.contains("--collapsed")
     private let isHoverPreview = CommandLine.arguments.contains("--preview") && CommandLine.arguments.contains("--hover")
@@ -248,18 +211,15 @@ final class NotchController: ObservableObject {
     /// A bench opens and closes by itself: the real pointer neither helps nor gets in the way, and clicks go past it.
     private let isBench = CommandLine.arguments.contains(StudioBench.flag)
     private var mouse: NSPoint { isBench ? NSPoint(x: -10_000, y: -10_000) : NSEvent.mouseLocation }
-    /// Expanded with the pointer over it. Pinned with the pointer away, the notch stays open but
+    /// Expanded with the pointer over it. Held open with the pointer away (a notification's Open),
     /// nothing on show counts as looked at (a failed run stays unseen), as when it is closed.
     private var isLooking = false {
         didSet {
             guard isLooking != oldValue else { return }
             if isLooking { isByKey = false }
             prod.setLooking(isLooking)
-            reviews.setLooking(isLooking)
         }
     }
-    /// A full-screen window fills the notch's screen: pinned gives way to hover until it leaves.
-    private var fullScreenAhead = false
     private let panel = NotchPanel()
     private var collapseWork: DispatchWorkItem?
     private var monitors: [Any] = []
@@ -274,17 +234,17 @@ final class NotchController: ObservableObject {
         self.store = store
         self.builds = builds
         self.prod = prod
-        self.machine = machine
         self.vpn = vpn
         self.reviews = reviews
+        Self.forgetPin()
         NotchReviewRuns.shared.attach(reviews)
         let made = StudioStage(controller: self, stores: .init(sessions: store, builds: builds, prod: prod, machine: machine, vpn: vpn, reviews: reviews))
         stage = made
         panel.contentView = made
         // Production's news beside the closed notch gives way to a full-screen app (notification only).
         prod.popBlocker = { [weak self] in self?.fullScreenWindowAhead() == true ? "full screen" : nil }
-        machine.reveal = { [weak self] in self?.reveal(panel: Self.machinePanel) }
-        vpn.reveal = { [weak self] in self?.reveal(panel: Self.vpnPanel) }
+        machine.reveal = { DashboardController.shared.show(pane: .machine) }
+        vpn.reveal = { [weak self] in self?.revealVPN() }
         Reminders.shared.onTell = { [weak self] list in self?.tell(list) }
         StopWatcher.shared.onTell = { [weak self] stops in self?.tell(stops) }
         if isStill && !isCollapsedPreview {
@@ -294,15 +254,8 @@ final class NotchController: ObservableObject {
             builds.panelOpened()
             prod.setLooking(true)
             reviews.panelOpened()
-            reviews.setLooking(true)
-            // `--preview --board`: the Board open, for a look.
-            if CommandLine.arguments.contains("--board") { openPanel = Self.boardPanel }
-            // `--preview --panel <Usage|Code|Board|PRs|Commands|Machine|VPN>`: any panel open, for a look.
-            if let at = CommandLine.arguments.firstIndex(of: "--panel"), at + 1 < CommandLine.arguments.count {
-                openPanel = CommandLine.arguments[at + 1]
-            }
-            // The older made-up queues are the Agents page.
-            if openPanel == nil, NotchFixture.queue != nil { openPanel = Self.agentsPanel }
+            // `--preview --panel VPN`: its page open, for a look.
+            if let at = CommandLine.arguments.firstIndex(of: "--panel"), at + 1 < CommandLine.arguments.count { isVPNOpen = CommandLine.arguments[at + 1] == "VPN" }
         }
         placeWindow()
         stage?.follow()
@@ -334,30 +287,21 @@ final class NotchController: ObservableObject {
         NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)
             .sink { [weak self] _ in self?.menuIsOpen = false }
             .store(in: &watchers)
-
-        // Entering or leaving a full-screen space, or another app coming forward there.
-        let workspace = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
-            workspace.publisher(for: name)
-                .sink { [weak self] _ in self?.checkFullScreenSoon() }
-                .store(in: &watchers)
-        }
-        checkFullScreen()
     }
 
-    /// Pinned and nothing full-screen in the way: the notch stays expanded. Also for a while after
-    /// a notification's Open showed a panel.
+    /// Something holds the notch open: its menu, or for a while after it opened by itself or a
+    /// notification's Open showed the VPN page.
     private var holdsOpen: Bool {
-        if panel.typing || menuIsOpen { return true }
+        if menuIsOpen { return true }
         if let menuHold, menuHold > Date() { return !isStill }
         if let revealHold, revealHold > Date() { return !isStill }
-        return isPinned && !fullScreenAhead && !isStill
+        return false
     }
 
-    /// Opens the notch on `panel` (a notification's Open), held open until the pointer has been
+    /// Opens the notch on its VPN page (a notification's Open), held open until the pointer has been
     /// over it and left, or 20 seconds.
-    func reveal(panel: String) {
-        openPanel = panel
+    private func revealVPN() {
+        isVPNOpen = true
         closedAt = nil
         guard !isStill else { return }
         revealHold = Date().addingTimeInterval(20)
@@ -371,7 +315,7 @@ final class NotchController: ObservableObject {
     /// of what is on screen already.
     private func tell(_ stops: [AgentStop]) {
         guard let first = stops.first, !isExpanded, !isStill, !fullScreenWindowAhead() else { return }
-        openPanel = nil
+        isVPNOpen = false
         if first.kind == .waits { StopWatcher.shared.show(first) } else { pager.turn(to: NotchNeed.stuckId) }
         open()
     }
@@ -379,14 +323,14 @@ final class NotchController: ObservableObject {
     /// Opens the notch once for a reminder, on its page; after that it waits on the closed notch.
     private func tell(_ list: [Reminder]) {
         guard let first = list.first, !isExpanded, !isStill, !fullScreenWindowAhead() else { return }
-        openPanel = nil
+        isVPNOpen = false
         pager.turn(to: NotchNeed.reminder(DueReminder(reminder: first, line: "")).id)
         open()
     }
 
     /// On its own page, held open like a notification's Open.
     func open() {
-        openPanel = nil
+        isVPNOpen = false
         closedAt = nil
         guard !isStill else { return }
         revealHold = Date().addingTimeInterval(20)
@@ -402,7 +346,7 @@ final class NotchController: ObservableObject {
         collapse()
     }
 
-    /// ⌃⌥Space: opens the notch (held open like a notification's Open), or closes it, pinned or not.
+    /// ⌃⌥Space: opens the notch (held open like a notification's Open), or closes it.
     func toggleFromKeyboard() {
         if isExpanded {
             revealHold = nil
@@ -424,7 +368,7 @@ final class NotchController: ObservableObject {
     /// Opened with ⌃⌥Space, and the pointer has not come in: the arrows and Esc are the notch's (Hotkeys.hold).
     private var isByKey = false
     func turnByKey(_ by: Int) {
-        guard isExpanded, openPanel == nil else { return }
+        guard isExpanded, !isVPNOpen else { return }
         if revealHold != nil { revealHold = Date().addingTimeInterval(20) }
         stage?.turn(by)
     }
@@ -445,56 +389,18 @@ final class NotchController: ObservableObject {
         if let hold = revealHold, hold > until, store.approvals.pending.isEmpty { revealHold = until }
     }
 
-    /// The reply field takes focus: the panel may become key until `endTyping`.
-    func beginTyping() {
-        panel.typing = true
-        panel.makeKey()
-    }
-
-    func endTyping() {
-        guard panel.typing else { return }
-        panel.typing = false
-        panel.resignKey()
-    }
-
-    /// Collapses at once, after a click sent you somewhere else; pinned, it stays open.
+    /// Collapses at once, after a click sent you somewhere else.
     func collapse() {
-        endTyping()
         guard !isStill, !holdsOpen else { return }
         collapseWork?.cancel()
         collapseWork = nil
         isExpanded = false
     }
 
-    /// The pin in the header: pinned, the notch stays open; unpinned, it closes once the pointer
-    /// leaves, as before.
-    func togglePin() {
-        isPinned.toggle()
-        UserDefaults.standard.set(isPinned, forKey: Self.pinnedKey)
-        if isPinned { checkFullScreen() }
-    }
-
-    /// The space change lands before the full-screen window settles: look now and once more.
-    private func checkFullScreenSoon() {
-        guard isPinned else { return }
-        checkFullScreen()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.checkFullScreen() }
-    }
-
     /// Whether another app's full-screen window is on the notch's screen now: a window as wide as
     /// the screen that reaches its bottom edge and starts at its top or just under the notch
     /// (where macOS puts a full-screen window on a notched display: 0,39 1800×1130 on a
-    /// 1800×1169 one). A zoomed window stops above the Dock and under the menu bar. Read only
-    /// while pinned: unpinned, the notch opens only on hover anyway.
-    private func checkFullScreen() {
-        guard isPinned, !isStill else {
-            fullScreenAhead = false
-            return
-        }
-        fullScreenAhead = fullScreenWindowAhead()
-    }
-
-    /// The same look, pinned or not (Production's news asks it too).
+    /// 1800×1169 one). A zoomed window stops above the Dock and under the menu bar.
     func fullScreenWindowAhead() -> Bool {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return Self.fullScreenAhead(windows: windows, screen: geometry.screen, primary: NSScreen.screens.first?.frame ?? geometry.screen,
@@ -534,7 +440,7 @@ final class NotchController: ObservableObject {
     private func placeWindow() {
         let g = geometry
         // Room around the largest shape for its shadow and for the spring going a little past.
-        let width = max(g.queueWidth, StudioView.canvas.width) + 96
+        let width = max(g.pageWidth, StudioView.canvas.width) + 96
         let height = g.notchHeight + g.maxHeight + 48
         let top = isPreview ? g.screen.midY + 300 : g.screen.maxY
         panel.setFrame(NSRect(x: g.screen.midX - width / 2, y: top - height, width: width, height: height), display: true)
@@ -559,13 +465,13 @@ final class NotchController: ObservableObject {
     }
 
     /// The fast tick only while something can change under a still pointer: the notch open or
-    /// about to close, pinned or held, or the pointer near the notch. Moves of
+    /// about to close, held, or the pointer near the notch. Moves of
     /// the pointer arrive from the monitors at once, so a far pointer needs no fast tick.
     private func retime() {
-        let fast = isExpanded || isPinned || revealHold != nil || collapseWork != nil || pointerIsNear || isStill
+        let fast = isExpanded || revealHold != nil || collapseWork != nil || pointerIsNear || isStill
         if fast != tickIsFast, timer != nil { startTick(fast: fast) }
-        let hasKeys = isByKey && isExpanded && !panel.typing
-        Hotkeys.shared.hold(arrows: hasKeys && openPanel == nil && pager.pages.ids.count > 1, escape: hasKeys)
+        let hasKeys = isByKey && isExpanded
+        Hotkeys.shared.hold(arrows: hasKeys && !isVPNOpen && pager.pages.ids.count > 1, escape: hasKeys)
     }
 
     private func trackPointer() {
@@ -584,7 +490,7 @@ final class NotchController: ObservableObject {
         zone.size.height += 6
         let isInside = zone.contains(point)
         if Self.debugPointer {
-            FileHandle.standardError.write("pointer \(point) shape \(shapeRect) zone \(zone) window \(panel.frame) inside \(isInside) expanded \(isExpanded) pinned \(isPinned) looking \(isLooking) fullScreen \(fullScreenAhead) key \(panel.isKeyWindow)\n".data(using: .utf8)!)
+            FileHandle.standardError.write("pointer \(point) shape \(shapeRect) zone \(zone) window \(panel.frame) inside \(isInside) expanded \(isExpanded) looking \(isLooking) key \(panel.isKeyWindow)\n".data(using: .utf8)!)
         }
         // Each change is a call to the window server; the tick runs 12 times a second.
         if panel.ignoresMouseEvents == isInside { panel.ignoresMouseEvents = !isInside }
@@ -609,7 +515,7 @@ final class NotchController: ObservableObject {
                 openWork = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
             } else if !isLooking {
-                // Pinned, the pointer is back: as if it had just opened.
+                // Held open, and the pointer comes in: as if it had just opened.
                 isLooking = true
                 store.panelOpened()
                 builds.panelOpened()
@@ -619,7 +525,7 @@ final class NotchController: ObservableObject {
             collapseWork?.cancel()
             collapseWork = nil
             if !isExpanded {
-                // Pinned at launch, or a full-screen window just left: open, nobody looking yet.
+                // Held open: nobody looking yet.
                 isLooking = false
                 isExpanded = true
             } else if isLooking {

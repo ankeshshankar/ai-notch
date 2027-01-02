@@ -1,4 +1,5 @@
 import AppKit
+import NotchCore
 import SwiftUI
 
 /// The words' colours on the street, at night and by day. `isStrong` is Increase Contrast.
@@ -142,6 +143,26 @@ struct StreetRange: View {
         .animation(.easeOut(duration: 0.12), value: isOpen)
         .animation(Motion.reduce ? nil : .spring(duration: 0.24, bounce: 0), value: chosen)
         .accessibilityElement(children: .contain).accessibilityLabel("Time shown")
+    }
+}
+
+/// "28 automatic runs": what programs started, as quiet as the time shown beside it.
+struct StreetRuns: View {
+    let count: Int, ink: StreetInk
+    let open: () -> Void
+    @State private var isOver = false
+    @FocusState private var hasFocus: Bool
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 5) { Text(AutomaticRuns.words(count)).font(StudioFont.system(12, 550)).lineLimit(1).fixedSize(); PageChevron(isOpen: false).rotationEffect(.degrees(-90)) }
+                .foregroundStyle(isOver || hasFocus ? ink.strong : ink.range)
+                .padding(.horizontal, 8).frame(height: 24)
+                .background { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ink.wash).opacity(isOver ? 1 : 0) }
+                .overlay { if hasFocus { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ink.ring, lineWidth: 2) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focused($hasFocus).focusEffectDisabled().onHover { isOver = $0 }.animation(.easeOut(duration: 0.12), value: isOver)
+        .help("Chats a program started, not you").accessibilityHint("Opens them in Agents")
     }
 }
 

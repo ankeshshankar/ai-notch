@@ -57,6 +57,24 @@ final class ParentLinksTests: XCTestCase {
         XCTAssertEqual(out.first { $0.id == "C" }?.parentId, "E")
     }
 
+    func testARunYouWentOnWithLeavesItsChat() {
+        let launcher = session("L", pid: 10, started: 1), table = table([20: 10])
+        var run = session("C", pid: 20, started: 2), links = ParentLinks()
+        XCTAssertEqual(links.apply([launcher, run], now: 0, parentOf: table).last?.parentId, "L")
+        run.startedBy = Starter.person.rawValue
+        XCTAssertNil(links.apply([launcher, run], now: 100, parentOf: table).last?.parentId)
+    }
+
+    func testARunStartedAnewByNoChatLeavesTheOneBefore() {
+        let launcher = session("L", pid: 10, started: 1)
+        var links = ParentLinks()
+        XCTAssertEqual(links.apply([launcher, session("C", pid: 20, started: 2, parent: "L")], now: 0, parentOf: table([:])).last?.parentId, "L")
+        var run = session("C", pid: 21, started: 2)
+        run.startedBy = Starter.script.rawValue
+        XCTAssertNil(links.apply([launcher, run], now: 1, parentOf: table([:])).last?.parentId)
+        XCTAssertNil(links.seen["C"])
+    }
+
     func testLinkSurvivesTheLauncherProcessExiting() {
         let tree: [Int32: Int32] = [20: 10]
         let launcher = session("L", pid: 10, started: 1), child = session("C", pid: 20, started: 2)

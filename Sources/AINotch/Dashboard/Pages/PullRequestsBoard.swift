@@ -32,7 +32,7 @@ struct PullRequestsBoard: View {
             }
             lists(map, room, items)
         }
-        PullRequestsHeadline(state: state, actions: actions, room: room).placed(room.pad, room.pick(90, 73))
+        PullRequestsHeadline(state: state, actions: actions, room: room).placed(room.pad, room.pick(76, 59))
         foot(room)
         PageTagLayer(tag: tag(map, room), width: room.w)
     }
@@ -102,7 +102,7 @@ struct PullRequestsBoard: View {
             if d.failed.isEmpty && d.review.isEmpty { none(d.searching ? nil : "No failed tests, and nothing to review.") }
             ForEach(d.failed) { f in
                 if f.id == lead, let r = f.facts { facts(r, width, isBig, isFull: isFull, isFailed: true) } else {
-                    PullRequestsFailedRow(f: f, width: width, isBig: isBig, look: look(f.id), over: point(f.id), actions: actions)
+                    PullRequestsFailedRow(f: f, width: width, isBig: isBig, look: look(f.id), over: point(f.id), actions: actions, menu: menu(f.id)).modifier(seen(f.id))
                 }
             }
             ForEach(d.review) { facts($0, width, isBig, isFull: isFull) }
@@ -129,9 +129,10 @@ struct PullRequestsBoard: View {
         }
     }
     private func facts(_ r: PullRequestsData.Review, _ width: CGFloat, _ isBig: Bool, isFull: Bool, isFailed: Bool = false) -> some View {
-        PullRequestsReviewRow(item: r, change: state.changes[PullRequestsReader.key(r.pr)], width: width, isBig: isBig, isFull: isFull, isFailed: isFailed, look: look(r.id), over: point(r.id), open: { actions.open(r.id) }, again: { actions.readFiles(r.pr) })
+        PullRequestsReviewRow(item: r, change: state.changes[PullRequestsReader.key(r.pr)], width: width, isBig: isBig, isFull: isFull, isFailed: isFailed, look: look(r.id), over: point(r.id), open: { actions.open(r.id) }, again: { actions.readFiles(r.pr) }, menu: menu(r.id))
             .onScrollVisibilityChange(threshold: 0.05) { actions.sight(r.pr, $0) }
             .onDisappear { actions.sight(r.pr, false) }
+            .modifier(seen(r.id))
     }
     @ViewBuilder private func none(_ text: String?) -> some View { if let text { PullRequestsNone(text: text) } }
 
@@ -143,8 +144,10 @@ struct PullRequestsBoard: View {
         }
     }
     private func row(_ r: PullRequestsData.Row, _ width: CGFloat, _ isBig: Bool) -> some View {
-        PullRequestsWaitingRow(r: r, width: width, isBig: isBig, look: look(r.id), over: point(r.id), reminders: .shared) { actions.open(r.id) }
+        PullRequestsWaitingRow(r: r, width: width, isBig: isBig, look: look(r.id), over: point(r.id), reminders: .shared, more: menu(r.id)) { actions.open(r.id) }.modifier(seen(r.id))
     }
+    private func seen(_ id: String) -> PullRequestsSeen { PullRequestsSeen(id: id, tell: actions.sees) }
+    private func menu(_ id: String) -> PullRequestsMenu { PullRequestsMenu(id: id, isMuted: state.muted.contains(id), isOnBitbucket: state.onBitbucket.contains(id), actions: actions) }
     /// Kept, not counted: what they are, and the rows behind it.
     @ViewBuilder private func quiet(_ q: PullRequestsData.Quiet?, _ width: CGFloat, _ isBig: Bool, open: Binding<Bool>) -> some View {
         if let q {
@@ -196,6 +199,14 @@ struct PullRequestsBoard: View {
         if let c = d.coming.first(where: { $0.id == id }) { return (c.title, "An agent works on it, \(c.progress)", .working) }
         if let r = (d.inReview + d.fixing).first(where: { $0.id == id }) { return (r.title, [r.status, r.why].filter { !$0.isEmpty }.joined(separator: ", "), nil) }
         return state.merged.first { $0.id == id }.map { ($0.title, "Merged at \(DKSource.clock($0.at))", .done) }
+    }
+}
+
+/// Tells when half of a row is on screen, and when it no longer is.
+private struct PullRequestsSeen: ViewModifier {
+    let id: String, tell: (String, Bool) -> Void
+    func body(content: Content) -> some View {
+        content.onScrollVisibilityChange(threshold: 0.5) { tell(id, $0) }.onDisappear { tell(id, false) }
     }
 }
 

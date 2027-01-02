@@ -242,13 +242,4 @@ public struct AgentTree: Equatable, Sendable {
         if counts.solo > 0 { p.append("\(counts.solo) solo") }
         return p.isEmpty ? nil : p.joined(separator: " \u{00B7} ")
     }
-
-    /// "A9 needs you" for one session that needs you; "2 need you" for more.
-    public var needsText: String? {
-        switch needs.count {
-        case 0: return nil
-        case 1: return "\(needs[0].shortName) needs you"
-        default: return "\(needs.count) need you"
-        }
-    }
 }

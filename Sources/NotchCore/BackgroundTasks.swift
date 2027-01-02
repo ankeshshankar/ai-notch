@@ -20,6 +20,10 @@ public struct ChatBackgroundTask: Equatable, Sendable, Identifiable {
     /// The raw command (shells and monitors); the app masks it before showing it.
     public var command: String?
     public var startedAt: Double
+    /// When the chat was told that it runs: its process began just before.
+    public var answeredAt: Double?
+    /// The chat waited for it first: its process may have begun long before the chat was told that it runs in the background.
+    public var wasMoved = false
     /// A monitor's timeout in ms, and whether it never times out.
     public var timeoutMs: Int?
     public var persistent = false
@@ -82,6 +86,18 @@ public enum BackgroundTasks {
 
     // MARK: Lifecycle
 
+    /// A helper can go on after it said that it had finished: its own background command ended and woke it, or another helper
+    /// wrote to it. The chat's log does not say so, its own log does: nothing is written there after an end that stands.
+    /// `written`: when each helper's log was last written, by its id.
+    public static func woken(_ tasks: [ChatBackgroundTask], written: [String: Double]) -> [ChatBackgroundTask] {
+        tasks.map { task in
+            guard task.kind == .agent, let ended = task.endedAt, let last = written[task.id], last > ended + 5 else { return task }
+            var out = task
+            out.end = nil; out.endedAt = nil
+            return out
+        }
+    }
+
     /// `tasks` as of `now`: a monitor past its timeout (and not persistent) has ended there.
     public static func resolved(_ tasks: [ChatBackgroundTask], now: Double) -> [ChatBackgroundTask] {
         tasks.map { task in
@@ -102,7 +118,7 @@ public enum BackgroundTasks {
     public static func mayRun(_ task: ChatBackgroundTask, chatStart: Double?, hasProcess: Bool?, now: Double) -> Bool {
         if let chatStart, task.startedAt < chatStart - 5 { return false }
         guard task.kind != .agent, hasProcess == false else { return true }
-        return now - task.startedAt < processGrace
+        return now - (task.answeredAt ?? task.startedAt) < processGrace
     }
 
     /// What stays in the list: the running, and the finished for `keepFinished` after they ended.

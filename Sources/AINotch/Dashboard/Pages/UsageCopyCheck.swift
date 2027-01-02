@@ -28,7 +28,7 @@ enum UsageCopyCheck {
             try? handle.close()
         }
         func scan(_ ledger: String) -> UsageSnapshot {
-            UsageScanner(ledger: URL(fileURLWithPath: place + "/" + ledger), home: URL(fileURLWithPath: place + "/home"), prices: PriceBook(rates: [:])) { _ in }.scanForCheck()
+            UsageScanner(ledger: URL(fileURLWithPath: place + "/" + ledger), home: URL(fileURLWithPath: place + "/home"), folders: [], prices: PriceBook(rates: [:])) { _ in }.scanForCheck()
         }
         func edit(_ change: (inout [String: Any]) -> Void) {
             let url = URL(fileURLWithPath: place + "/kept")

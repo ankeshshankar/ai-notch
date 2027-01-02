@@ -94,7 +94,7 @@ extension StreetPicture {
     }
 }
 
-/// In a small window the lighthouse's mast ends over the page's picture, under the week's line: this is that end of it.
+/// In a small window the lighthouse's mast ends over the page's picture, under the bar: this is that end of it.
 struct PageMast: View {
     let top: CGFloat, x: CGFloat
     @Environment(\.colorScheme) private var scheme

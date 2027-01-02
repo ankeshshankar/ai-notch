@@ -146,6 +146,153 @@ final class BranchesTests: XCTestCase {
         }
     }
 
+    // MARK: Words along the lines
+
+    /// A curve between two heights, point by point, as it is drawn.
+    private func curve(_ a: (x: Double, y: Double), _ b: (x: Double, y: Double)) -> [(x: Double, y: Double)] {
+        (0...2000).map { i in
+            let s = Double(i) / 2000, r = 1 - s, m = (a.x + b.x) / 2
+            return (a.x * r * r * r + 3 * m * s * r * r + 3 * m * s * s * r + b.x * s * s * s, a.y * r * r * (1 + 2 * s) + b.y * s * s * (3 - 2 * s))
+        }
+    }
+
+    func testWhereACurveGoesThroughABand() throws {
+        for (a, b) in [((x: 100.0, y: 300.0), (x: 146.0, y: 200.0)), ((100, 200), (146, 340)), ((100, 200), (136, 241))] {
+            for band in [210.0...232, 196...222, 228...260] {
+                let inside = curve(a, b).filter { band.contains($0.y) }.map(\.x), found = try XCTUnwrap(BranchLayout.crossing(band, from: a, to: b))
+                XCTAssertEqual(found.lowerBound, inside.min()!, accuracy: 0.2); XCTAssertEqual(found.upperBound, inside.max()!, accuracy: 0.2)
+            }
+            XCTAssertNil(BranchLayout.crossing(400...420, from: a, to: b))
+        }
+    }
+
+    /// "p" is over after 30 minutes of 40, with a name of `length` letters, and has helpers that began at these minutes.
+    private func helped(_ began: [Double], length: Int, over: Double = 30) -> (run: BranchRun, l: BranchLayout, place: BranchLayout.Label, crossed: [Double]) {
+        var p = agent("p", "chat", 1, over); p.name = String(repeating: "n", count: length)
+        let run = BranchRun([chat(), p] + began.enumerated().map { agent("h\($0.offset)", "p", $0.element) }), l = layout(run, at: 40, all: true)
+        let scale = BranchLayout.Scale(start: m(0), now: m(40), left: 34, edge: 880), y = l.y["p"]!, middle = BranchLayout.words(y, isUp: y < l.y["chat"]!)
+        let crossed = began.indices.flatMap { i in
+            let r = l.reach("h\(i)", run, scale: scale, at: m(40))
+            return curve((r.from, y), (r.flat, l.y["h\(i)"]!)).filter { abs($0.y - middle) < 9 }.map(\.x)
+        }
+        return (run, l, l.labels["p"]!, crossed)
+    }
+
+    func testWordsMoveAlongTheirLineOutOfTheWay() {
+        let alone = helped([], length: 30).place
+        XCTAssertEqual(alone.x, helped([35], length: 30).place.x, "nothing in the way: they stay where the line begins")
+        let moved = helped([8], length: 30)
+        XCTAssertTrue(moved.place.isFree); XCTAssertEqual(moved.place.width, alone.width, "all of them"); XCTAssertGreaterThan(moved.place.x, alone.x)
+        XCTAssertFalse(moved.crossed.isEmpty)
+        XCTAssertFalse(moved.crossed.contains { $0 > moved.place.x && $0 < moved.place.x + moved.place.width })
+        // No place holds all of it: cut to the widest.
+        let cut = helped([8, 20], length: 62)
+        XCTAssertTrue(cut.place.isFree); XCTAssertGreaterThanOrEqual(cut.place.width, BranchLayout.leastWords); XCTAssertLessThan(cut.place.width, 62 * 7)
+        XCTAssertFalse(cut.crossed.contains { $0 > cut.place.x && $0 < cut.place.x + cut.place.width })
+        // No place at all: they stay, and say so.
+        let full = helped([2, 3.5, 5, 6.5, 8, 9.5, 11], length: 30, over: 12)
+        XCTAssertFalse(full.place.isFree); XCTAssertEqual(full.place.x, alone.x)
+    }
+
+    /// A short line is narrower than its words: wherever they go, they stand over a part of it, and not beside another's.
+    func testWordsStayWithTheirOwnLine() {
+        let scale = BranchLayout.Scale(start: m(0), now: m(40), left: 34, edge: 880)
+        var free = 0
+        for over in [3.0, 5, 8, 14, 25] {
+            for first in stride(from: 1.5, to: over, by: 0.5) {
+                for more in [[], [first + 2], [first + 2, first + 4]] as [[Double]] {
+                    let p = helped(([first] + more).filter { $0 < over }, length: 40, over: over), r = p.l.reach("p", p.run, scale: scale, at: m(40))
+                    XCTAssertLessThanOrEqual(p.place.x, r.end + 12, "over at \(over), helpers from \(first)"); XCTAssertGreaterThan(p.place.x + p.place.width, r.flat)
+                    if p.place.isFree { free += 1; XCTAssertFalse(p.crossed.contains { $0 > p.place.x && $0 < p.place.x + p.place.width }) }
+                }
+            }
+        }
+        XCTAssertGreaterThan(free, 100)
+    }
+
+    /// However many there are: no line that runs beside another, nor the bars over it, comes to stand on the words of one that is over.
+    func testFullMapsKeepTheWordsClear() {
+        for count in [9, 17, 40] {
+            let run = BranchRun([chat()] + (0..<count).map { i in agent("a\(i)", i % 5 == 4 ? "a\(i - 1)" : "chat", 1 + Double(i) * 0.5, i % 3 == 0 ? nil : 30 + Double(i % 7)) })
+            for room in [270.0, 380, 600] {
+                let l = layout(run, at: 40, all: true, room: room), scale = BranchLayout.Scale(start: m(0), now: m(40), left: 34, edge: 880)
+                let words = l.labels.map { id, p in CGRect(x: p.x, y: BranchLayout.words(l.y[id]!, isUp: l.y[id]! < l.y["chat"]!) - 8, width: p.width, height: 16) }
+                for i in words.indices { XCTAssertFalse(words[..<i].contains { $0.intersects(words[i]) }, "two names stand on each other, \(count) agents in \(Int(room))") }
+                for (id, place) in l.labels {
+                    let y = l.y[id]!, middle = BranchLayout.words(y, isUp: y < l.y["chat"]!)
+                    for (other, there) in l.y where other != id {
+                        let r = other == "chat" ? BranchLayout.Reach(from: 34, flat: 34, end: 880, back: 880) : l.reach(other, run, scale: scale, at: m(40))
+                        guard r.flat < place.x + place.width, r.end > place.x else { continue }
+                        let bars = run.isLive(other, at: m(40)) || other == "chat" ? 24.5 : 19.25
+                        XCTAssertTrue(middle + 9 <= there - bars + 1 || middle - 9 >= there + 2, "\(other) at \(Int(there)) is on the words of \(id) at \(Int(middle)), \(count) agents in \(Int(room))")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Agents come and go for an hour and a half, a third of them helpers of others; the map is laid out twice a minute,
+    /// each time with the places of the one before.
+    func testANameKeepsItsPlaceWhileNothingComesInItsWay() {
+        var often = (kept: 0, anew: 0)
+        func words(_ a: BranchAgent) -> Double { Double(a.name.count + a.resultWords.count) * 7 + 8 }
+        for (edge, room) in [(998.0, 640.0), (460, 330)] {
+            for count in [17, 40] {
+                for all in [false, true] {
+                    var run = BranchRun([chat()] + (0..<count).map { i in
+                        let from = 2 + Double(i) * 68 / Double(count)
+                        var a = agent("a\(i)", i % 3 == 2 ? "a\(i - 1)" : "chat", from, i % 4 == 3 ? nil : from + 7 + Double(i * 7 % 17))
+                        a.name = String(repeating: "n", count: 8 + i * 5 % 13); a.result = String(repeating: "r", count: 4 + i * 3 % 19)
+                        return a
+                    })
+                    run.agents["chat"]?.asks = [.init(text: "May I?", from: m(20), to: m(24), answer: .yes("Yes"))]
+                    let what = "\(count) agents\(all ? ", all shown" : "") in \(Int(edge))x\(Int(room))"
+                    var sides = BranchLayout.Sides(), last: [String: BranchLayout.Label] = [:], fresh = last, kept = 0, anew = 0, needless: [String] = []
+                    for t in stride(from: m(1), to: m(88), by: 30) {
+                        sides.give(run, at: t)
+                        let scale = BranchLayout.Scale(start: m(0), now: t, left: 34, edge: edge)
+                        func lay(_ last: [String: BranchLayout.Label]) -> BranchLayout { BranchLayout(run, scale: scale, sides: sides, all: all, top: 34, bottom: 30, room: room, last: last, words: words) }
+                        let l = lay(last), new = lay([:]).labels
+                        XCTAssertEqual(lay(l.labels), l, "drawn again, nothing moves: \(what), \(Int((t - m(0)) / 60)) minutes in")
+                        anew += new.filter { id, p in fresh[id].map { abs($0.along - p.along) > 6 } ?? false }.count
+                        let reach = Dictionary(uniqueKeysWithValues: l.y.keys.map { ($0, l.reach($0, run, scale: scale, at: t)) })
+                        for (id, place) in l.labels {
+                            guard let was = last[id], abs(was.along - place.along) > 6 else { continue }
+                            kept += 1
+                            let from = place.home + was.along, r = reach[id]!, a = run.agents[id]!
+                            // All of its words, and how far along its own line they may go.
+                            let all = min(max(236, scale.x(a.to ?? t) - max(34, scale.x(a.from) + 44)), words(a) + 12), high = max(place.home + all, min(r.end, edge - 24))
+                            if !l.across(id, run, scale: scale, reach: reach).contains(where: { $0.lowerBound < from + was.width && $0.upperBound > from }), from < r.end - 7, from + was.width > r.flat + 7, from + was.width < high + 1 { needless.append("\(id) at \(Int((t - m(0)) / 60))") }
+                        }
+                        last = l.labels; fresh = new
+                    }
+                    XCTAssertEqual(needless, [], "moved although nothing stood there, \(what)")
+                    XCTAssertLessThanOrEqual(kept, anew, what)
+                    often.kept += kept; often.anew += anew
+                }
+            }
+        }
+        XCTAssertLessThan(often.kept * 4, often.anew * 3, "moves, and how many if each map began anew")
+    }
+
+    /// A name that had to go stays where it went when the line that sent it away is gone, and a cut one grows behind itself.
+    func testANameDoesNotGoBack() {
+        let scale = BranchLayout.Scale(start: m(0), now: m(40), left: 34, edge: 880)
+        func lay(_ began: [Double], length: Int, last: [String: BranchLayout.Label] = [:]) -> BranchLayout {
+            var p = agent("p", "chat", 1, 30); p.name = String(repeating: "n", count: length)
+            let run = BranchRun([chat(), p] + began.enumerated().map { agent("h\($0.offset)", "p", $0.element) })
+            var sides = BranchLayout.Sides(); sides.give(run, at: m(40))
+            return BranchLayout(run, scale: scale, sides: sides, all: true, top: 46, bottom: 12, room: 600, last: last) { Double($0.name.count + $0.resultWords.count) * 7 + 10 }
+        }
+        let gone = lay([8], length: 30).labels
+        XCTAssertGreaterThan(gone["p"]!.along, 50)
+        XCTAssertEqual(lay([], length: 30, last: gone).labels["p"], gone["p"])
+        XCTAssertEqual(lay([], length: 30).labels["p"]!.along, 0)
+        let all = lay([8], length: 30).labels["p"]!
+        var cut = all; cut.width -= 60
+        XCTAssertEqual(lay([8], length: 30, last: ["p": cut]).labels["p"], all)
+    }
+
     func testTheMapGrowsOnlyWhenItMust() {
         XCTAssertEqual(layout(BranchRun([chat()]), at: 5).height, 600)
         XCTAssertEqual(layout(BranchRun([chat()] + (0..<9).map { agent("a\($0)", "chat", 1) }), at: 5).height, 600)

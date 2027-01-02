@@ -8,7 +8,16 @@ public enum DayRecorder {
                               root: URL = DayLog.root) {
         let out = events(event: name, input: event, before: before, after: after, now: now)
         // Opening a chat nobody has used yet starts no history.
-        DayLog.append(out, chat: after.id, source: after.entrypoint, onlyIfKnown: out.allSatisfy { $0.k == .opened }, root: root)
+        let isNews = !out.allSatisfy { $0.k == .opened }
+        // Each day's file says who started it; one begun before that was known is told now.
+        let start = started(after, now), isLearned = start != nil && started(before, now).map { ($0.id, $0.tool) == (start!.id, start!.tool) } != true
+        DayLog.append((isLearned ? [start!] : []) + out, chat: after.id, source: after.entrypoint, lead: start, onlyIfKnown: !isNews, root: root)
+    }
+
+    /// Who started the chat; nil when that is not known.
+    public static func started(_ chat: SessionState, _ now: Double) -> DayEvent? {
+        guard let starter = chat.startedBy.flatMap(Starter.init) else { return nil }
+        return DayEvent(.started, now, id: starter == .chat ? chat.parentId : nil, tool: starter.rawValue)
     }
 
     /// The chat was closed: what was still open in its log is over.
@@ -97,7 +106,7 @@ public enum DayRecorder {
 
     /// You answered in the notch: the wait is over now, before the tool's own event says so.
     public static func answered(before: SessionState, after: SessionState, now: Double, root: URL = DayLog.root) {
-        DayLog.append(waitChanges(before, after, now), chat: after.id, source: after.entrypoint, root: root)
+        DayLog.append(waitChanges(before, after, now), chat: after.id, source: after.entrypoint, lead: started(after, now), root: root)
     }
 
     static func waitId(_ wait: WaitingOn) -> String { "w\(Int(wait.since * 1000))-\(wait.agent ?? "")" }

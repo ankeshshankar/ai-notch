@@ -113,6 +113,8 @@ struct PullRequestDetailState: Equatable {
     struct Menu: Equatable {
         var review = "", canReview = false, hard = false, model = "", hasReport = false, clone = false, pinned = false, canPin = false
         var lessons = 0, updated: String?
+        /// Nil where there is nothing to mute: a branch, a preview.
+        var muted: Bool?
     }
 
     var side = Side()

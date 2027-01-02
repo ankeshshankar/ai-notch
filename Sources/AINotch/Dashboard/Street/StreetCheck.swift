@@ -10,7 +10,7 @@ import SwiftUI
 
     static func run(_ expect: (Bool, String) -> Void) {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        scenes(expect); fits(expect); shelf(expect); clicks(expect); keys(expect); field(expect); offer(expect); spoken(expect); calm(expect)
+        surface(expect); scenes(expect); fits(expect); shelf(expect); clicks(expect); keys(expect); field(expect); offer(expect); spoken(expect); calm(expect)
     }
 
     /// The street on a model, in a window far off the screen.
@@ -64,6 +64,15 @@ import SwiftUI
         let sample = TodayFixture.today(which, span: span), model = TodayModel(sample.snapshot, now: sample.now, span: span)
         if let answers { model.answers = answers }
         return Stage(model, size, actions: actions, offer: offer)
+    }
+
+    /// The shaders are there before the street is: another page was shown first.
+    private static func surface(_ expect: (Bool, String) -> Void) {
+        guard StreetRenderer.now() != nil else { return }
+        let s = stage(.today), scale = s.window.backingScaleFactor, size = s.host.bounds.size
+        let want = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+        expect(size.width > 1 && s.host.surface == want, "after another page: the street has a surface as large as the page, not \(s.host.surface.map { "\($0)" } ?? "none")")
+        s.close()
     }
 
     // MARK: Nothing is lost
@@ -281,7 +290,7 @@ import SwiftUI
         final class Words: ObservableObject { @Published var query = "" }
         struct Bar: View {
             @ObservedObject var words: Words
-            var body: some View { DashBar(pane: .today, counts: .sample, week: .sample, isBig: true, prompt: "Search", query: $words.query, pick: { _ in }) { EmptyView() } }
+            var body: some View { DashBar(pane: .today, counts: .sample, width: 1440, prompt: "Search", query: $words.query, pick: { _ in }) { EmptyView() } }
         }
         let words = Words(), window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 1440, height: 80), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

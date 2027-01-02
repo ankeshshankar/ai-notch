@@ -24,7 +24,7 @@ struct ReleasesPlan: Equatable {
         // As on Issues: more height goes to the sky first, and a low window takes some of it back.
         let window = height + DK.bar, usual = isBig ? 900.0 : 620
         let extra = window > usual ? min(80, window - usual) : isBig ? -min(60, (usual - window) * 0.4) : 0
-        quay = (isBig ? 432 : 294) + extra - DK.bar
+        quay = (isBig ? 418 : 280) + extra - DK.bar
     }
     func pick(_ big: Double, _ small: Double) -> Double { isBig ? big : small }
 

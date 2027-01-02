@@ -170,6 +170,10 @@ public struct SessionState: Codable, Sendable, Equatable {
     public var entrypoint: String?
     /// The Claude Code process, to tell a live session from one that crashed.
     public var pid: Int32?
+    /// When that process began, in seconds since 1970: a later one with its number is not it.
+    public var pidStartedAt: Double?
+    /// Who started the chat, in `Starter`'s words, noted once by the hook. Nil: not known, so it is your own.
+    public var startedBy: String?
     /// The session that started this one (a launcher script run from its shell), when known: the hook
     /// stores `AI_NOTCH_PARENT_SESSION`; the app fills the rest from the process tree (`ParentLinks`).
     public var parentId: String?
@@ -348,6 +352,8 @@ public struct SessionState: Codable, Sendable, Equatable {
         guard let tokens = contextTokens, let window = contextWindow else { return .normal }
         return ContextUse.level(tokens: tokens, point: ContextUse.compactPoint(window: window, env: autoCompact))
     }
+    /// Started by another chat or a script, not by you: its own chat is where you look.
+    public var isAutomatic: Bool { Starter.isAutomatic(startedBy) || startedBy != Starter.person.rawValue && entrypoint?.hasPrefix("sdk") == true }
     public var runningAgents: [AgentNow] { agents.filter(\.isRunning) }
     /// A chat of Cursor's own agent, not a Claude Code session.
     public var isCursorAgent: Bool { entrypoint == "cursor-agent" }

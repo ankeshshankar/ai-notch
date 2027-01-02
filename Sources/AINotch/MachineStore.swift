@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// The machine guard for the notch: the footer's RAM chip, the Machine page, the closed
+/// The machine guard for the notch: the notice in the room, the Machine page, the closed
 /// notch's word when memory runs out and the memory-critical notification. Scanning and
 /// closing happen in `MachineSource`, off the main thread; this takes its snapshots and publishes
 /// only what changes on screen. A failed scan shows "—" and touches nothing else.
@@ -24,9 +24,11 @@ final class MachineStore: ObservableObject {
     }
 
     /// The last scan, in its own object: it changes with every 0.1 GB of free memory, so only
-    /// the RAM chip and the Machine panel watch it, not the whole notch.
+    /// the Machine page watches it, not the whole notch.
     let feed = MachineFeed()
     var snapshot: MachineSnapshot { feed.snapshot }
+    /// The memory since the app started, for the dashboard's page.
+    let trail = MachineTrail()
     /// normal, warning or critical: memory's colour and the closed notch's mark. Published only on change.
     @Published private(set) var level: Level = .normal
     /// Setup's switch: off, nothing is scanned and nothing shows.
@@ -41,21 +43,21 @@ final class MachineStore: ObservableObject {
     /// The last close's result, for a few seconds: "Closed 3 · 2.1 GB freed".
     @Published private(set) var note: String?
 
-    static let criticalBelowMB = 2048
+    nonisolated static let criticalBelowMB = 2048
     static let criticalHold: Double = 30
     static let rearmAfter: Double = 600
     private static let enabledKey = "machine.enabled"
     private static let notifyKey = "machine.notifyCritical"
 
     private var source: MachineSource?
-    private var panelOpen = false
+    private(set) var isLookedAt = false
     private var lowSince: Double?
     private var normalSince: Double?
     private var notifyArmed = true
     private var confirmWork: [String: DispatchWorkItem] = [:]
     private var bulkWork: DispatchWorkItem?
     private var noteWork: DispatchWorkItem?
-    /// Opens the notch on the Machine panel (a notification's Open).
+    /// Opens the dashboard on its Machine page (a notification's Open).
     var reveal: (() -> Void)?
 
     init() {
@@ -75,7 +77,7 @@ final class MachineStore: ObservableObject {
             Task { @MainActor in self?.take(snapshot) }
         }
         self.source = source
-        let interval = panelOpen ? 2.0 : 10.0
+        let interval = pace
         Task {
             await source.setInterval(interval)
             await source.start()
@@ -92,6 +94,7 @@ final class MachineStore: ObservableObject {
             if let source { Task { await source.stop() } }
             source = nil
             feed.snapshot = MachineSnapshot()
+            trail.clear()
             level = .normal
             criticalSlot = false
             lowSince = nil
@@ -105,19 +108,24 @@ final class MachineStore: ObservableObject {
         UserDefaults.standard.set(on, forKey: Self.notifyKey)
     }
 
-    /// The Machine panel shows: scan every 2 seconds; else every 10.
-    func setPanelOpen(_ open: Bool) {
-        guard open != panelOpen else { return }
-        panelOpen = open
-        if !open, bulkArmed { disarmBulk() }
-        if let source { Task { await source.setInterval(open ? 2 : 10) } }
+    /// The dashboard's page shows, or no longer: scan every 2 seconds while it does, else every 10.
+    func look(_ isLooking: Bool) {
+        guard isLooking != isLookedAt else { return }
+        isLookedAt = isLooking
+        // "Close idle" asked for its second click; looking away lets it go.
+        if !isLooking, bulkArmed { disarmBulk() }
+        guard let source else { return }
+        let pace = pace
+        Task { await source.setInterval(pace) }
     }
+    /// Seconds between two scans.
+    var pace: Double { isLookedAt ? 2 : 10 }
 
     // MARK: What shows
 
     var memory: MachineMemory? { snapshot.ok ? snapshot.memory : nil }
 
-    static func level(_ memory: MachineMemory?, warnBelowMB: Int) -> Level {
+    nonisolated static func level(_ memory: MachineMemory?, warnBelowMB: Int) -> Level {
         guard let memory else { return .normal }
         if memory.pressure == .critical || memory.availableMB < criticalBelowMB { return .critical }
         if memory.pressure == .warning || memory.availableMB < warnBelowMB { return .warning }
@@ -128,9 +136,12 @@ final class MachineStore: ObservableObject {
     var showsDot: Bool { isOn && level >= .warning }
     var showsSlot: Bool { isOn && criticalSlot }
 
-    /// The warning chips in the panel: low memory, parallel `make verify`, critical pressure.
+    /// The warnings: low memory, parallel `make verify`, critical pressure.
     var warnings: [String] {
-        guard isOn, let memory = snapshot.memory else { return [] }
+        isOn ? Self.warnings(snapshot, config) : []
+    }
+    nonisolated static func warnings(_ snapshot: MachineSnapshot, _ config: MachineConfig) -> [String] {
+        guard let memory = snapshot.memory else { return [] }
         var list: [String] = []
         if memory.availableMB < config.warnBelowMB { list.append("Memory nearly full") }
         if snapshot.verifyCount > 1 { list.append("\(snapshot.verifyCount) verifies in parallel") }
@@ -139,8 +150,9 @@ final class MachineStore: ObservableObject {
     }
 
     /// What "Close idle" would close now: not a row already closing or waiting on Force quit.
-    var idleRows: [MachineRow] {
-        MachineRules.bulkSelection(snapshot.rows).filter { row in
+    var idleRows: [MachineRow] { Self.idleRows(snapshot.rows, actions) }
+    nonisolated static func idleRows(_ rows: [MachineRow], _ actions: [String: RowAction]) -> [MachineRow] {
+        MachineRules.bulkSelection(rows).filter { row in
             switch actions[row.id] {
             case .closing?, .forceQuit?, .confirmForce?: return false
             default: return true
@@ -148,7 +160,7 @@ final class MachineStore: ObservableObject {
         }
     }
 
-    static func shortName(_ row: MachineRow) -> String {
+    nonisolated static func shortName(_ row: MachineRow) -> String {
         switch row.kind {
         case .gradle: return "Gradle"
         case .kotlin: return "Kotlin"
@@ -158,7 +170,7 @@ final class MachineStore: ObservableObject {
         }
     }
 
-    static func stateText(_ state: MachineRowState) -> String {
+    nonisolated static func stateText(_ state: MachineRowState) -> String {
         switch state {
         case .idle(let minutes): return minutes > 0 ? "idle \(minutes)m" : "idle"
         case .inUse: return "in use"
@@ -166,21 +178,22 @@ final class MachineStore: ObservableObject {
         }
     }
 
-    static func size(_ mb: Int) -> String {
+    nonisolated static func size(_ mb: Int) -> String {
         mb < 1024 ? "\(mb) MB" : String(format: "%.1f GB", Double(mb) / 1024)
     }
 
-    static func gigabytes(tenths: Int) -> String { String(format: "%.1f GB", Double(tenths) / 10) }
+    nonisolated static func gigabytes(tenths: Int) -> String { String(format: "%.1f GB", Double(tenths) / 10) }
 
     // MARK: Snapshots
 
-    private func take(_ next: MachineSnapshot) {
+    func take(_ next: MachineSnapshot) {
         guard isOn else { return }
         let settings = BuildsConfig.current?.machine ?? MachineConfig()
         if settings != config { config = settings }
         if next != feed.snapshot { feed.snapshot = next }
         let nextLevel = Self.level(next.memory, warnBelowMB: settings.warnBelowMB)
         if nextLevel != level { level = nextLevel }
+        trail.took(next.ok ? next.memory : nil, level: nextLevel, at: next.scannedAt)
         // Rows gone: their buttons' states with them.
         let ids = Set(next.rows.map(\.id))
         if actions.keys.contains(where: { !ids.contains($0) }) { actions = actions.filter { ids.contains($0.key) } }
@@ -201,7 +214,7 @@ final class MachineStore: ObservableObject {
                 let free = Self.gigabytes(tenths: memory.availableTenths) + " free"
                 Notifier.shared.postMachine(title: "Memory nearly full",
                                             subtitle: biggest.map { "\(free) · \(Self.shortName($0)) \(Self.size($0.footprintMB))" } ?? free,
-                                            body: "Open shows the Machine panel.")
+                                            body: "Open shows the Machine page.")
             }
         }
         // Re-armed after 10 minutes back at normal.
@@ -218,7 +231,7 @@ final class MachineStore: ObservableObject {
     /// A row's button. Idle: closes. Otherwise the first click asks for a second within 4 s.
     /// Still running after SIGTERM: Force quit, which also needs a second click.
     func tap(_ row: MachineRow) {
-        guard row.canClose else { return }
+        guard row.canClose, !HeldKey.isRepeat else { return }
         switch actions[row.id] {
         case .closing?:
             return
@@ -269,7 +282,7 @@ final class MachineStore: ObservableObject {
     /// the bulk kinds (never the emulator or the Simulator, nothing above 5% CPU in the last minute).
     func tapBulk() {
         let rows = idleRows
-        guard !rows.isEmpty else { return }
+        guard !rows.isEmpty, !HeldKey.isRepeat else { return }
         guard bulkArmed else {
             bulkArmed = true
             bulkWork?.cancel()

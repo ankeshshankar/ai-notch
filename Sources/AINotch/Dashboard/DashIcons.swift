@@ -3,7 +3,7 @@ import SwiftUI
 /// The dashboard's own line pictures, drawn on an 18 by 18 field. A path is written as in an SVG file (M L H V C A Z, large
 /// and small letters); circles are given apart.
 enum DashIcon: Equatable {
-    case today, agents, pullRequests, releases, production, issues, usage, search, close, trouble, clock
+    case today, agents, pullRequests, releases, production, issues, usage, tasks, code, machine, search, pin, setup, close, trouble, clock
 
     fileprivate var paths: [String] {
         switch self {
@@ -14,19 +14,28 @@ enum DashIcon: Equatable {
         case .production: ["M7 16 7.7 7h2.6L11 16zM7.5 7V4h3v3M9 1.5V4M12.5 5.5l4-1.5M5.5 5.5l-4-1.5"]
         case .issues: ["M9 5.5v4.2M9 12.2v.3"]
         case .usage: ["M3.5 6.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2z", "M4 11h10M7 4.5v-2h4v2"]
+        case .tasks: ["M8 15h8M8 5.3v.1M5.2 10.1v.1M10.8 10.1v.1"]
+        case .code: ["M5.5 5 1.8 9l3.7 4M12.5 5l3.7 4-3.7 4M10.4 3.5 7.6 14.5"]
+        case .machine: ["M3.5 11.5v-6a1.5 1.5 0 0 1 1.5-1.5h8a1.5 1.5 0 0 1 1.5 1.5v6M1.5 14.5h15"]
         case .search: ["M11.4 11.4 15.2 15.2"]
+        case .pin: ["M6 2.5h6M7 2.5v4L4.5 10h9L11 6.5v-4", "M9 10v5.5"]
+        case .setup: ["M9 1.7v2M9 14.3v2M1.7 9h2M14.3 9h2M3.8 3.8l1.5 1.5M12.7 12.7l1.5 1.5M3.8 14.2l1.5-1.5M12.7 5.3l1.5-1.5"]
         case .close: ["M4 4 14 14M14 4 4 14"]
         case .trouble: ["M9 2.5 16 15H2zM9 7v3.6M9 12.8v.1"]
         case .clock: ["M9 5.5v3.7l2.3 1.5"]
         }
     }
+    /// What is filled when the picture is on.
+    fileprivate var body: String? { self == .pin ? "M7 2.5h4v4L13.5 10h-9L7 6.5z" : nil }
     /// Middle x, y and radius.
     fileprivate var circles: [(CGFloat, CGFloat, CGFloat)] {
         switch self {
         case .agents: [(6.5, 6.5, 3)]
         case .pullRequests: [(4.5, 4, 2), (4.5, 14, 2), (13.5, 14, 2)]
         case .issues: [(9, 9, 6.5)]
+        case .tasks: [(8, 8.5, 6.5)]
         case .search: [(7.8, 7.8, 4.7)]
+        case .setup: [(9, 9, 5.1), (9, 9, 1.7)]
         case .clock: [(9, 9, 6.5)]
         default: []
         }
@@ -37,16 +46,23 @@ struct DashIconView: View {
     let icon: DashIcon
     var size: CGFloat = 18
     var weight: CGFloat = 1.5
+    var fills = false
     var body: some View {
         DashIconShape(icon: icon).stroke(style: StrokeStyle(lineWidth: weight * size / 18, lineCap: .round, lineJoin: .round))
+            .background { if fills { DashIconShape(icon: icon, isBody: true).fill() } }
             .frame(width: size, height: size).accessibilityHidden(true)
     }
 }
 
 private struct DashIconShape: Shape {
     let icon: DashIcon
+    var isBody = false
     func path(in rect: CGRect) -> Path {
         var p = Path()
+        if isBody {
+            if let text = icon.body { SVGPath.add(text, to: &p) }
+            return p.applying(CGAffineTransform(scaleX: rect.width / 18, y: rect.height / 18))
+        }
         for text in icon.paths { SVGPath.add(text, to: &p) }
         for c in icon.circles { p.addEllipse(in: CGRect(x: c.0 - c.2, y: c.1 - c.2, width: 2 * c.2, height: 2 * c.2)) }
         return p.applying(CGAffineTransform(scaleX: rect.width / 18, y: rect.height / 18))

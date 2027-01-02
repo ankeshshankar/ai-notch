@@ -29,9 +29,10 @@ struct BackgroundTaskReader {
 
     // MARK: Which lines
 
-    private static let marks = ["run_in_background", "backgroundTaskId", "\"taskId\"", "isAsync", "running in background", "Monitor started", "Async agent launched", "TaskStop", "task-notification", "\"Monitor\""].map { Array($0.utf8) }
-    /// One of these is in each of them: most lines are passed over after four looks.
-    private static let quick = ["ask", "background", "Async", "Monitor"].map { Array($0.utf8) }
+    private static let movedMark = "moved to the background (ID:"
+    private static let marks = ["run_in_background", "backgroundTaskId", "\"taskId\"", "isAsync", "running in background", "Monitor started", "Async agent launched", "TaskStop", "task-notification", "\"Monitor\"", movedMark, "resumedAgentId"].map { Array($0.utf8) }
+    /// One of these is in each of them: most lines are passed over after five looks.
+    private static let quick = ["ask", "background", "Async", "Monitor", "resumedAgent"].map { Array($0.utf8) }
     private static let bash = Array("\"Bash\"".utf8), described = Array("\"description\"".utf8)
 
     private static func has(_ needle: [UInt8], _ line: UnsafeRawBufferPointer) -> Bool {
@@ -57,8 +58,35 @@ struct BackgroundTaskReader {
         for id in ended { known[id] = nil; ends[id] = nil; stops[id] = nil }
     }
 
-    /// `notes`: also keep the descriptions of its Bash calls. True when the line was about a task.
-    mutating func take(_ line: Data, notes wantNotes: Bool = false) -> Bool {
+    /// What a call says of itself: a command, a monitor or an agent; nil for every other tool.
+    private static func call(_ item: [String: Any], at: Double) -> Call? {
+        let input = item["input"] as? [String: Any], says = input?["description"] as? String, command = input?["command"] as? String
+        return switch item["name"] as? String {
+        case "Bash": Call(kind: .shell, command: command, description: says, timeoutMs: nil, persistent: false, at: at)
+        case "Monitor": Call(kind: .monitor, command: command, description: says, timeoutMs: (input?["timeout_ms"] as? NSNumber)?.intValue, persistent: input?["persistent"] as? Bool == true, at: at)
+        case "Agent", "Task": Call(kind: .agent, command: nil, description: says, timeoutMs: nil, persistent: false, at: at)
+        default: nil
+        }
+    }
+
+    /// The call with this id, in the line that made it.
+    private static func call(_ id: String, in line: Data) -> Call? {
+        guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let content = (entry["message"] as? [String: Any])?["content"] as? [[String: Any]],
+              let item = content.first(where: { $0["type"] as? String == "tool_use" && $0["id"] as? String == id }) else { return nil }
+        return call(item, at: time(entry))
+    }
+
+    /// The task a helper's command became when it was moved to the background: a line of its own that Claude Code adds, with the
+    /// path of that task's output after it. Without the path it is a text about such a move.
+    static func moved(in text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline) where line.hasPrefix("Command ") && line.contains(movedMark) {
+            if let id = BackgroundTasks.after(movedMark, in: String(line)), text.contains("/tasks/\(id).output") { return id }
+        }
+        return nil
+    }
+
+    /// `notes`: also keep the descriptions of its Bash calls. `find`: the line of an earlier call, by its id. True when the line was about a task.
+    mutating func take(_ line: Data, notes wantNotes: Bool = false, find: (String) -> Data? = { _ in nil }) -> Bool {
         guard line.withUnsafeBytes({ Self.isWanted($0, notes: wantNotes) }), let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return false }
         let at = Self.time(entry)
         let message = entry["message"] as? [String: Any]
@@ -87,20 +115,10 @@ struct BackgroundTaskReader {
                 if wantNotes, name == "Bash", let command = input["command"] as? String, let note = CommandPlain.note(command: command, description: input["description"] as? String, at: 0) {
                     notes = CommandPlain.adding(note, to: notes)
                 }
-                switch name {
-                case "Bash" where background:
-                    calls[id] = Call(kind: .shell, command: input["command"] as? String, description: input["description"] as? String, timeoutMs: nil, persistent: false, at: at)
-                case "Monitor":
-                    calls[id] = Call(kind: .monitor, command: input["command"] as? String, description: input["description"] as? String,
-                                     timeoutMs: (input["timeout_ms"] as? NSNumber)?.intValue, persistent: input["persistent"] as? Bool == true, at: at)
-                case "Agent" where background, "Task" where background:
-                    calls[id] = Call(kind: .agent, command: nil, description: input["description"] as? String, timeoutMs: nil, persistent: false, at: at)
-                case "TaskStop":
-                    if let task = input["task_id"] as? String { stops[task] = at; isNew = true }
-                default: break
-                }
+                if name == "TaskStop", let task = input["task_id"] as? String { stops[task] = at; isNew = true }
+                if background || name == "Monitor", let call = Self.call(item, at: at) { calls[id] = call }
             case "tool_result":
-                isNew = answer(item, entry["toolUseResult"] as? [String: Any] ?? [:], at) || isNew
+                isNew = answer(item, entry["toolUseResult"] as? [String: Any] ?? [:], at, find) || isNew
             default: break
             }
         }
@@ -108,14 +126,20 @@ struct BackgroundTaskReader {
     }
 
     /// The answer to a call. The record's `toolUseResult` carries the ids; a subagent's transcript has none, so the result's
-    /// own text ("Command running in background with ID: …") says the same.
-    private mutating func answer(_ item: [String: Any], _ result: [String: Any], _ at: Double) -> Bool {
-        let text = BackgroundTasks.notificationText(item["content"])
-        let call = (item["tool_use_id"] as? String).flatMap { calls.removeValue(forKey: $0) }
+    /// own text ("Command running in background with ID: …") says the same. A command the chat waited for can be moved to the
+    /// background later (it took too long, or a message came): its call asked for nothing, so it is looked up only then.
+    private mutating func answer(_ item: [String: Any], _ result: [String: Any], _ at: Double, _ find: (String) -> Data?) -> Bool {
+        let text = BackgroundTasks.notificationText(item["content"]), asked = item["tool_use_id"] as? String
+        var call = asked.flatMap { calls.removeValue(forKey: $0) }
         func plain(_ text: String?) -> String? { text.flatMap { CommandPlain.clean($0) } }
-        if let id = result["backgroundTaskId"] as? String ?? (call?.kind == .shell ? BackgroundTasks.after("Command running in background with ID:", in: text) : nil) {
-            add(ChatBackgroundTask(id: id, kind: .shell, plain: plain(call?.description), command: call?.command, startedAt: call?.at ?? at,
-                                   outputFile: result["backgroundOutputPath"] as? String ?? BackgroundTasks.path(after: "Output is being written to:", in: text)))
+        func add(_ task: ChatBackgroundTask) { var task = task; task.answeredAt = at; self.add(task) }
+        if let id = result["backgroundTaskId"] as? String ?? (call?.kind == .shell ? BackgroundTasks.after("Command running in background with ID:", in: text) : call == nil && result.isEmpty ? Self.moved(in: text).flatMap { known[$0] == nil ? $0 : nil } : nil) {
+            let wasMoved = call == nil
+            if wasMoved { call = asked.flatMap { id in find(id).flatMap { Self.call(id, in: $0) } } }
+            var task = ChatBackgroundTask(id: id, kind: .shell, plain: plain(call?.description), command: call?.command, startedAt: call?.at ?? at,
+                                          outputFile: result["backgroundOutputPath"] as? String ?? BackgroundTasks.path(after: "Output is being written to:", in: text))
+            task.wasMoved = wasMoved
+            add(task)
         } else if let id = result["taskId"] as? String ?? (call?.kind == .monitor ? BackgroundTasks.after("Monitor started (task", in: text) : nil) {
             add(ChatBackgroundTask(id: id, kind: .monitor, plain: plain(call?.description), command: call?.command, startedAt: call?.at ?? at,
                                    timeoutMs: (result["timeoutMs"] as? NSNumber)?.intValue ?? call?.timeoutMs,
@@ -124,6 +148,9 @@ struct BackgroundTaskReader {
                   result.isEmpty || result["isAsync"] as? Bool == true {
             add(ChatBackgroundTask(id: id, kind: .agent, plain: plain(call?.description ?? result["description"] as? String), startedAt: call?.at ?? at,
                                    outputFile: result["outputFile"] as? String))
+        } else if let id = result["resumedAgentId"] as? String {
+            // A message sent to a helper that had finished: it runs again from here, under its first name.
+            add(ChatBackgroundTask(id: id, kind: .agent, plain: known[id]?.plain, startedAt: at, outputFile: known[id]?.outputFile))
         } else { return false }
         return true
     }
@@ -139,6 +166,8 @@ public final class BackgroundTaskLog {
     public let path: String
     public private(set) var bytesRead = 0
     public private(set) var tasks: [ChatBackgroundTask] = []
+    /// The last `refresh` read the log to its end, an empty one too. Not so: what it does not name may run all the same.
+    public private(set) var isRead = false
     public var notes: [CommandNote] { reader.notes }
     private var reader = BackgroundTaskReader()
     private var offset: UInt64 = 0
@@ -152,6 +181,7 @@ public final class BackgroundTaskLog {
     /// Reads what was added since the last call. True when a task came, went or ended.
     @discardableResult
     public func refresh() -> Bool {
+        isRead = false
         guard let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
         var info = stat()
@@ -159,6 +189,7 @@ public final class BackgroundTaskLog {
         let size = UInt64(max(0, info.st_size)), was = tasks
         if inode != 0, inode != UInt64(info.st_ino) || size < offset || !isSame(handle) { reader = .init(); offset = 0; notesFrom = nil; before = Data() }
         inode = UInt64(info.st_ino)
+        isRead = true
         if size > offset {
             let from = notesFrom ?? (size > Self.notesTail ? size - Self.notesTail : 0)
             notesFrom = from
@@ -179,7 +210,9 @@ public final class BackgroundTaskLog {
         var rest = Data()
         while true {
             let more: Bool = autoreleasepool {
-                guard let chunk = try? handle.read(upToCount: Self.chunk), !chunk.isEmpty else { return false }
+                let chunk: Data
+                do { chunk = try handle.read(upToCount: Self.chunk) ?? Data() } catch { isRead = false; return false }
+                guard !chunk.isEmpty else { return false }
                 bytesRead += chunk.count
                 rest.append(chunk)
                 var used = 0
@@ -191,7 +224,12 @@ public final class BackgroundTaskLog {
                         let end = base.distance(to: UnsafeRawPointer(hit)), line = UnsafeRawBufferPointer(start: base + used, count: end - used)
                         let wantNotes = offset + UInt64(used) >= notesFrom
                         if line.count > 2, BackgroundTaskReader.isWanted(line, notes: wantNotes) {
-                            autoreleasepool { _ = reader.take(Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base + used), count: line.count, deallocator: .none), notes: wantNotes) }
+                            let at = offset + UInt64(used)
+                            autoreleasepool {
+                                _ = reader.take(Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base + used), count: line.count, deallocator: .none), notes: wantNotes) {
+                                    Self.call($0, before: at, in: handle.fileDescriptor)
+                                }
+                            }
                         }
                         used = end + 1; search = used
                     }
@@ -204,5 +242,22 @@ public final class BackgroundTaskLog {
             if !more { break }
         }
         // A line still being written is read again next time.
+    }
+
+    /// The line of an earlier call: it stands a little before its answer, so the last part is looked at first. The place the
+    /// log is read from does not move.
+    private static func call(_ id: String, before end: UInt64, in file: Int32) -> Data? {
+        let mark = Data("\"id\":\"\(id)\"".utf8)
+        for size in [256 << 10, 8 << 20] as [UInt64] {
+            let from = end > size ? end - size : 0
+            var part = Data(count: Int(end - from))
+            guard part.withUnsafeMutableBytes({ pread(file, $0.baseAddress, $0.count, off_t(from)) }) == part.count else { return nil }
+            if let hit = part.range(of: mark, options: .backwards), let stop = part[hit.upperBound...].firstIndex(of: 0x0A) {
+                if let start = part[..<hit.lowerBound].lastIndex(of: 0x0A) { return Data(part[(start + 1)..<stop]) }
+                if from == 0 { return Data(part[..<stop]) }
+            }
+            if from == 0 { return nil }
+        }
+        return nil
     }
 }

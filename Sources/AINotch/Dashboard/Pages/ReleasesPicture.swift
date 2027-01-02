@@ -24,7 +24,7 @@ struct ReleasesScene: View {
         let plan = plan, look = look
         StreetStill(key: Key(look: look, quay: plan.quay)) { p, size in Self.draw(&p, look, plan, size) }
             .frame(width: plan.width, height: plan.ground)
-            // It joins the window's own sky under the line of the week.
+            // It joins the window's own sky under the bar.
             .mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 56); Color.black } }
             .background(alignment: .bottom) { ReleasesBareQuay(end: plan.quayEnd).frame(height: plan.strip) }
     }

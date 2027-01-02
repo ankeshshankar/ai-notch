@@ -105,4 +105,11 @@ final class ActingRepoTests: XCTestCase {
         s.noteToolCall(tool: "Write", input: ["file_path": base + "/nowhere/x"], cwd: a, agentId: nil)
         XCTAssertNil(s.actingRoot)
     }
+
+    func testEveryTemporaryFolderIsNoise() {
+        for folder in ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"] {
+            XCTAssertTrue(ActingRepo.isNoise(folder + "/try-one/src"), folder)
+        }
+        for folder in ["/var/tmpfiles/app", "/w/var/tmp/app", NSHomeDirectory() + "/Code/tmp-app"] { XCTAssertFalse(ActingRepo.isNoise(folder), folder) }
+    }
 }

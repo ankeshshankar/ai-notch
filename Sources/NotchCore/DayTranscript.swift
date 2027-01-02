@@ -12,10 +12,11 @@ public final class DayTranscript {
     /// The folder the chat worked in last.
     public private(set) var folder: String?
     public private(set) var chat: String?
-    /// Prompts a person sent, and those a script did (`claude -p`, which names nobody as their origin).
-    private var fromPerson = false, fromScript = false
+    /// Prompts a person sent, and those that name nobody as their origin, as a script's do (`claude -p`). VS Code has sent a
+    /// person's without a name too, ten in a row: so only one, in a chat read from its start, is a script's.
+    private var fromPerson = 0, fromNobody = 0, isCut = false
     /// Run by a script, with nobody to talk to.
-    public var isHeadless: Bool { entrypoint?.hasPrefix("sdk") == true || fromScript && !fromPerson }
+    public var isHeadless: Bool { entrypoint?.hasPrefix("sdk") == true || fromNobody == 1 && fromPerson == 0 && !isCut }
     public private(set) var bytesRead = 0
     private var title: (custom: String?, ai: String?)
     private var offset: UInt64?
@@ -49,7 +50,8 @@ public final class DayTranscript {
         inode = UInt64(info.st_ino)
         guard size > offset ?? 0 else { return false }
         var at = offset ?? Self.offset(of: since, in: handle, size: size)
-        let before = (events.count, name)
+        let before = (events.count, name, isHeadless)
+        if offset == nil { isCut = at > 0; fromPerson = 0; fromNobody = 0 }
         try? handle.seek(toOffset: at)
         var rest = Data()
         while true {
@@ -67,7 +69,7 @@ public final class DayTranscript {
         }
         // A line still being written is read again next time.
         offset = at
-        return (events.count, name) != before
+        return (events.count, name, isHeadless) != before
     }
 
     /// Reads again from an earlier time: a request still open at midnight began the day before.
@@ -162,6 +164,10 @@ public final class DayTranscript {
         if chat == nil { chat = entry["sessionId"] as? String }
         if entrypoint == nil { entrypoint = entry["entrypoint"] as? String }
         if let cwd = entry["cwd"] as? String { folder = cwd }
+        if type == "user" {
+            let origin = (entry["origin"] as? [String: Any])?["kind"] as? String
+            if origin == "human" { fromPerson += 1 } else if origin == nil, entry["isMeta"] == nil, entry["promptSource"] as? String == "sdk" { fromNobody += 1 }
+        }
         // Before the day asked for: only the names above count.
         guard at >= since else { return }
         switch type {
@@ -202,8 +208,6 @@ public final class DayTranscript {
         let texts = (message["content"] as? String).map { [$0] } ?? items.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
         if texts.contains(where: { $0.hasPrefix("[Request interrupted by user") }) { events.append(DayEvent(.interrupt, at)); return }
         let origin = (entry["origin"] as? [String: Any])?["kind"] as? String
-        if origin == "human" { fromPerson = true }
-        else if origin == nil, entry["isMeta"] == nil, entry["promptSource"] as? String == "sdk" { fromScript = true }
         prompt(texts, origin: origin, isMeta: entry["isMeta"] as? Bool == true,
                isScheduled: entry["turnOrigin"] as? String == "scheduled" && entry["promptSource"] != nil, isQueued: false, at)
     }

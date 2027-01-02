@@ -15,7 +15,7 @@ import SwiftUI
             DashShell {
                 TodayStreet(model: model, actions: TodayActions(), query: way.query, toward: way.toward)
             } bar: {
-                DashBar(pane: way.toward, counts: .sample, week: .sample, isBig: $0, prompt: "", query: .constant(way.query), pick: { _ in }) { EmptyView() }
+                DashBar(pane: way.toward, counts: .sample, width: $0, prompt: "", query: .constant(way.query), pick: { _ in }) { EmptyView() }
             } page: { EmptyView() }
         }
     }

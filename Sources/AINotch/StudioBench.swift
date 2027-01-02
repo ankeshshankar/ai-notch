@@ -35,6 +35,14 @@ final class StudioBench {
         self.stage = stage
         self.window = window
     }
+    /// Keeps a picture of the notch in the folder named after `flag`, where one is.
+    private func picture(_ name: String, _ flag: String) {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: flag), i + 1 < args.count, !args[i + 1].hasPrefix("--") else { return }
+        let folder = URL(fileURLWithPath: args[i + 1], isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        StudioRender.save(stage.studio, CGSize(width: 820, height: 664), to: folder.appendingPathComponent(name + ".png"))
+    }
     private func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
 
     private func run() async {
@@ -84,13 +92,11 @@ final class StudioBench {
 
     // MARK: the other ways through it
 
-    /// `--ways [folder]`: every click that is not an answer: the menu, its pages, the way back, things in the room, notices,
-    /// characters. With a folder it keeps a picture of every page.
+    /// `--ways [folder]`: every click that is not an answer: the menu, the VPN page, the way back, things in the room and
+    /// notices with the dashboard page each opens, characters. With a folder it keeps a picture of the menu and the page.
     private func ways() async {
         var fails = 0
         func expect(_ ok: Bool, _ what: String) { print(ok ? "ok   \(what)" : "FAIL \(what)"); if !ok { fails += 1 } }
-        let args = CommandLine.arguments, folder = args.firstIndex(of: "--ways").flatMap { $0 + 1 < args.count && !args[$0 + 1].hasPrefix("--") ? URL(fileURLWithPath: args[$0 + 1], isDirectory: true) : nil }
-        if let folder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         let studio = stage.studio, over = studio.over
         func at(_ x: Double, _ y: Double) -> CGRect { CGRect(x: studio.bounds.midX + x - 1, y: y - 1, width: 2, height: 2) }
         func menu(_ id: String) -> Bool { click(over.button("studio:menu:\(id)")) }
@@ -122,9 +128,9 @@ final class StudioBench {
         expect(said().contains("Setup"), "VoiceOver hears the menu")
         press(.shut); await wait(0.2)
         expect(!over.isMenuOpen && controller.isExpanded, "Esc closes the menu first")
-        controller.openPanel = "Usage"; await wait(0.8)
+        controller.isVPNOpen = true; await wait(0.8)
         press(.shut); await wait(0.6)
-        expect(controller.openPanel == nil && controller.isExpanded, "then a page")
+        expect(!controller.isVPNOpen && controller.isExpanded, "then the VPN page")
         press(.shut); await wait(0.8)
         expect(!controller.isExpanded, "then the notch")
         stage.made = StudioFixture.scene(8); stage.refresh()
@@ -134,32 +140,48 @@ final class StudioBench {
         expect(click(studio.mark("Menu")), "the menu's mark is there"); await wait(0.3)
         expect(over.isMenuOpen, "the menu opens")
         _ = click(at(0, 150)); await wait(0.2)
-        expect(!over.isMenuOpen && controller.openPanel == nil && controller.isExpanded, "a click beside the menu only closes it")
-        for page in StudioAbout.pages {
-            _ = click(studio.mark("Menu")); await wait(0.25)
-            expect(menu(page.panel), "the menu offers \(page.title)"); await wait(1.2)
-            expect(controller.openPanel == page.panel && !over.isMenuOpen && studio.engine.page != nil, "\(page.title) opens, \(Int(studio.engine.page?.height ?? 0)) pt tall")
-            if let folder { StudioRender.save(studio, CGSize(width: 720, height: 660), to: folder.appendingPathComponent("page-\(page.title.lowercased().replacingOccurrences(of: " ", with: "-")).png")) }
-        }
+        expect(!over.isMenuOpen && !controller.isVPNOpen && controller.isExpanded, "a click beside the menu only closes it")
+        _ = click(studio.mark("Menu")); await wait(0.5)
+        print("     the menu: " + StudioAbout.menu(hasVPN: true).filter { over.button("studio:menu:\($0.id)") != nil }.map(\.title).joined(separator: ", "))
+        picture("menu", "--ways")
+        expect(menu("vpn"), "the menu offers VPN"); await wait(1.2)
+        expect(controller.isVPNOpen && !over.isMenuOpen && studio.engine.page != nil, "VPN opens, \(Int(studio.engine.page?.height ?? 0)) pt tall")
+        let back = controller.hover.zones["page:back"] ?? .null, sides = studio.bounds.midX - controller.geometry.pageWidth / 2
+        expect(back.minX >= sides && back.minX < sides + 40, "and stands inside the notch, its Back \(Int(back.minX - sides)) pt from the edge")
+        picture("vpn", "--ways")
         // Held open for as long as the check needs it.
         controller.open(); await wait(0.8)
         expect(studio.engine.page == nil && studio.pageView == nil, "back in the room, and no page is kept")
-        for (name, x, y, panel) in [("the light rail", -150.0, 45.0, "Usage"), ("the reel", -54, 150, NotchController.commandsPanel), ("the window", 0, 70, NotchController.prodPanel)] {
-            _ = click(at(x, y)); await wait(0.7)
-            expect(controller.openPanel == panel, "a click on \(name) opens \(panel)")
-            controller.openPanel = nil; await wait(0.7)
+        // What you go and read: the notch closes and the dashboard opens on its page. Each time it is closed again, which gives the focus back.
+        let dashboard = DashboardController.shared
+        func opens(_ what: String, _ pane: DashPane, _ press: () -> Bool) async {
+            dashboard.state.pane = pane == .today ? .usage : .today
+            if !controller.isExpanded { controller.toggleFromKeyboard() }
+            controller.open(); await wait(0.9)
+            let pressed = press(); await wait(0.9)
+            expect(pressed && dashboard.isOpen && dashboard.state.pane == pane && !controller.isExpanded && studio.pageView == nil,
+                   "a click on \(what): the dashboard shows \(dashboard.isOpen ? dashboard.state.pane.title : "nothing"), the notch is \(controller.isExpanded ? "open" : "closed")")
+            dashboard.hide(); await wait(0.4)
         }
+        for (name, x, y, pane) in [("the window", 0.0, 70.0, DashPane.production), ("the light rail", -150, 45, .usage), ("the reel", -54, 150, .tasks), ("the notch's own character", 0, 146, .today)] { await opens(name, pane) { click(at(x, y)) } }
+        await opens("the mark of the dashboard", .today) { click(studio.mark("Open the dashboard")) }
+        await opens("\u{201c}Memory nearly full\u{201d}", .machine) { studio.actions.notice("memory"); return true }
+        await opens("\u{201c}1 build running\u{201d}", .builds) { studio.actions.notice("builds"); return true }
+        await opens("\u{201c}Review 6/18\u{201d}", .pullRequests) { studio.actions.notice("review"); return true }
+        stage.made?.extra = 2; stage.refresh()
+        await opens("\u{201c}2 more\u{201d}", .agents) { click(over.button("studio:extra")) }
+        controller.toggleFromKeyboard(); await wait(0.8)
         stage.made = StudioFixture.scene(8, "approval", "question"); stage.refresh(); await wait(1)
         if let other = studio.engine.crew.first(where: { $0.id == "visitor" }) {
             _ = click(at(StudioSize.slotX(other.slot), 120)); await wait(0.6)
             expect(studio.engine.front?.agent == "visitor", "a click on a waiting character brings its question to the board")
         }
         controller.open()
-        controller.openPanel = "Usage"; await wait(0.4)
+        controller.isVPNOpen = true; await wait(0.4)
         controller.toggleFromKeyboard(); await wait(0.8)
         expect(!controller.isExpanded && studio.pageView == nil, "closed with a page open: nothing of it is kept")
         controller.toggleFromKeyboard(); await wait(0.8)
-        expect(controller.openPanel == nil, "something needs you: it opens on that, not on the page")
+        expect(!controller.isVPNOpen, "something needs you: it opens on that, not on the page")
         controller.toggleFromKeyboard()
         print(fails == 0 ? "every way works" : "\(fails) wrong")
         exit(fails == 0 ? 0 : 1)
@@ -242,6 +264,14 @@ final class StudioBench {
             await wait(0.8)
             press(.toggle)
             await wait(1)
+            // It stays above the VPN page, with its buttons whole: Deny, Allow once, and "…" for Allow for this chat.
+            controller.isVPNOpen = true
+            await wait(1)
+            let words = stage.studio.pageView.map(ApprovalsSelfCheck.visibleText(of:)) ?? .failed("no page")
+            expect(["VPN", "made-up-two", "Deny", "Allow once"].allSatisfy(words.has), "above the VPN page the prompt keeps its buttons (\(words.line))")
+            picture("vpn-approval", "--answers")
+            controller.isVPNOpen = false
+            await wait(0.8)
             expect(id("t-studio-2").map { click($0, "chat") } == true, "Allow for this chat is there to click")
             await wait(0.6)
             expect(two.said?.contains(#""destination":"session""#) == true, "Allow for this chat stays with the chat: \(two.said ?? "nothing")")

@@ -23,16 +23,16 @@ enum AgentsKids {
     /// Ended ones stay for five minutes behind "more"; a failed one is always there.
     static let keep: Double = 300
 
-    /// `tasks`: this chat's own. `rows`: the same ones by id, for the command and the ports, which `AgentTask` leaves out.
+    /// `tasks`: this chat's own; nil when its log was not read. `rows`: the same ones by id, for the command and the ports, which `AgentTask` leaves out.
     @MainActor
-    static func of(_ s: SessionState, tasks: [AgentTask], rows: [String: CommandsStore.TaskRow] = [:], now: Double) -> [AgentsKid] {
+    static func of(_ s: SessionState, tasks: [AgentTask]?, rows: [String: CommandsStore.TaskRow] = [:], now: Double) -> [AgentsKid] {
         func isOld(_ end: Double?) -> Bool { end.map { now - $0 > keep } ?? false }
         // Running first, then failed, then the rest.
         func ranked(_ kids: [AgentsKid]) -> [AgentsKid] {
             func rank(_ k: AgentsKid) -> Int { k.tone == .working ? 0 : k.tone == .failed ? 1 : 2 }
             return kids.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
         }
-        let mine = named(tasks, of: s).filter { !isOld($0.endedAt) }.map { (task: $0, kid: kid($0, rows[$0.id])) }
+        let mine = named(tasks ?? [], of: s).filter { !isOld($0.endedAt) }.map { (task: $0, kid: kid($0, rows[$0.id])) }
         let helpers = s.agents.filter { !isOld($0.endedAt) }.map { a -> AgentsKid in
             let failed = a.outcome == .failed, tool = (a.current ?? a.lastTool)?.name
             var kid = AgentsKid(id: "helper-" + a.id, name: a.description.flatMap { $0.isEmpty ? nil : $0 } ?? a.type, isBackground: false,
@@ -51,8 +51,8 @@ enum AgentsKids {
         }).flatMap { k in
             [k] + ranked(mine.filter { helper($0.task) == k.id }.map { var kid = $0.kid; kid.under = k.name; return kid })
         }
-        // The chat's last Stop event counts more than the list could name (the watch is off, or not a Claude Code chat).
-        if tasks.isEmpty, s.backgroundTasks > 0 {
+        // Nothing could be named (the watch is off, or not a Claude Code chat): the chat's last Stop event said how many.
+        if tasks == nil, s.backgroundTasks > 0 {
             out.append(AgentsKid(id: "tasks-" + s.id, name: s.backgroundTasks == 1 ? "1 background task" : "\(s.backgroundTasks) background tasks", isBackground: true,
                                  doing: "Not read by name", note: "The chat said how many when it last stopped."))
         }
@@ -78,7 +78,7 @@ enum AgentsKids {
     static func running(_ sessions: [SessionState], tasks: [String: [AgentTask]]) -> (helpers: Int, background: Int) {
         sessions.reduce(into: (0, 0)) { sum, s in
             sum.0 += s.runningAgents.count
-            guard let all = tasks[s.id], !all.isEmpty else { sum.1 += s.backgroundTasks; return }
+            guard let all = tasks[s.id] else { sum.1 += s.backgroundTasks; return }
             for t in named(all, of: s) where t.isRunning { if t.kind == .agent { sum.0 += 1 } else { sum.1 += 1 } }
         }
     }

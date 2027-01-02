@@ -40,7 +40,7 @@ struct BranchesStreet {
     /// `isLow`: the houses have only their ground floor.
     init(room: PageRoom, isEmpty: Bool, isLow: Bool = false) {
         // Without a map under it the picture has the whole window.
-        let quay = isEmpty ? (room.h * 0.76).rounded() : isLow ? 206 : room.pick(286, 220)
+        let quay = isEmpty ? (room.h * 0.76).rounded() : isLow ? 192 : room.pick(272, 206)
         size = BandSize(width: Double(room.w), isBig: isEmpty && room.isBig, quay: Double(quay - DK.bar), foot: Double(quay + room.pick(40, 30) - DK.bar), window: Double(room.h), trim: isLow ? 21 : room.isBig ? 0 : 7)
     }
 
@@ -115,7 +115,7 @@ struct BranchesFrame<Header: View, Counts: View, Map: View, Foot: View>: View {
         PageGround().frame(width: room.w, height: max(room.h - street.ground, 1)).placed(0, street.ground)
         if let picked, let house = street.scene.houses.first(where: { $0.id == picked }) { AgentsUnderline(width: CGFloat(house.width)).placed(CGFloat(house.x - house.width / 2), street.quay + room.pick(7, 6)) }
         HStack(spacing: room.pick(18, 10)) { counts }.frame(height: room.pick(24, 20)).placed(room.pad, street.quay + room.pick(14, 9.5))
-        header.frame(width: room.w - 2 * room.pad, alignment: .leading).placed(room.pad, room.pick(90, 73))
+        header.frame(width: room.w - 2 * room.pad, alignment: .leading).placed(room.pad, room.pick(76, 59))
         if hasMap {
             VStack(spacing: 0) {
                 AgentsAskCard(asks: asks, now: page.now, actions: page.actions).padding(.leading, room.pad - left).padding(.trailing, room.pad - right).padding(.top, room.pick(12, 7))
@@ -124,7 +124,7 @@ struct BranchesFrame<Header: View, Counts: View, Map: View, Foot: View>: View {
             }
             .frame(width: room.w - left - right, height: max(room.h - top - (isShort ? 10 : room.pick(18, 12)), 60)).placed(left, top)
         } else if !asks.isEmpty {
-            AgentsAskCard(asks: asks, now: page.now, actions: page.actions).frame(width: room.w - 2 * room.pad).placed(room.pad, room.pick(196, 152))
+            AgentsAskCard(asks: asks, now: page.now, actions: page.actions).frame(width: room.w - 2 * room.pad).placed(room.pad, room.pick(182, 138))
         }
         PageTagLayer(tag: hovered.flatMap { id in
             guard let words = tag(id), let house = street.scene.houses.first(where: { $0.id == id }) else { return nil }

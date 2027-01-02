@@ -15,7 +15,7 @@ struct DashboardRoot: View {
         DashShell {
             DashGround(model: model, state: state)
         } bar: {
-            DashLiveBar(model: model, state: state, isBig: $0)
+            DashLiveBar(model: model, state: state, width: $0)
         } page: {
             // Today is the ground under the bar; only the other pages come here.
             DashStage(pane: state.pane) { _ in EmptyView() } page: { pane in
@@ -72,6 +72,9 @@ struct DashPaneHost: View {
         case .builds: ReleasesPage(model: model, board: board, state: state)
         case .usage: UsagePage(model: model, board: board)
         case .production: ProductionPage(model: model, board: board)
+        case .tasks: TasksPage(model: model)
+        case .code: CodePage(model: model)
+        case .machine: MachinePage(model: model)
         }
     }
 }

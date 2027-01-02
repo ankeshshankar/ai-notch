@@ -120,8 +120,22 @@ enum StopWatcherCheck {
         UserDefaults.standard.setVolatileDomain([StopAlerts.onKey: true, StopAlerts.minutesKey: 30], forName: UserDefaults.argumentDomain)
         look(woke + 640)
         expect(StopAlerts.minutes == 30 && watcher.stuck.isEmpty, "with 30 minutes it waits longer")
-        s.transcriptPath = nil
+        // Automatic runs: known, so that their rows can say it, and told to nobody.
+        s.transcriptPath = transcript; s.phase = .working; s.startedBy = Starter.script.rawValue
+        let told = alerts.count
+        for t in stride(from: 660.0, to: 4000, by: 20) { tick(woke + t) }
         look(woke + 4000)
+        expect(watcher.hanging.map(\.session) == ["t-chat"] && watcher.stuck.isEmpty && watcher.counted.isEmpty && alerts.count == told, "an automatic run that hangs is marked, and no alarm: \(watcher.hanging.count), \(watcher.stuck.count)")
+        s.transcriptPath = nil; s.agents = []; s.updatedAt = woke + 4000
+        tick(woke + 4020)
+        expect(watcher.hanging.isEmpty, "one without a log that reported a moment ago does not")
+        for t in stride(from: 4040.0, to: 5840, by: 20) { tick(woke + t) }
+        expect(watcher.hanging.count == 1 && watcher.stuck.isEmpty && alerts.count == told, "after the chosen time it does")
+        s.startedBy = Starter.person.rawValue
+        tick(woke + 5860)
+        expect(watcher.hanging.isEmpty && watcher.stuck.isEmpty, "a chat of yours is no run")
+        s.transcriptPath = nil
+        look(woke + 8000)
         expect(watcher.stuck.isEmpty, "a chat without a log never looks stuck")
         print("stop-watch check: \(checks - failures)/\(checks) passed")
         return failures == 0 ? 0 : 1

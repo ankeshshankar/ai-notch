@@ -44,10 +44,6 @@ enum Motion {
         .asymmetric(insertion: reduce ? .opacity.animation(.easeOut(duration: 0.12)) : AnyTransition(ContentIn()).animation(.easeOut(duration: 0.18).delay(0.05)),
                     removal: .opacity.animation(.easeIn(duration: reduce ? 0.08 : 0.10)))
     }
-    /// A row that appears: slides in from the top, or only fades under Reduce Motion.
-    static var rowIn: AnyTransition { reduce ? .opacity : .move(edge: .top).combined(with: .opacity) }
-    /// A row of a list (build, pull request, deploy) that appears or goes.
-    static var listRow: AnyTransition { .asymmetric(insertion: rowIn, removal: .opacity) }
 
     private struct ContentIn: Transition {
         func body(content: Content, phase: TransitionPhase) -> some View {

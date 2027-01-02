@@ -18,16 +18,44 @@ enum ApprovalsSelfCheck {
         exit(MainActor.assumeIsolated { run() })
     }
 
+    /// What one look at a picture gave: the words in it, or why they could not be read.
+    enum Reading: Equatable {
+        case words(String), failed(String)
+
+        var line: String {
+            switch self {
+            case .words(let text): "text seen: \(text.isEmpty ? "none" : text.replacingOccurrences(of: "\n", with: " | "))"
+            case .failed(let why): "the words could not be read: \(why)"
+            }
+        }
+
+        func has(_ word: String) -> Bool { if case .words(let text) = self { text.contains(word) } else { false } }
+    }
+
     /// The words on screen in `view`, read from its pixels (what you would see), lines joined by newlines.
-    @MainActor static func visibleText(of view: NSView) -> String {
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return "" }
+    /// `.fast` needs no model: `.accurate` builds one on first use, which takes up to a minute on a busy Mac, and when
+    /// that fails (e5rtError 13) every later read in the same process fails too.
+    @MainActor static func visibleText(of view: NSView) -> Reading {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return .failed("no picture of the view") }
         view.cacheDisplay(in: view.bounds, to: rep)
-        guard let image = rep.cgImage else { return "" }
+        guard let image = rep.cgImage else { return .failed("the picture of the view is empty") }
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = .fast
         request.usesLanguageCorrection = false
-        try? VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch { return .failed("\(error)") }
+        return .words((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n"))
+    }
+
+    /// Reads until every word is there, or `seconds` have passed (and three reads, however long one took).
+    @MainActor static func read(_ words: [String], within seconds: Double, pause: Double = 0.5, _ look: () -> Reading) -> Reading {
+        let end = Date().addingTimeInterval(seconds)
+        var reads = 0
+        while true {
+            let seen = look()
+            reads += 1
+            if words.allSatisfy(seen.has) || (reads >= 3 && Date() >= end) { return seen }
+            RunLoop.current.run(until: Date().addingTimeInterval(pause))
+        }
     }
 
     @MainActor static func run() -> Int32 {
@@ -40,6 +68,19 @@ enum ApprovalsSelfCheck {
             let end = Date().addingTimeInterval(seconds)
             while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
         }
+        // Reading the card: a cold start is read again, and a failure is named instead of looking like a missing button.
+        var looks: [Reading] = [.failed("not ready"), .words(""), .words("Allow once\nDeny")]
+        expect(read(["Allow once", "Deny"], within: 0, pause: 0) { looks.removeFirst() }.has("Deny") && looks.isEmpty, "a card that can't be read yet is read again")
+        var reads = 0
+        let gone = read(["Allow once", "Deny"], within: 0, pause: 0) { reads += 1; return .words("Allow once") }
+        expect(reads == 3 && !gone.has("Deny") && gone.line == "text seen: Allow once", "a button that isn't there still fails, and says what was seen")
+        let broken = read(["Deny"], within: 0, pause: 0) { .failed("no model") }
+        expect(!broken.has("Deny") && broken.line == "the words could not be read: no model", "a failed recognition is named")
+        let half = NSTextField(labelWithString: "Allow once")
+        half.font = .systemFont(ofSize: 13, weight: .semibold); half.sizeToFit()
+        let one = visibleText(of: half)
+        expect(one.has("Allow once") && !one.has("Deny"), "a picture with one button has only that one (\(one.line))")
+
         let path = NSTemporaryDirectory() + "ai-notch-approvals-selfcheck-\(getpid()).sock"
         unlink(path)
         let center = ApprovalCenter(path: path)
@@ -76,9 +117,9 @@ enum ApprovalsSelfCheck {
             host.layoutSubtreeIfNeeded()
             spin(1) { false }
             host.layoutSubtreeIfNeeded()
-            let text = visibleText(of: host)
-            expect(text.contains("Allow once"), "the notch card shows a visible Allow control (text seen: \(text.replacingOccurrences(of: "\n", with: " | ")))")
-            expect(text.contains("Deny"), "and a Deny control")
+            let seen = read(["Allow once", "Deny"], within: 20) { visibleText(of: host) }
+            expect(seen.has("Allow once"), "the notch card shows a visible Allow control (\(seen.line))")
+            expect(seen.has("Deny"), "and a Deny control")
             window.contentView = nil
         } else {
             expect(false, "a pending prompt exists to draw")

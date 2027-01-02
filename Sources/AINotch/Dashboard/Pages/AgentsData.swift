@@ -27,6 +27,14 @@ struct AgentsRow: Identifiable, Equatable {
     var transcript: String?
     /// What it has in its hands in the picture (`StreetAct.works`), 2 writes.
     var work = 2
+    /// The chat that started it.
+    var parent: String?
+    /// Automatic runs this chat started: they open under it and are no agents of yours.
+    var runs: [AgentsRow] = []
+    /// It is such a run itself.
+    var isRun = false
+    /// A run that is at work and has been quiet for too long.
+    var isHanging = false
 
     static let kidsShown = 3
     static func mainHeight(_ big: Bool) -> CGFloat { big ? 50 : 38 }
@@ -76,7 +84,16 @@ struct AgentsSnapshot: Equatable {
     var rows: [AgentsRow] = []
     var helpers = 0, background = 0
     var source: DKSource = .fresh
+    /// The automatic runs that stand under no chat here: one closed row at the end. In no count.
+    var automatic: [AgentsRow] = []
+    /// How many of them a chat of yours started that is not open now.
+    var ofEnded = 0
 
+    var isEmpty: Bool { rows.isEmpty && automatic.isEmpty }
+    func row(_ id: String?) -> AgentsRow? {
+        guard let id else { return nil }
+        return rows.first { $0.id == id } ?? automatic.first { $0.id == id } ?? rows.lazy.flatMap(\.runs).first { $0.id == id }
+    }
     func count(_ f: AgentsFilter) -> Int { rows.reduce(0) { $0 + ($1.tone == f.tone ? 1 : 0) } }
 
     /// Waiting longest first, then failed, running (the newest request first), finished lately, the rest.

@@ -48,7 +48,7 @@ enum NotchNowSelfCheck {
         return r
     }
 
-    static func ask(_ id: String, session: String) -> NotchQueue.Ask {
+    static func ask(_ id: String, session: String) -> NotchAsk {
         .init(pending: .init(request: request(id, session: session), shownAt: now - 60), chat: session, kind: "Claude Code", since: now - 60, more: 0, project: "app")
     }
 
@@ -69,7 +69,7 @@ enum NotchNowSelfCheck {
     }
 
     /// The notch's list over the shared count, with plain words.
-    static func needs(_ counts: WorkCounts, asks: [NotchQueue.Ask] = [], alert: ProductionAlert? = nil) -> [NotchNeed] {
+    static func needs(_ counts: WorkCounts, asks: [NotchAsk] = [], alert: ProductionAlert? = nil) -> [NotchNeed] {
         NeedsYou.make(counts, production: alert, asks: asks, waiting: { .init(session: $0, name: $0, reason: nil, since: now) },
                       stopped: { .init(session: $0.session, name: $0.session, reason: nil, at: $0.at) },
                       failed: { f in FailedWorks.make(f, run: words(), stopped: f.stopped.map { .init(session: $0.session, name: $0.session, reason: nil, at: $0.at) }) })
@@ -219,7 +219,7 @@ enum NotchNowSelfCheck {
         expect(said([old, fresh], now + 400) == "Production alert, red", "a new alert turns it red again: \(said([old, fresh], now + 400))")
         expect(NotchFooter.words(.snoozed(1)) == "Production: 1 alert, snoozed" && NotchFooter.words(.snoozed(3)) == "Production: 3 alerts, snoozed", "the words still say what is open")
         expect(NotchFooter.words(.alert(1)) == "Production alert" && NotchFooter.words(.alert(more.askingCount)) == "Production: 2 alerts", "and how many, the same number as the card")
-        expect(BackgroundWords.full(1) == "1 background task" && BackgroundWords.full(2) == "2 background tasks" && BackgroundWords.short(2) == "2 in background", "background tasks have one name")
+        expect(BackgroundWords.full(1) == "1 background task" && BackgroundWords.full(2) == "2 background tasks", "background tasks have one name")
     }
 
     // MARK: Paging

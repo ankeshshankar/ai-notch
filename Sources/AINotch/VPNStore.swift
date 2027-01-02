@@ -196,7 +196,7 @@ final class VPNStore: ObservableObject {
                 if notifyDrop {
                     SoundPlayer.shared.play(.trouble)
                     Notifier.shared.postVPN(title: "VPN is off", subtitle: profile(end.profileId)?.name ?? "VPN",
-                                            body: end.reason ?? "The connection ended. Open shows the VPN panel.")
+                                            body: end.reason ?? "The connection ended. Open shows VPN in the notch.")
                 }
             }
             seenEnd = end.at

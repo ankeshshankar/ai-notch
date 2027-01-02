@@ -129,10 +129,6 @@ struct PullRequest: Equatable, Sendable, Identifiable {
     var approvals: Int { participants.filter { $0.review == .approved }.count }
     var approvalsNeeded: Int { max(reviewers.count, approvals) }
     var changesRequestedBy: [String] { participants.filter { $0.review == .changesRequested }.map(\.person.name) }
-    /// Who asked for my review. Bitbucket does not say who added a reviewer; the author does
-    /// in practice, so it is the author.
-    var requester: PRPerson? { role == .reviewing ? author : nil }
-
     /// What this pull request needs from me now; empty for a quiet one.
     var needs: [PRNeed] {
         var needs: [PRNeed] = []
@@ -144,8 +140,6 @@ struct PullRequest: Equatable, Sendable, Identifiable {
         if role == .mine, approvals > 0, changesRequestedBy.isEmpty { needs.append(.approved) }
         return needs
     }
-
-    var needsSomething: Bool { !needs.isEmpty }
 
     /// My own decision, for the review stages.
     var decision: MyDecision {
@@ -658,7 +652,7 @@ enum PRBudget {
 enum PRRefresh {
     /// A manual read waits this long after the last (launch.json `polling.refreshCooldownSeconds`).
     nonisolated(unsafe) static var cooldown: Double = 15
-    /// The notch opening reads the review lists when the oldest is older than this.
+    /// Today or the Pull requests page coming on show reads the review lists when the oldest is older than this.
     static let openStale: Double = 300
 
     enum Plan: Equatable, Sendable {
@@ -673,7 +667,7 @@ enum PRRefresh {
         return Double(used + cost) <= target ? .all : .limited
     }
 
-    /// Whether the notch opening should read now: the oldest review list is stale (never read counts).
+    /// Whether a page that shows the review lists should read them as it comes on show: the oldest is stale (never read counts).
     static func readsOnOpen(now: Double, oldestReview: Double, lastManual: Double) -> Bool {
         now - lastManual >= cooldown && now - oldestReview > openStale
     }

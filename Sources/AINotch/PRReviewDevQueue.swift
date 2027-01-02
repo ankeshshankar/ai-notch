@@ -125,7 +125,7 @@ extension PRReviewDev {
         many.enqueueForCheck(ref, head: b, auto: true)
         many.enqueueForCheck(ref, head: c, auto: true)
         expect(many.queuedForCheck.map(\.head) == [c] && many.ledger.record(ref.key, head: b) == nil, "queue: pushes while one runs leave one waiting item")
-        expect(many.queueView(for: pull(c)).previousCommitText == "Reviewing · previous commit", "page: the older commit's run is what is said")
+        expect({ if case .previousRunning(_, false) = many.queueView(for: pull(c)) { true } else { false } }(), "page: the older commit's run is what is said")
         expect(many.queueView(for: pull(a)) == .plain, "page: the running commit's own page is plain")
 
         // The page's two buttons: skipping the waiting commit leaves the run alone.

@@ -16,7 +16,7 @@ final class Notifier: NSObject {
     /// A build notification's action: open the run, or copy its failure details.
     enum BuildAction { case open, copy }
     var onBuild: ((String, BuildAction) -> Void)?
-    /// A machine guard notification's Open: the notch on its Machine panel.
+    /// A machine guard notification's Open: the dashboard's Machine page.
     var onMachine: (() -> Void)?
     /// A VPN notification's Open: the notch on its VPN panel.
     var onVPN: (() -> Void)?
@@ -176,7 +176,7 @@ final class Notifier: NSObject {
     }
 
     /// The machine guard's memory-critical news: only while the screen is locked, like the other
-    /// status news. Its one action is Open (the notch's Machine panel); nothing is ever closed
+    /// status news. Its one action is Open (the dashboard's Machine page); nothing is ever closed
     /// from a notification.
     func postMachine(title: String, subtitle: String, body: String) {
         guard isAvailable, Self.mayPostAlerts else { return }
@@ -397,8 +397,8 @@ extension Notifier {
 }
 
 extension Notifier {
-    /// A Claude usage limit crossed 80% or 95%: notifies while unlocked too (you are about to be
-    /// stopped mid-work). One per window, threshold and reset. "Open" (or a click) opens the Usage page.
+    /// An account's limit passed 80% or 95%: notifies while unlocked too (you are about to be
+    /// stopped mid-work). One per account, a newer one replacing the older. "Open" (or a click) opens the Usage page.
     func postLimit(id: String, title: String, body: String) {
         guard isAvailable else { return }
         let content = UNMutableNotificationContent()
@@ -423,42 +423,38 @@ enum SessionAlerts {
     static var failureOn: Bool { UserDefaults.standard.object(forKey: failureKey) as? Bool ?? true }
 }
 
-/// Watches Claude's usage limits for the 80% and 95% marks, with the time to the reset and, when
-/// two readings allow, when this pace runs out.
+/// Watches the limits of every account for the 80% and 95% marks. `LimitMarks` decides what is told, `LimitWords` says it.
 @MainActor
 final class LimitAlerts {
+    typealias Send = @MainActor (_ id: String, _ title: String, _ body: String) -> Void
+
     static let shared = LimitAlerts()
     static let enabledKey = "limits.alerts"
-    static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+    static var isEnabled: Bool { isEnabled(.standard) }
+    private static func isEnabled(_ defaults: UserDefaults) -> Bool { defaults.object(forKey: enabledKey) as? Bool ?? true }
+    private static let toldKey = "limits.told"
+    /// What the version before kept, for Claude Code alone.
     private static let sentKey = "limits.alertsSent"
-    private static let marks: [Double] = [95, 80]
 
-    /// The previous reading per window, for the pace.
-    private var previous: [String: (used: Double, at: Double)] = [:]
+    private let defaults: UserDefaults
+    private let send: Send
+    private var marks: LimitMarks
 
-    func check(_ limits: ToolLimits) {
-        guard Self.isEnabled else { return }
-        for (name, window) in [("5-hour", limits.fiveHour), ("weekly", limits.weekly)] {
-            guard let window else { continue }
-            let used = window.usedPercent
-            var pace: Double?
-            if let last = previous[name], limits.at > last.at + 60, used > last.used {
-                pace = (used - last.used) / (limits.at - last.at)
-            }
-            if previous[name].map({ used < $0.used }) ?? true || pace != nil { previous[name] = (used, limits.at) }
-            guard let mark = Self.marks.first(where: { used >= $0 }) else { continue }
-            let sent = UserDefaults.standard.stringArray(forKey: Self.sentKey) ?? []
-            guard let id = LimitMarks.fresh(window: name, mark: Int(mark), resetsAt: window.resetsAt, at: limits.at, sent: sent) else { continue }
-            UserDefaults.standard.set(Array((sent + [id]).suffix(40)), forKey: Self.sentKey)
-            var parts: [String] = []
-            if let resets = window.resetsAt, resets > limits.at { parts.append("Resets in \(elapsed(resets - limits.at)).") }
-            if let pace, pace > 0 {
-                let left = (100 - used) / pace
-                if let resets = window.resetsAt, limits.at + left < resets {
-                    parts.append("At this pace it runs out in about \(elapsed(left)).")
-                }
-            }
-            Notifier.shared.postLimit(id: id, title: "Claude \(name) limit at \(Int(used.rounded()))%", body: parts.joined(separator: " "))
-        }
+    /// A check gives both, so nothing real is kept or sent.
+    init(defaults: UserDefaults = .standard, send: @escaping Send = { Notifier.shared.postLimit(id: $0, title: $1, body: $2) }) {
+        self.defaults = defaults
+        self.send = send
+        marks = defaults.data(forKey: Self.toldKey).flatMap { try? JSONDecoder().decode(LimitMarks.self, from: $0) }
+            ?? LimitMarks(sent: defaults.stringArray(forKey: Self.sentKey) ?? [])
+    }
+
+    func check(_ groups: [AccountMatch.Group], now: Double = Date().timeIntervalSince1970) {
+        let before = marks.told
+        let alerts = marks.take(groups, now: now)
+        // Kept before it is sent: should the app end here, one is told too little, never twice.
+        if marks.told != before, let data = try? JSONEncoder().encode(marks) { defaults.set(data, forKey: Self.toldKey) }
+        // Switched off, the limits are followed all the same: switched on, it tells what passes from then on.
+        guard Self.isEnabled(defaults) else { return }
+        for alert in alerts { send(alert.account.id, LimitWords.title(alert), LimitWords.body(alert, now: now)) }
     }
 }

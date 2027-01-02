@@ -129,7 +129,7 @@ final class FailureSheetModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         panel.prompt = "Choose"; panel.message = "Choose the folder the agent works in"
-        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        guard panel.runModalAboveNotch({ panel.runModal() }) == .OK, let path = panel.url?.path else { return }
         Task { await read(path) }
     }
 
@@ -218,7 +218,7 @@ struct FailureSheet: View {
             .padding(.top, small ? 10 : 14)
             editor.padding(.top, 8).disabled(state.step == .starting)
             buttons {
-                Button(action: actions.start) {
+                Button(action: HeldKey.once(actions.start)) {
                     HStack(spacing: 7) {
                         if state.step == .starting { DashSpinner(size: 12, color: .windowBackgroundColor) }
                         Text(state.step == .starting ? "Starting" : "Start agent")
@@ -245,7 +245,7 @@ struct FailureSheet: View {
     // MARK: Parts
 
     private func title(_ text: String) -> some View { Text(text).font(.dk(.title)).foregroundStyle(DK.ink1).accessibilityAddTraits(.isHeader) }
-    private func main(_ title: String, _ act: @escaping () -> Void) -> some View { Button(title, action: act).buttonStyle(.dkMain).keyboardShortcut(.defaultAction) }
+    private func main(_ title: String, _ act: @escaping () -> Void) -> some View { Button(title, action: HeldKey.once(act)).buttonStyle(.dkMain).keyboardShortcut(.defaultAction) }
 
     private func buttons<B: View>(cancel: String = "Cancel", @ViewBuilder _ more: () -> B) -> some View {
         HStack(spacing: 8) {

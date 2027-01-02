@@ -19,8 +19,8 @@ Click the preview to play the full video (35 seconds, no sound). Everything on t
 
 - **Sessions and approvals.** Hover the notch and it opens into a small room: each agent is a character at its own lamp,
   and the one that needs you comes to the front with its question. Answer Claude Code's permission prompts and
-  questions there. The Agents list has every open session in VS Code, Cursor and the terminal, with its title, model,
-  state, current tool and subagents; a click jumps to its window.
+  questions there. What you go and read is on the dashboard: its Agents page has every open session in VS Code, Cursor and
+  the terminal, with its title, model, state, current tool and subagents, and jumps to its window.
   [Details](docs/GUIDE.md#permission-prompts-and-questions)
 - **Stuck-agent alerts.** An agent that has waited for your answer, or has been quiet with nothing running, for 10
   minutes is told once: the notch opens with one sentence, or a notification comes while the screen is locked. Setup →
@@ -38,15 +38,16 @@ Click the preview to play the full video (35 seconds, no sound). Everything on t
   - *Runs.* Each run of a head is kept in `runs/<n>/`; cards are rebuilt from the latest full run and keep your on/off choices.
   - *Lessons.* A card you switch off, a reply you agree with, or a comment from someone else we missed becomes a proposal; only one you approve is added to the skill's `lessons.md`.
   [Details](docs/GUIDE.md#pull-requests)
-- **Dashboard.** A window with seven pages: Today, Agents, Pull requests, Releases, Production (with alerts and
-  app), Issues and Usage. Pull request review is inside Pull requests; there is no
+- **Dashboard.** A window with ten pages: Today, Agents, Pull requests, Releases, Production (with alerts and
+  app), Issues, Usage, Tasks, Code and Machine. A pin keeps it in front of other windows. Pull request review is
+  inside Pull requests; there is no
   separate review window. A running review shows its live progress there (steps, reviewer tiles, file map,
   one lane per agent), and the open notch says "Review 6/18" at its top.
   Shortcuts: ⌘/ lists them, ⌘K switches pull request, ⌘⇧B reviews a branch.
   [Details](docs/GUIDE.md#dashboard)
-- **Production.** Datadog monitors and incidents in the open notch's window, with a page, a red name beside the notch for new alerts and a
-  deploy check. [Health](docs/GUIDE.md#production-health-datadog),
-  [Production panel](docs/GUIDE.md#production-panel)
+- **Production.** Datadog monitors and incidents in the open notch's window and on a page of the dashboard, a red name beside the
+  notch for new alerts, and a deploy check. [Health](docs/GUIDE.md#production-health-datadog),
+  [Numbers and deploy check](docs/GUIDE.md#productions-numbers-and-deploy-check)
 - **Machine guard.** Free memory and the dev processes holding it, with a button to close idle
   ones. [Details](docs/GUIDE.md#machine-guard)
 - **VPN.** Connect your OpenVPN profiles from the notch, with nothing else to install. It can send only the hosts you
@@ -65,7 +66,7 @@ The full guide, with every setting and limit, is [docs/GUIDE.md](docs/GUIDE.md).
 
 ### Dashboard
 
-A normal window with its pages in a bar at the top (⌘1 to ⌘7), opened with **⌃⌥B** or a quick **four-finger tap** on
+A normal window with its pages in a bar at the top (⌘1 to ⌘9, and ⌘0), opened with **⌃⌥B** or a quick **four-finger tap** on
 the trackpad (Setup → General switches the tap off; it uses the private MultitouchSupport framework through
 `dlopen` and falls back to the shortcut alone if it cannot load; a four-finger swipe or pinch never counts).
 The same trigger or ⌘W closes it. It opens on Today:
@@ -79,6 +80,9 @@ The same trigger or ⌘W closes it. It opens on Today:
 - **Production**: healthy or not, open and past alerts, server errors, sign-in steps, monitors and app versions.
 - **Issues**: your Linear issues with the agent and the pull request of each.
 - **Usage**: the plan limits, and tokens or cost by day, chat, repository, model and tool.
+- **Tasks**: everything that runs in the background, by chat, with Stop.
+- **Code**: the lines Claude Code wrote, by day and repository, beside what was committed to git.
+- **Machine**: the memory, what development tools hold of it with Close, and staying awake with the lid closed.
 
 Where each page reads its data, and what it keeps: [the guide](docs/GUIDE.md#where-the-dashboard-reads-its-data).
 

@@ -15,6 +15,8 @@ public struct ParentLinks: Equatable, Sendable {
     /// child session id -> parent session id, for every link seen so far.
     public private(set) var seen: [String: String]
     private var checkedAt: [String: Double] = [:]
+    /// The children whose own file named the parent, not the process tree.
+    private var named: Set<String> = []
 
     public init(seen: [String: String] = [:]) { self.seen = seen }
 
@@ -44,13 +46,18 @@ public struct ParentLinks: Equatable, Sendable {
     /// Links of sessions that are gone are forgotten.
     public mutating func apply(_ sessions: [SessionState], now: Double, parentOf: (Int32) -> Int32?) -> [SessionState] {
         var owners: [Int32: SessionState] = [:]
-        for s in sessions { if let pid = s.pid { owners[pid] = s } }
+        // Two chats with one process: the one that began first is its own, the other was written down with its caller's.
+        for s in sessions { if let pid = s.pid, owners[pid].map({ s.startedAt < $0.startedAt }) ?? true { owners[pid] = s } }
         let ids = Set(sessions.map(\.id))
         var out = sessions
         for i in out.indices {
             let s = out[i]
             if let explicit = s.parentId, explicit != s.id {
                 seen[s.id] = explicit
+                named.insert(s.id)
+            } else if s.startedBy == Starter.person.rawValue || named.remove(s.id) != nil {
+                // A run that you went on with by hand belongs to no other chat any more; nor does one whose file names none now.
+                seen[s.id] = nil
             } else if seen[s.id] == nil, let pid = s.pid, now - (checkedAt[s.id] ?? -.infinity) >= Self.retryAfter {
                 checkedAt[s.id] = now
                 if let found = Self.ancestor(of: pid, ownedBy: owners, parentOf: parentOf, own: s) { seen[s.id] = found }
@@ -59,6 +66,7 @@ public struct ParentLinks: Equatable, Sendable {
         }
         seen = seen.filter { ids.contains($0.key) }
         checkedAt = checkedAt.filter { ids.contains($0.key) }
+        named.formIntersection(ids)
         return out
     }
 }

@@ -11,7 +11,7 @@ enum DashboardPreview {
 
     static func register() {
         DashRender.pages["street-parts"] = { _ in AnyView(StreetPartsGallery()) }
-        AgentsPicturePage.register(); BranchesPicturePage.register(); ReleasesPicturePage.register()
+        AgentsPicturePage.register(); BranchesPicturePage.register(); ReleasesPicturePage.register(); DashCardsPicture.register()
         DashRender.pages["today"] = today
         DashRender.pages["window"] = { arguments in
             let store = ReleaseBoardStore(fixture: true)
@@ -33,14 +33,36 @@ enum DashboardPreview {
         DashRender.pages["checks"] = { arguments in
             page(.health, arguments, ChecksBoard(state: ChecksFixture.state(DashRender.option("--state", arguments) ?? "fine", query: DashRender.option("--query", arguments) ?? "")))
         }
-        // `usage <out.png> [--state name] [--range 14d|30d|year] [--query words] [--over week|five|spending|3|chat:c1] [--measure tokens] [--more] [--real]`: the Usage page (Pages/UsagePageFixture.swift).
+        // `usage <out.png> [--state name] [--range 14d|30d|year] [--query words] [--tool Cursor] [--open chats,runs,models:Codex] [--over week|five|spending|3|chat:c1] [--measure tokens] [--more] [--real]`: the Usage page, or with `--more` its "Hours and totals" card (Pages/UsagePageFixture.swift).
         DashRender.pages["usage"] = { arguments in
-            let span = DashRender.option("--range", arguments).flatMap(UsageSpan.init(rawValue:)) ?? .fortnight, query = DashRender.option("--query", arguments) ?? "", measure = DashRender.option("--measure", arguments).flatMap(UsageMeasure.init(rawValue:)) ?? .cost
-            if arguments.contains("--more") { return AnyView(UsageMoreCard(more: UsagePageFixture.state("many", span: span).more).background(DK.popover)) }
+            let span = DashRender.option("--range", arguments).flatMap(UsageSpan.init(rawValue:)) ?? .fortnight, query = DashRender.option("--query", arguments) ?? "", measure = DashRender.option("--measure", arguments).flatMap(UsageMeasure.init(rawValue:)) ?? .cost, only = DashRender.option("--tool", arguments)
+            if arguments.contains("--more") { return AnyView(UsageMoreCard(more: UsagePageFixture.state(DashRender.option("--state", arguments) ?? "many", span: span, only: only).more, only: only).background(DK.popover)) }
             UsagePageFixture.seat()
-            let state = arguments.contains("--real") ? UsagePageCheck.real(span, measure) ?? .make(.init()) : UsagePageFixture.state(DashRender.option("--state", arguments) ?? "normal", span: span, query: query, measure: measure)
-            let board = UsageBoard(state: state, span: .constant(span), pointed: DashRender.option("--over", arguments).flatMap(UsageSpot.init))
+            let state = arguments.contains("--real") ? UsagePageCheck.real(span, measure, only) ?? .make(.init()) : UsagePageFixture.state(DashRender.option("--state", arguments) ?? "normal", span: span, query: query, measure: measure, only: only)
+            let opened = Set((DashRender.option("--open", arguments) ?? "").split(separator: ",").map { String($0).replacing(":", with: "\n") })
+            let board = UsageBoard(state: state, span: .constant(span), only: .constant(only), pointed: DashRender.option("--over", arguments).flatMap(UsageSpot.init), opened: opened)
             return AnyView(DashPicture(pane: .usage, counts: DashCounts(needsYou: 2, agents: 5, pullRequests: 3), query: query, measure: measure) { board })
+        }
+        // `tasks <out.png> [--state name] [--filter running] [--sort memory] [--query words] [--over chat|row:id] [--ask id]`: the Background tasks page (Pages/TasksPageFixture.swift).
+        DashRender.pages["tasks"] = { arguments in
+            TasksPageFixture.seat()
+            let filter = DashRender.option("--filter", arguments).flatMap(TasksFilter.init(rawValue:)) ?? .all, sort = DashRender.option("--sort", arguments).flatMap(TasksSort.init(rawValue:)) ?? .active, query = DashRender.option("--query", arguments) ?? ""
+            let state = TasksPageFixture.state(DashRender.option("--state", arguments) ?? "normal", filter: filter, sort: sort, query: query)
+            let over = DashRender.option("--over", arguments).map { $0.hasPrefix("row:") ? TasksSpot.row(String($0.dropFirst(4))) : .chat($0) }
+            return AnyView(DashPicture(pane: .tasks, counts: DashCounts(needsYou: 2, agents: 5, pullRequests: 3, tasks: state.running), query: query) { TasksBoard(state: state, filter: .constant(filter), sort: .constant(sort), pointed: over, asked: DashRender.option("--ask", arguments)) })
+        }
+        // `machine <out.png> [--state name] [--query words] [--over time:0.4|part:used|row:id] [--armed id]`: the Machine page (Pages/MachinePageFixture.swift).
+        DashRender.pages["machine"] = { arguments in
+            let over: MachineSpot? = DashRender.option("--over", arguments).flatMap { text in
+                let value = text.split(separator: ":").last.map(String.init) ?? ""
+                return text.hasPrefix("time:") ? Double(value).map { .time($0) } : text.hasPrefix("row:") ? .row(value) : .part(value == "free" ? .free : value == "compressed" ? .compressed : .used)
+            }
+            let asked: [String: MachineStore.RowAction] = DashRender.option("--armed", arguments).map { [$0: .confirm] } ?? [:]
+            return page(.machine, arguments, MachineBoard(state: MachinePageFixture.state(DashRender.option("--state", arguments) ?? "normal", query: DashRender.option("--query", arguments) ?? "", actions: asked), pointed: over))
+        }
+        // `code <out.png> [--state name] [--query words] [--over days back]`: the Code page (Pages/CodePageFixture.swift).
+        DashRender.pages["code"] = { arguments in
+            page(.code, arguments, CodeBoard(state: CodePageFixture.state(DashRender.option("--state", arguments) ?? "normal", query: DashRender.option("--query", arguments) ?? ""), pointed: DashRender.option("--over", arguments).flatMap { Int($0) }))
         }
         // `prs <out.png> [--state name] [--query words] [--over id]`: the Pull requests page (Pages/PullRequestsFixture.swift).
         DashRender.pages["prs"] = { arguments in

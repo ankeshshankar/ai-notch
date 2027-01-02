@@ -3,8 +3,8 @@ import DashCore
 import Foundation
 import NotchCore
 
-/// One made-up day, every place that says how many things need you: the closed notch, the opened notch (its page and its
-/// Agents panel), Today, and the count behind them. Part of `--notch-selfcheck`. Real stores with nothing started: no
+/// One made-up day, every place that says how many things need you: the closed notch, the opened one, Today, and
+/// the count behind them. Part of `--notch-selfcheck`. Real stores with nothing started: no
 /// network, no Keychain, no socket, and a session folder of its own.
 @MainActor
 enum NeedsYouAgreeCheck {
@@ -36,7 +36,7 @@ enum NeedsYouAgreeCheck {
         var waiting = chat("waits", .waiting), stopped = chat("stopped", .idle)
         waiting.waitingSince = now - 60
         stopped.failure = "server_error"; stopped.failedAt = now - 120; stopped.finishedAt = now - 120
-        let sessions = SessionStore(), reviews = ReviewStore(), builds = BuildStore(), machine = MachineStore(), vpn = VPNStore()
+        let sessions = SessionStore(), reviews = ReviewStore(), builds = BuildStore()
         sessions.injectForCheck([waiting, stopped, chat("asks", .waiting), chat("works", .working)])
         func prompt(_ id: String) -> ApprovalRequest { ApprovalRequest(id: id, session: "asks", agent: nil, agentType: nil, tool: "Bash", server: nil, detail: "npm test", sessionRules: [], since: now - 30) }
         sessions.approvals.injectForCheck([prompt("p1"), prompt("p2")])
@@ -57,8 +57,7 @@ enum NeedsYouAgreeCheck {
             RunLoop.main.run(until: Date().addingTimeInterval(0.6))
             let count = WorkCounts.live(board, now: clock ? Date().timeIntervalSince1970 : now).needsYou
             let page = NeedsYou.make(store: sessions, builds: builds, prod: prod, reviews: reviews)
-            let panel = NotchQueue.make(store: sessions, builds: builds, prod: prod, machine: machine, vpn: vpn, needs: page)
-            let all = ["page": page.things, "panel": panel.itemCount, "today": today.snapshot.needsYou ?? -1, "today's list": today.snapshot.needs.count]
+            let all = ["page": page.things, "today": today.snapshot.needsYou ?? -1, "today's list": today.snapshot.needs.count]
             expect(all.values.allSatisfy { $0 == count }, "\(what): every place says \(count): \(all.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" })")
             // The pull requests among them: the Pull requests page, and the list beside a single one.
             let counts = WorkCounts.live(board, now: clock ? Date().timeIntervalSince1970 : now), prs = reviews.mine + reviews.toReview

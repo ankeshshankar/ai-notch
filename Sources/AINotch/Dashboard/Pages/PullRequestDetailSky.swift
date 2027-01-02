@@ -28,6 +28,7 @@ struct PRDetailWords: View {
     let listed: Bool
     let width: CGFloat, isBig: Bool
     let actions: PullRequestDetailActions
+    private static func mutedWidth(_ isBig: Bool) -> CGFloat { PullRequestsMuted.width(isBig, gap: 14) + DKFit.width("Muted", isBig ? 14 : 12.5, .medium) }
     private static let gone = "That pull request is no longer in your list (merged, declined or not yours to review now). Showing the first one."
 
     static func height(_ s: PullRequestDetailState, width: CGFloat, isBig: Bool) -> CGFloat {
@@ -47,7 +48,12 @@ struct PRDetailWords: View {
                     Button(action: back) { Text("\u{2039} All").font(.page(Sky.text(isBig), 600)).foregroundStyle(PageInk.row).fixedSize().contentShape(Rectangle()) }
                         .buttonStyle(.plain).keyboardShortcut("[", modifiers: .command).accessibilityLabel("All pull requests").help("All pull requests (\u{2318}[)")
                 }
-                AgentsText(state.byline, width - (listed ? 0 : 40), page: isBig ? 14 : 12.5, 600).foregroundStyle(PageInk.line)
+                let isMuted = state.menu.muted == true
+                AgentsText(state.byline, width - (listed ? 0 : 40) - (isMuted ? Self.mutedWidth(isBig) : 0), page: isBig ? 14 : 12.5, 600).foregroundStyle(PageInk.line).fixedSize(horizontal: isMuted, vertical: false)
+                if isMuted {
+                    HStack(spacing: 4) { PullRequestsMuted(isBig: isBig).accessibilityHidden(true); Text("Muted").font(.page(isBig ? 14 : 12.5, 500)) }
+                        .foregroundStyle(PageInk.quiet).fixedSize().help(PullRequestsMuted.help).accessibilityElement(children: .ignore).accessibilityLabel("Muted").accessibilityHint(PullRequestsMuted.help)
+                }
             }
             .frame(height: Sky.small(isBig), alignment: .top)
             AgentsText(state.title, width, page: Sky.title(isBig), 600, lines: 2).foregroundStyle(PageInk.strong).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)

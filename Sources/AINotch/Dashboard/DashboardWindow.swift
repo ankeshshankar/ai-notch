@@ -1,9 +1,10 @@
 import AppKit
+import Combine
 import SwiftUI
 
-/// The dashboard: a normal window with its pages in a sidebar, opened by the four-finger tap and the
+/// The dashboard: a normal window with its pages along the top, opened by the four-finger tap and the
 /// board shortcut (Control-Option-B), always on Today. It follows the system's light or dark look. Closing it (the button, Esc is
-/// the search field's) hands focus back to the app that was in front.
+/// the search field's) hands focus back to the app that was in front. Pinned (DashPin.swift), it stays over other apps' windows on its own desktop.
 @MainActor
 final class DashboardController: NSObject, NSWindowDelegate {
     static let shared = DashboardController()
@@ -20,13 +21,39 @@ final class DashboardController: NSObject, NSWindowDelegate {
         state.onRefresh = { [weak model] in model?.launch.refreshAll() }
         // While the window is closed the page is only being set up; `show` counts the one it opens on.
         state.onPane = { [weak self] in if self?.isOpen == true { OpenCounter.page($0) } }
+        state.onPin = { [weak self] in self?.togglePin() }
+        state.onSetup = { [weak self] in self?.openSetup() }
+        state.isPinned = UserDefaults.standard.bool(forKey: DashPin.key)
+        watchScans(model)
         DashboardMenu.install(controller: self)
         installPaneKeys()
     }
 
     private var paneKeys: Any?
 
-    /// Command-1 to Command-7 switch tabs from every page. The Pull requests pane has focusable
+    /// The lists two pages show are scanned often only while that page can be seen. Old review lists are read again when a page with them comes on show,
+    /// and the comments the Pull requests page showed are no longer new once it is left.
+    private func watchScans(_ model: ReleaseBoardModel) {
+        scans = state.$pane.combineLatest(state.$visible).map { Self.looks(at: $0, isSeen: $1) }.removeDuplicates { $0 == $1 }
+            .sink { [weak model] looks in
+                MainActor.assumeIsolated {
+                    CommandsStore.shared.look(looks.tasks)
+                    model?.machine?.look(looks.machine)
+                    model?.reviews?.setLooking(looks.pulls)
+                    if looks.today || looks.pulls { model?.reviews?.readIfOld() }
+                }
+            }
+    }
+    private var scans: AnyCancellable?
+    /// The pages whose coming on show matters to a store; at most one of them is in sight. Today says how many pull requests wait for a review.
+    nonisolated static func looks(at pane: DashPane, isSeen: Bool) -> (tasks: Bool, machine: Bool, pulls: Bool, today: Bool) {
+        (isSeen && pane == .tasks, isSeen && pane == .machine, isSeen && pane == .pullRequests, isSeen && pane == .today)
+    }
+
+    /// Setup, at the page that fits the one in front.
+    func openSetup() { SetupWindowController.shared.show(page: isOpen ? state.pane.setup : nil) }
+
+    /// Command-1 to Command-9 and Command-0 switch tabs and Command-comma opens Setup from every page. The Pull requests pane has focusable
     /// views of its own that can take a key before the menu sees it, so the dashboard window
     /// checks these keys first; the menu items stay for the menu and the shortcut list.
     private func installPaneKeys() {
@@ -34,14 +61,15 @@ final class DashboardController: NSObject, NSWindowDelegate {
         paneKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.isOpen, event.window === self.window,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-                  let key = event.charactersIgnoringModifiers, key.count == 1, let n = Int(key), n >= 1,
-                  n <= DashTab.allCases.count else { return event }
-            self.state.tab = DashTab.allCases[n - 1]
+                  let key = event.charactersIgnoringModifiers else { return event }
+            if key == "," { self.openSetup(); return nil }
+            guard let tab = DashTab(key: key) else { return event }
+            self.state.tab = tab
             return nil
         }
     }
 
-    func toggle() { isOpen ? hide() : show() }
+    func toggle() { DashPin.closes(isOpen: isOpen, isPinned: state.isPinned, isHere: window?.isOnActiveSpace ?? true) ? hide() : show() }
 
     func show(pane: DashPane? = nil) {
         guard let model else { return }
@@ -55,7 +83,7 @@ final class DashboardController: NSObject, NSWindowDelegate {
         state.reset()
         if let pane { state.pane = pane }
         let window = self.window ?? makeWindow(model)
-        if !window.styleMask.contains(.fullScreen) { center(window) }
+        if !window.styleMask.contains(.fullScreen) { place(window) }
         model.open()
         state.visible = true
         NSApp.activate()
@@ -74,8 +102,9 @@ final class DashboardController: NSObject, NSWindowDelegate {
         window.orderOut(nil)
         model?.launch.markSeen()
         model?.closed()
-        // Focus goes back to the app that was in front, if it is still running.
-        if let app = previous, !app.isTerminated, app != NSRunningApplication.current { app.activate() }
+        // Focus goes back to the app that was in front, if it is still running. A pinned window can be closed while the
+        // user works in another app: that one keeps the focus.
+        if NSApp.isActive, let app = previous, !app.isTerminated, app != NSRunningApplication.current { app.activate() }
         previous = nil
     }
 
@@ -91,12 +120,69 @@ final class DashboardController: NSObject, NSWindowDelegate {
         return false
     }
 
+    // MARK: The pin
+
+    func togglePin() {
+        state.isPinned.toggle()
+        UserDefaults.standard.set(state.isPinned, forKey: DashPin.key)
+        if state.isPinned { keepPlace() } else { UserDefaults.standard.removeObject(forKey: DashPin.placeKey) }
+        guard let window else { return }
+        DashPin.apply(state.isPinned, to: window, isFullScreen: isFullScreen)
+    }
+
+    private var isFullScreen: Bool { isGoingFull || window?.styleMask.contains(.fullScreen) == true }
+    private var isGoingFull = false
+    /// The app puts the window somewhere itself: that is not a place the user gave it.
+    private var isPlacing = false
+
+    /// Pinned, where the user left it; else in the middle, at the usual size.
+    private func place(_ window: NSWindow) {
+        isPlacing = true
+        defer { isPlacing = false }
+        if state.isPinned, let saved = DashPin.saved() {
+            window.setFrame(DashPin.place(saved, screens: NSScreen.screens.map(\.visibleFrame), smallest: window.minSize), display: false)
+        } else { center(window) }
+        DashPin.apply(state.isPinned, to: window, isFullScreen: false)
+    }
+    private func keepPlace() {
+        guard state.isPinned, !isPlacing, !isFullScreen, let window, window.isVisible, !window.isMiniaturized else { return }
+        DashPin.save(window.frame)
+    }
+    func windowDidMove(_ notification: Notification) { keepPlace() }
+    func windowDidResize(_ notification: Notification) { keepPlace() }
+
+    /// Pinned, the window stays while the user goes from app to app: closing it later must not bring back an old one.
+    private func followFocus() {
+        guard focus == nil else { return }
+        focus = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                guard let self, self.state.isPinned, self.isOpen, let app, app != NSRunningApplication.current else { return }
+                self.previous = app
+            }
+        }
+    }
+    private var focus: (any NSObjectProtocol)?
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        isGoingFull = true
+        if let window { DashPin.apply(state.isPinned, to: window, isFullScreen: true) }
+    }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        isGoingFull = false
+        DashPin.apply(state.isPinned, to: window, isFullScreen: false)
+    }
+
     private func center(_ window: NSWindow) {
         let point = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
-        let size = NSSize(width: min(1320, screen.visibleFrame.width - 80), height: min(860, screen.visibleFrame.height - 80))
-        let frame = NSRect(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.midY - size.height / 2, width: size.width, height: size.height)
-        window.setFrame(frame, display: false)
+        window.setFrame(Self.usualPlace(on: screen.visibleFrame), display: false)
+    }
+    /// The size the dashboard opens at: the one its owner gave it. A smaller screen keeps a margin around it.
+    nonisolated static let usualSize = NSSize(width: 1658, height: 935)
+    nonisolated static func usualPlace(on screen: NSRect) -> NSRect {
+        let size = NSSize(width: min(usualSize.width, screen.width - 80), height: min(usualSize.height, screen.height - 80))
+        return NSRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height)
     }
 
     private func makeWindow(_ model: ReleaseBoardModel) -> NSWindow {
@@ -109,6 +195,7 @@ final class DashboardController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("")
         window.delegate = self
         self.window = window
+        followFocus()
         return window
     }
 
@@ -125,7 +212,7 @@ final class DashboardController: NSObject, NSWindowDelegate {
     /// `show()` still brings forward from another Space. Checked by `--dashboard-window-check`.
     static func configure(_ window: NSWindow) {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
+        window.collectionBehavior = DashPin.behaviour(false)
         // The page draws its own top bar. An empty toolbar gives the title bar that bar's height, so the three window
         // buttons stand in its middle.
         window.titlebarAppearsTransparent = true
@@ -138,6 +225,10 @@ final class DashboardController: NSObject, NSWindowDelegate {
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        isGoingFull = false
+        if let window { DashPin.apply(state.isPinned, to: window, isFullScreen: false) }
+        // Pinned while it was full screen: its place is the one it came back to.
+        keepPlace()
         // Closed while full screen: the window left full screen first, now it goes.
         if hideAfterExit { hideAfterExit = false; hide() }
     }

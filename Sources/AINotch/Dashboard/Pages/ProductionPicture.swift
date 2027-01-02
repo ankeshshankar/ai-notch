@@ -20,9 +20,9 @@ struct ProductionPlace: Hashable {
 
     init(_ room: PageRoom) {
         self.room = room
-        floor = room.pick(548, 342) + room.extra; ground = floor + room.pick(46, 38)
+        floor = room.pick(534, 328) + room.extra; ground = floor + room.pick(46, 38)
         end = room.w - room.pick(310, 244); tower = room.w - room.pick(178, 146)
-        half = room.pick(47, 30); lamp = room.pick(126, 103); host = room.pick(4.6, 3.7)
+        half = room.pick(47, 30); lamp = room.pick(112, 89); host = room.pick(4.6, 3.7)
     }
     /// The left end of the bars: they make room for the host.
     func start(_ isAlarm: Bool) -> CGFloat { isAlarm ? room.pick(190, 146) : room.pad }

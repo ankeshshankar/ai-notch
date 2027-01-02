@@ -290,29 +290,67 @@ final class BranchesModel: ObservableObject {
     }
 }
 
-/// The lines glide to their new places when an agent comes or goes, for a third of a second; the rest of the time nothing runs.
+/// The lines glide to their new places when an agent comes or goes, and the names along them when something came in their way,
+/// for a third of a second; the rest of the time nothing runs.
 @MainActor
 final class BranchEase: ObservableObject {
     @Published private(set) var y: [String: Double] = [:]
+    /// How far along its line each name stands just now.
+    @Published private(set) var along: [String: Double] = [:]
+    /// Where the names were put last: the next map begins with these. Nothing is drawn by it, so it tells nobody.
+    private(set) var words: [String: BranchLayout.Label] = [:]
     private var from: [String: Double] = [:], to: [String: Double] = [:], began = 0.0
-    static let time = 0.35
+    private var ways: [String: Way] = [:]
+    nonisolated static let time = 0.35
+    /// A name that gives way by less is there at once: the clock takes the whole map along by as much.
+    nonisolated static let least = 6.0
+
+    /// One name's way to its place.
+    private struct Way {
+        var from: Double, to: Double, began = 0.0
+        func at(_ now: Double) -> Double { from + (to - from) * BranchEase.part(now - began) }
+    }
+    /// How much of the way is done after `passed` seconds.
+    nonisolated private static func part(_ passed: Double) -> Double { 1 - pow(1 - min(1, max(0, passed / time)), 3) }
 
     func go(_ next: [String: Double], parent: (String) -> String?, still: Bool) {
         guard next != to else { return }
         // A new line grows out of its parent's.
         var start = next
         if !still, !y.isEmpty { for id in next.keys { start[id] = y[id] ?? parent(id).flatMap { y[$0] } ?? next[id] } }
-        to = next; from = start
-        DashPulse.shared.remove(self)
+        to = next
         // A height that only gave way by a hair is not worth a glide.
-        guard start.contains(where: { abs($0.value - (next[$0.key] ?? 0)) > 0.5 }) else { y = next; return }
-        y = start; began = CACurrentMediaTime()
-        DashPulse.shared.add(self) { [weak self] _ in self?.step() }
+        guard start.contains(where: { abs($0.value - (next[$0.key] ?? 0)) > 0.5 }) else { from = next; y = next; return }
+        from = start; y = start; began = CACurrentMediaTime()
+        run()
     }
 
+    /// The names' places on the newest map. One that is new stands at its place at once, and so does one that only gave way
+    /// a little, as they do while the clock goes on.
+    func stand(_ labels: [String: BranchLayout.Label], still: Bool) {
+        words = labels
+        let now = CACurrentMediaTime()
+        var next: [String: Way] = [:]
+        for (id, label) in labels {
+            let end = label.along
+            guard !still, var way = ways[id] else { next[id] = Way(from: end, to: end); continue }
+            if abs(end - way.to) > Self.least { way = Way(from: way.at(now), to: end, began: now) } else if now - way.began < Self.time { way.to = end } else { way = Way(from: end, to: end) }
+            next[id] = way
+        }
+        ways = next
+        show(at: now)
+        if isOnTheWay(now) { run() }
+    }
+
+    private func isOnTheWay(_ now: Double) -> Bool { ways.values.contains { $0.from != $0.to && now - $0.began < Self.time } }
+    private func show(at now: Double) { let next = ways.mapValues { $0.at(now) }; if next != along { along = next } }
+
+    private func run() { DashPulse.shared.add(self) { [weak self] _ in self?.step() } }
     private func step() {
-        let p = min(1, (CACurrentMediaTime() - began) / Self.time), e = 1 - pow(1 - p, 3)
-        y = Dictionary(uniqueKeysWithValues: to.map { id, end in let begin = from[id] ?? end; return (id, begin + (end - begin) * e) })
-        if p >= 1 { DashPulse.shared.remove(self) }
+        let now = CACurrentMediaTime(), e = Self.part(now - began)
+        let lines = Dictionary(uniqueKeysWithValues: to.map { id, end in let begin = from[id] ?? end; return (id, begin + (end - begin) * e) })
+        if lines != y { y = lines }
+        show(at: now)
+        if now - began >= Self.time, !isOnTheWay(now) { DashPulse.shared.remove(self) }
     }
 }

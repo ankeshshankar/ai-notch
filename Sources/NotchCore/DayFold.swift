@@ -36,6 +36,11 @@ public struct DayFold {
     public private(set) var repository: String?
     public private(set) var name: String?
     public private(set) var isHidden = false
+    /// Who started it, when that is known, and which chat did.
+    public private(set) var starter: Starter?
+    public private(set) var parent: String?
+    /// The last word on it counts: a run that you went on with by hand is yours, whatever it began as.
+    public var isAutomatic: Bool { starter.map { $0 != .person } ?? (source?.hasPrefix("sdk") == true) }
     /// The first thing heard was not a request: the one it belongs to began earlier than what was read.
     public private(set) var beganEarlier = false
     /// Where each call is: request and position.
@@ -61,6 +66,11 @@ public struct DayFold {
         case .header: recordedSince = min(recordedSince ?? e.t, e.t); source = e.tool ?? source; return
         case .name: if let text = e.text { name = text }; return
         case .hidden: isHidden = true; return
+        case .started:
+            starter = e.tool.flatMap(Starter.init) ?? starter
+            // A chat that is not named may be the one named before; a script is none.
+            parent = e.id ?? (e.tool == Starter.script.rawValue ? nil : parent)
+            return
         case .request:
             if let repo = e.repo { repository = repo }
             if let last = requests.last, e.t - last.start <= Self.samePrompt, last.calls.isEmpty, last.title == e.text || e.t - last.start < 1 {
@@ -224,7 +234,7 @@ public struct DayFold {
             out.append(DayRequest(id: r.id, title: name, start: r.start, end: end, outcome: outcome, steps: steps,
                                   waits: Self.union(r.waits)))
         }
-        return DayLane(id: id, title: title ?? known ?? repository ?? "Chat", repository: known ?? repository, waitsAreComplete: false, requests: out)
+        return DayLane(id: id, title: title ?? known ?? repository ?? "Chat", repository: known ?? repository, waitsAreComplete: false, requests: out, isAutomatic: isAutomatic, parent: parent)
     }
 
     /// Waits of several threads at once, as the times the chat had at least one.

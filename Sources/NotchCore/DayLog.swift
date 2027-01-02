@@ -30,6 +30,8 @@ public struct DayEvent: Codable, Sendable, Equatable {
         case name = "n"
         /// Not a chat to show: a pull-request review the app runs itself.
         case hidden = "h"
+        /// Who started it, as its tool, in `Starter`'s words: you, a script, or another chat (its id, when known).
+        case started = "a"
     }
 
     public var k: Kind
@@ -96,9 +98,10 @@ public enum DayLog {
 
     /// Appends the events in one write. Each line starts with a newline of its own, so a line cut short by a crash
     /// spoils nothing after it. `onlyIfKnown`: not when the chat has no log today or yesterday (opening and closing a
-    /// chat nobody used is not history). Any failure is silent: the day misses a line, the chat goes on.
+    /// chat nobody used is not history). `lead`: written after the header of a file this begins. Any failure is silent: the
+    /// day misses a line, the chat goes on.
     @discardableResult
-    public static func append(_ events: [DayEvent], chat: String, source: String? = nil, onlyIfKnown: Bool = false, root: URL = root) -> Bool {
+    public static func append(_ events: [DayEvent], chat: String, source: String? = nil, lead: DayEvent? = nil, onlyIfKnown: Bool = false, root: URL = root) -> Bool {
         guard let first = events.first else { return true }
         let url = file(chat, day: day(of: first.t), root: root)
         if onlyIfKnown, access(url.path, F_OK) != 0,
@@ -118,13 +121,24 @@ public enum DayLog {
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == getuid() else { return false }
         var data = Data()
         let encoder = JSONEncoder()
-        for event in (info.st_size == 0 ? [DayEvent(.header, first.t, id: chat, tool: source)] : []) + events {
+        let isNew = info.st_size == 0
+        for event in (isNew ? [DayEvent(.header, first.t, id: chat, tool: source), lead].compactMap { $0 } : []) + events.filter({ !isNew || $0 != lead }) {
             guard let line = try? encoder.encode(event) else { continue }
             data.append(0x0A)
             data.append(line)
         }
         data.append(0x0A)
         return data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) } == data.count
+    }
+
+    /// Whether this chat was an automatic run before `start`, by today's and yesterday's log: false when one of them has it as
+    /// yours, nil when neither knows it from then. `start` is when its process began: what it did in there says nothing new. But
+    /// the line that says you went on with it counts whenever it was written: a service may have begun long before.
+    public static func wasAutomatic(_ chat: String, before start: Double, now: Double, root: URL = root) -> Bool? {
+        let days = [Int32(0), -1].compactMap { try? Data(contentsOf: file(chat, day: day(of: startOfDay(now, offset: $0)), root: root)) }.map(parse)
+        if days.joined().contains(where: { $0.k == .started && $0.tool == Starter.person.rawValue }) { return false }
+        let folds = days.map { DayFold($0.filter { $0.t < start }) }.filter { !$0.isHidden && !$0.requests.isEmpty }
+        return folds.isEmpty ? nil : folds.allSatisfy(\.isAutomatic)
     }
 
     /// The events in a file's bytes; a broken or unknown line is skipped.

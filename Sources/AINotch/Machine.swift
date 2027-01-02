@@ -390,7 +390,7 @@ enum MachineRules {
     }
 }
 
-/// A row as the panel shows it.
+/// A row as the Machine page shows it.
 struct MachineRow: Equatable, Sendable, Identifiable {
     var id: String
     var kind: MachineKind

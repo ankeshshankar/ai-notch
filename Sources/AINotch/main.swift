@@ -134,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         releaseBoard.easBuilds = { [weak builds] in MainActor.assumeIsolated { builds?.eas.builds ?? [] } }
         releaseBoard.start()
         let boardModel = ReleaseBoardModel(board: releaseBoard, sessions: store, builds: builds, reviews: reviews, prod: prod)
+        boardModel.machine = machine
         boardModel.launch.start()
         ReleaseBoardController.shared.configure(model: boardModel)
         controller = NotchController(store: store, builds: builds, prod: prod, machine: machine, vpn: vpn, reviews: reviews)
@@ -208,6 +209,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--scan-usage"), index + 1 <
     exit(0)
 }
 
+// A dev check, never the app: Cursor's usage into a copy of a ledger.
+if let index = CommandLine.arguments.firstIndex(of: "--cursor-usage-run"), index + 1 < CommandLine.arguments.count {
+    exit(UsageScanner.readCursorOnce(ledger: URL(fileURLWithPath: CommandLine.arguments[index + 1]), Array(CommandLine.arguments[(index + 2)...])))
+}
+
 // A dev check, never the app: without a path it says so and stops.
 if let index = CommandLine.arguments.firstIndex(of: "--chat-title") {
     guard index + 1 < CommandLine.arguments.count, !CommandLine.arguments[index + 1].isEmpty else {
@@ -261,6 +267,12 @@ ReleaseBoardSelfCheck.runIfAsked(CommandLine.arguments)
 // Dev check of the review window's comment, chat and post logic (a dry run, nothing sent), never the app: `--review-selfcheck`.
 PRReviewDev.runIfAsked(CommandLine.arguments)
 
+// Dev check of the accounts' limits, never the app: `--limits-check`, `--codex-hooks-check`.
+AccountDev.runIfAsked(CommandLine.arguments)
+
+// Dev check of the limit alerts, from a reading to the words, with nothing sent, never the app: `--limit-alerts-check`.
+LimitAlertsCheck.runIfAsked(CommandLine.arguments)
+
 // Dev check of Cursor's usage parsing and totals, never the app: `--cursor-usage-selfcheck`.
 CursorUsageSelfCheck.runIfAsked(CommandLine.arguments)
 CommandsTasksDump.runIfAsked(CommandLine.arguments)
@@ -291,6 +303,7 @@ StudioSelfCheck.runIfAsked(CommandLine.arguments)
 // Dev check of the dashboard window's full-screen flags, never shown: `--dashboard-window-check`.
 DashboardWindowCheck.runIfAsked(CommandLine.arguments)
 AgentsPageCheck.runIfAsked(CommandLine.arguments)
+OwnChatsCheck.runIfAsked(CommandLine.arguments)
 BranchesPageCheck.runIfAsked(CommandLine.arguments)
 BranchesLive.runIfAsked(CommandLine.arguments)
 ReleasesPageCheck.runIfAsked(CommandLine.arguments)

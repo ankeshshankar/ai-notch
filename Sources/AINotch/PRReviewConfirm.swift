@@ -65,7 +65,7 @@ struct PRReviewConfirm: View {
         HStack(spacing: 10) {
             Spacer(minLength: 0)
             Button("Cancel") { model.overlay = nil }.keyboardShortcut(.cancelAction)
-            Button(confirm, action: action).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!enabled)
+            Button(confirm, action: HeldKey.once(action)).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!enabled)
         }
     }
 
