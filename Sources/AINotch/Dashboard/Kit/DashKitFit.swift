@@ -70,10 +70,13 @@ enum DKFit {
     static func shorter(_ text: String) -> [String] {
         let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard parts.count > 1 else { return [text] }
-        return [parts.joined(separator: " ")] + (1..<min(parts.count, 37)).reversed().filter { $0 <= 12 || $0 % 2 == 0 }.map { n in
-            let end = bare(parts[n - 1])
-            return (parts[..<(n - 1)] + [end]).joined(separator: " ") + "\u{2026}"
+        var out: [String] = [parts.joined(separator: " ")]
+        for n in (1..<min(parts.count, 37)).reversed() where n <= 12 || n % 2 == 0 {
+            var few = Array(parts[..<(n - 1)])
+            few.append(bare(parts[n - 1]))
+            out.append(few.joined(separator: " ") + "\u{2026}")
         }
+        return out
     }
 
     /// A word without the comma after it.

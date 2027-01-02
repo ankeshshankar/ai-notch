@@ -486,9 +486,10 @@ struct UsagePageState: Equatable {
     }
     /// What the tokens of a tool were, the largest first.
     private static func kinds(_ t: TokenTally) -> [Row] {
-        [("Read again", t.cacheRead, "What it had read before and took from its memory. This costs the least."), ("Read for the first time", t.input, "New text: your words, files and answers of commands."),
+        let all: [(name: String, tokens: Int, help: String)] = [("Read again", t.cacheRead, "What it had read before and took from its memory. This costs the least."), ("Read for the first time", t.input, "New text: your words, files and answers of commands."),
          ("Kept to read again", t.cacheWrite, "New text that was also put in its memory."), ("Written", t.output, "What it wrote, thinking included. This costs the most.")]
-            .filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }.map { Row(id: $0.0, name: $0.0, amount: Double($0.1), help: $0.2) }
+        let used = all.filter { $0.tokens > 0 }.sorted { $0.tokens > $1.tokens }
+        return used.map { Row(id: $0.name, name: $0.name, amount: Double($0.tokens), help: $0.help) }
     }
     private static let notAll = "not all priced"
 

@@ -80,7 +80,8 @@ final class SetupModel: ObservableObject {
     }
     /// Hooks in the user's files point at this copy (all of them or some).
     var connected: Bool {
-        [claude, cursor, codex, gemini, opencode].contains { $0 == .done || $0 == .incomplete }
+        let all: [ItemStatus?] = [claude, cursor, codex, gemini, opencode]
+        return all.contains { (status: ItemStatus?) -> Bool in status == .done || status == .incomplete }
     }
     var unquarantineCommand: String { HookProbe.unquarantineCommand(location.bundle) }
 
