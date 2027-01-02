@@ -690,14 +690,21 @@ public struct BranchLayout: Equatable, Sendable {
     static func steady(_ wish: Double, from: Double, to: Double, lines: [Double], room: Double) -> Double {
         let half = BranchRows.half, from = max(0, from), to = max(from, to), wish = min(to, max(from, wish))
         // Right before and right behind each row, at either edge.
-        let beside = lines.flatMap { [$0 - half, $0 + half, $0 + half - room, $0 - half - room] }.filter { $0 > from && $0 < to }
+        // Typed and step by step: in one expression it is more than GitHub's compiler can work out.
+        var beside: [Double] = []
+        for y in lines { for at: Double in [y - half, y + half, y + half - room, y - half - room] where at > from && at < to { beside.append(at) } }
         func cut(_ at: Double) -> Int {
             lines.reduce(0) { sum, y in
                 let gone = max(at - (y - half), y + half - at - room), isWhole = gone <= 3 || gone >= half * 2 - 3
                 return sum + (isWhole ? 0 : BranchRows.shown(y, from: at, room: room) > 0 ? 3 : 1)
             }
         }
-        return ([wish, from, to] + beside).map { (at: $0, cut: cut($0)) }.min { ($0.cut, abs($0.at - wish)) < ($1.cut, abs($1.at - wish)) }?.at ?? wish
+        var best = wish, fewest = cut(wish)
+        for at: Double in [from, to] + beside {
+            let n = cut(at)
+            if n < fewest || (n == fewest && abs(at - wish) < abs(best - wish)) { best = at; fewest = n }
+        }
+        return best
     }
 
     /// Where to go so that one of these lines is in view: nil when one is, else the nearest is brought to the middle.

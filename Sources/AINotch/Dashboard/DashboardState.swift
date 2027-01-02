@@ -156,7 +156,7 @@ final class DashboardState: ObservableObject {
     @Published var range: DashRange = .day
     /// The window can be seen. Hidden, covered or minimised, a page stops its clock and its reads.
     @Published var visible = false
-    /// Kept in front of other apps' windows, on every desktop (DashPin.swift). The controller holds the choice.
+    /// Kept in front of other apps' windows, on one desktop (DashPin.swift). The controller holds the choice.
     @Published var isPinned = false
     var onPin: () -> Void = {}
     var onSetup: () -> Void = {}

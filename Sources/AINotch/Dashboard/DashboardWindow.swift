@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The dashboard: a normal window with its pages along the top, opened by the four-finger tap and the
 /// board shortcut (Control-Option-B), always on Today. It follows the system's light or dark look. Closing it (the button, Esc is
-/// the search field's) hands focus back to the app that was in front. Pinned (DashPin.swift), it stays over other apps' windows.
+/// the search field's) hands focus back to the app that was in front. Pinned (DashPin.swift), it stays over other apps' windows on its own desktop.
 @MainActor
 final class DashboardController: NSObject, NSWindowDelegate {
     static let shared = DashboardController()
@@ -69,7 +69,7 @@ final class DashboardController: NSObject, NSWindowDelegate {
         }
     }
 
-    func toggle() { isOpen ? hide() : show() }
+    func toggle() { DashPin.closes(isOpen: isOpen, isPinned: state.isPinned, isHere: window?.isOnActiveSpace ?? true) ? hide() : show() }
 
     func show(pane: DashPane? = nil) {
         guard let model else { return }

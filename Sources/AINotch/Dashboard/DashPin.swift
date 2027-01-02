@@ -1,15 +1,15 @@
 import AppKit
 
-/// "Keep the dashboard in front": over other apps' windows and on every desktop, under the notch, Setup and the app's own
+/// "Keep the dashboard in front": over other apps' windows on the desktop it was pinned on, under the notch, Setup and the app's own
 /// questions. The choice and the place the window was given are remembered; nothing opens by itself.
 enum DashPin {
     static let key = "dashboard.pinned", placeKey = "dashboard.pinnedPlace"
 
     /// Over other apps' normal windows; the notch, Setup and the questions stand higher (`.notch`, `.aboveNotch`, a modal panel).
     static let level = NSWindow.Level.floating
-    /// Without a pin a window comes to the desktop it is opened on.
+    /// Pinned, the window belongs to its one desktop: neither on all of them nor brought along. Without a pin it comes to the desktop it is opened on.
     static func behaviour(_ isPinned: Bool) -> NSWindow.CollectionBehavior {
-        isPinned ? [.canJoinAllSpaces, .managed, .participatesInCycle, .fullScreenPrimary] : [.moveToActiveSpace, .fullScreenPrimary]
+        isPinned ? [.managed, .participatesInCycle, .fullScreenPrimary] : [.moveToActiveSpace, .fullScreenPrimary]
     }
     /// Full screen wins: there the window is an ordinary one, and pinned again once it is back.
     @MainActor
@@ -19,6 +19,9 @@ enum DashPin {
         if window.level != level { window.level = level }
         if window.collectionBehavior != behaviour { window.collectionBehavior = behaviour }
     }
+
+    /// The four-finger tap and the shortcut close a dashboard that is open; one pinned on another desktop is gone to instead.
+    static func closes(isOpen: Bool, isPinned: Bool, isHere: Bool) -> Bool { isOpen && (!isPinned || isHere) }
 
     // MARK: The place
 

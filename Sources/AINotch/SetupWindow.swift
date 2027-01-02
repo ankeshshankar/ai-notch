@@ -507,6 +507,8 @@ final class SetupWindowController: NSObject, NSWindowDelegate {
             let size = NSSize(width: min(Self.size.width, screen.width - 2 * Self.margin), height: min(Self.size.height, screen.height - 2 * Self.margin))
             window.setFrame(NSRect(x: (screen.midX - size.width / 2).rounded(), y: (screen.midY - size.height / 2).rounded(), width: size.width, height: size.height), display: true)
         }
+        // On this desktop first: an app with no window here is taken to one it has, such as a dashboard pinned on another desktop.
+        window.orderFrontRegardless()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }

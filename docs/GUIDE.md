@@ -1090,7 +1090,8 @@ where you left it.
 
 #### Keep in front
 
-The pin in the bar (also Window → Keep in Front) holds the dashboard over the windows of other apps and takes it along to every desktop. It does
+The pin in the bar (also Dashboard → Keep in Front) holds the dashboard over the windows of other apps, on the desktop where you
+pinned it; it does not follow you to the others. The tap or the shortcut on another desktop takes you to it, also after you closed it there. It does
 not take the keyboard away from the app you are in, and opening the dashboard's own windows (Setup, a file picker) still puts them in front of it. In full
 screen it has nothing to do and waits until the window leaves it. The choice and the window's place are remembered; the dashboard still
 opens only when you open it. What happens when its page is out of sight stays the same: pinned but covered, or on a sleeping display, nothing in it moves.

@@ -27,6 +27,8 @@ final class VPNSignInController: NSObject, NSWindowDelegate {
         panel.setContentSize(host.view.fittingSize)
         panel.title = "Sign in to \(profile?.name ?? "VPN")"
         place(panel)
+        // On this desktop first, as Setup does: activating alone can go to a dashboard pinned on another one.
+        panel.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
     }
