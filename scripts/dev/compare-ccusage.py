@@ -20,6 +20,8 @@ def add(month, tool, v):
         table[key][1] += v["cost"]
 
 for f in ledger["files"].values():
+    if f.get("account"):  # an account added in Setup: ccusage reads only the tools' own folders
+        continue
     for day, v in f["byDay"].items():
         add(day[:7], f.get("kind") or "claude", v)
 for day, models in ledger.get("openCode", {}).items():

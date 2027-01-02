@@ -9,7 +9,8 @@ import SwiftUI
 enum ReleaseBoardDev {
     nonisolated(unsafe) static var previewWatch: [Any] = []
     static func preview(_ args: [String]) {
-        NSApp.setActivationPolicy(.accessory)
+        let isBehind = args.contains("--behind")
+        NSApp.setActivationPolicy(isBehind ? .prohibited : .accessory)
         let store = ReleaseBoardStore(fixture: true)
         let model = ReleaseBoardModel(board: store, sessions: args.contains("--sessions") ? { let s = SessionStore(); s.start(); return s }() : nil, builds: nil, reviews: args.contains("--prs-list") ? { let r = ReviewStore(); r.loadFixtures(adding: BoardFixtures.notReady); return r }() : nil, prod: nil, fixture: true)
         ReleaseBoardController.shared.configure(model: model)
@@ -30,6 +31,7 @@ enum ReleaseBoardDev {
             }
         }
         let pane = args.firstIndex(of: "--pane").flatMap { $0 + 1 < args.count ? DashPane(rawValue: args[$0 + 1]) : nil }
+        if pane == .tasks { TasksPageFixture.seat() }
         ReleaseBoardController.shared.show(pane: pane)
         // Dev: each pane, range and refresh change goes to stderr, so a keyboard test can read it.
         var watch: [Any] = []
@@ -44,6 +46,8 @@ enum ReleaseBoardDev {
             let parts = args[j + 1].split(separator: "x").compactMap { Double($0) }
             if parts.count == 2 { ReleaseBoardController.shared.setPreviewSize(NSSize(width: parts[0], height: parts[1])) }
         }
+        // `--behind`: under every window and without the focus; `screencapture -l` takes it from there too.
+        if isBehind, let info = ReleaseBoardController.shared.windowInfo, let window = NSApp.window(withWindowNumber: info.number) { window.level = .init(rawValue: -1); window.orderBack(nil) }
         if BranchesSample.clicks != nil { listen() }
         if let i = args.firstIndex(of: "--ask"), i + 1 < args.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {

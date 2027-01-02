@@ -9,9 +9,22 @@ import NotchCore
 
 // MARK: One thing that needs you
 
+/// A prompt an agent sent here, with the chat it is from.
+struct NotchAsk: Equatable, Identifiable {
+    var pending: ApprovalCenter.Pending
+    var chat: String
+    var kind: String
+    var since: Double
+    /// How many more the same chat has asked.
+    var more: Int
+    /// The folder the session works in, as its name.
+    var project = ""
+    var id: String { pending.id }
+}
+
 enum NotchNeed: Equatable, Identifiable {
     /// A prompt an agent sent here: a permission, a plan or a question.
-    case ask(NotchQueue.Ask)
+    case ask(NotchAsk)
     /// An agent that waits, with no prompt to answer from here.
     case chat(WaitingChat)
     case failure(FailedWork)
@@ -243,7 +256,7 @@ enum NeedsYou {
     /// What `WorkCounts` counts, one item each, in the order the notch pages through it: production, prompts (oldest first,
     /// one page for each agent), agents that wait without one, those that look stuck (one page), reminders, agents stopped by an error, then failed
     /// work (newest first).
-    static func make(_ counts: WorkCounts, production: ProductionAlert? = nil, asks: [NotchQueue.Ask] = [], waiting: (String) -> NotchNeed.WaitingChat,
+    static func make(_ counts: WorkCounts, production: ProductionAlert? = nil, asks: [NotchAsk] = [], waiting: (String) -> NotchNeed.WaitingChat,
                      due: (Reminder) -> DueReminder = { DueReminder(reminder: $0, line: "") }, stopped: (WorkCounts.Stopped) -> StoppedAgent, failed: (WorkCounts.Failure) -> FailedWork) -> [NotchNeed] {
         var out: [NotchNeed] = counts.production > 0 ? [.production(production ?? ProductionAlert(names: []))] : []
         var asking: Set<String> = []
@@ -265,7 +278,7 @@ extension NeedsYou {
         guard counts.needsYou > 0 else { return [] }
         let pending = store.approvals.pending
         func session(_ id: String) -> SessionState? { store.sessions.first { $0.id == id } }
-        let asks = pending.map { item -> NotchQueue.Ask in
+        let asks = pending.map { item -> NotchAsk in
             let session = session(item.request.session)
             return .init(pending: item, chat: session.map { store.title(of: $0) } ?? "An agent", kind: session?.kind.name ?? "Agent", since: item.request.since,
                          more: pending.filter { $0.request.session == item.request.session }.count - 1, project: session?.project ?? "")

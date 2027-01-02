@@ -6,6 +6,8 @@ import NotchCore
 /// Where the page's buttons lead: the places the app already has.
 struct TodayActions {
     var open: (DashTab) -> Void = { _ in }
+    /// The runs a program or another chat started, on the Agents page.
+    var automatic: () -> Void = {}
     var chat: (String) -> Void = { _ in }
     /// An agent that looks stuck, on the Agents page.
     var why: (AgentStop) -> Void = { _ in }

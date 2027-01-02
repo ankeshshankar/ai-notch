@@ -13,11 +13,13 @@ struct PullRequestDetailPage: View, @MainActor Equatable {
     let model: PRReviewWindowModel
     let canGoBack: Bool
     var showChat: (String) -> Void = { _ in }
+    /// Told which pull request is on show, each time another one is.
+    var shows: (String?) -> Void = { _ in }
     let back: () -> Void
 
     static func == (a: Self, b: Self) -> Bool { a.model === b.model && a.canGoBack == b.canGoBack }
 
-    var body: some View { PullRequestDetailLive(model: model, store: model.store, list: model.list, runs: model.runs, showChat: showChat, back: canGoBack ? back : nil) }
+    var body: some View { PullRequestDetailLive(model: model, store: model.store, list: model.list, runs: model.runs, showChat: showChat, shows: shows, back: canGoBack ? back : nil) }
 }
 
 /// Redraws its content when the thing inside changes (a review's chat session, which comes and goes).
@@ -36,6 +38,7 @@ private struct PullRequestDetailLive: View {
     @ObservedObject private var lessons = LessonsStore.shared
     @ObservedObject private var agents = FailureAgents.shared
     let showChat: (String) -> Void
+    let shows: (String?) -> Void
     let back: (() -> Void)?
 
     @State private var ui = PullRequestDetailUI()
@@ -63,6 +66,7 @@ private struct PullRequestDetailLive: View {
         }
         .onAppear { if model.selected == nil { model.selected = model.prs.first?.id }; model.refreshReplies(); model.pruneMemory() }
         .onChange(of: list.prs.map(\.id) + list.mine.map(\.id)) { model.pruneMemory() }
+        .onChange(of: model.overlay == .branch ? nil : model.current?.id, initial: true) { shows($1) }
     }
 
     private func isBranch(_ id: String) -> Bool { list.branches.contains { $0.id == id } }
@@ -131,7 +135,8 @@ private struct PullRequestDetailLive: View {
             review: again, canReview: record?.isActive != true, hard: store.canHardReview(pr), model: CursorMenuState.shared.label(pick),
             hasReport: record.flatMap { store.reportURL($0) } != nil, clone: PRReviewStore.repoPath(pr.ref) != nil,
             pinned: model.memory.isPinned(pr.id), canPin: !isBranch(pr.id), lessons: lessons.pending.count,
-            updated: model.refresh.flatMap { $0.updatedAt > 0 ? PageAge.ago(max(0, now - $0.updatedAt)) : nil })
+            updated: model.refresh.flatMap { $0.updatedAt > 0 ? PageAge.ago(max(0, now - $0.updatedAt)) : nil },
+            muted: isBranch(pr.id) ? nil : model.reviews?.isMuted(pr))
         return .make(.init(
             pr: pr, record: record, outdated: found?.outdated ?? false, attempt: store.failedAttempt(for: pr), suggestion: model.suggestion(pr, pipeline: facts), facts: facts,
             run: runs.run(pr), held: pr.build?.pipeline.flatMap(runs.snapshot), targetRun: facts.state == .failed ? runs.branchRun(pr) : nil,
@@ -173,6 +178,7 @@ private struct PullRequestDetailLive: View {
             copyCommit: { on { pr in if let head = pr.head { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(head, forType: .string) } } },
             reveal: { on(PRBranchReveal.reveal) },
             openReport: { on { pr in if let url = store.record(for: pr).flatMap({ store.reportURL($0.record) }) { NSWorkspace.shared.open(url) } } },
+            mute: { on { model.reviews?.toggleMute($0); now = Date().timeIntervalSince1970 } },
             reviewBranch: { startBranchReview() }, lessons: { model.overlay = .lessons },
             refresh: refresh, shortcuts: { model.showKeys = true })
     }
@@ -226,8 +232,8 @@ private struct PullRequestDetailLive: View {
                 return AnyView(PRReviewModelItems(pick: store.nextPick(for: pr)) { model.reReview(pr, pick: $0) })
             },
             clone: { [model] in
-                guard let pr = model.current, pr.ref.id < 0 else { return AnyView(EmptyView()) }
-                return AnyView(PRBranchCloneLine(pr: pr))
+                guard let pr = model.current else { return AnyView(EmptyView()) }
+                return pr.ref.id < 0 ? AnyView(PRBranchCloneLine(pr: pr)) : model.reviews.map { AnyView(MergeChecksLine(pr: pr, reviews: $0)) } ?? AnyView(EmptyView())
             })
     }
 

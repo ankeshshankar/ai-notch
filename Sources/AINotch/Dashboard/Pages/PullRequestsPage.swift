@@ -15,19 +15,20 @@ struct PullRequestsPage: View {
     var showChat: (String) -> Void = { _ in }
     @State private var review: PRReviewWindowModel?
     /// The page first; a card, a row or a notification opens the full review.
-    @State private var reviewing = false
+    @State private var reviewing = PRReviewWindowController.shared.isOpening
+    /// This page, for the store that notes which new comments were on show.
+    @State private var seat = UUID()
 
     var body: some View {
         Group {
             if !reviewing, !CommandLine.arguments.contains("--prs-embedded"), let reviews = model.reviews {
-                PullRequestsLive(model: model, reviews: reviews, auto: reviews.autoReview, links: reviews.sessionLinks) { id in
-                    reviewing = true
-                    PRReviewWindowController.shared.openPullRequest(id: id)
-                }
+                // The controller decides where it opens: here, or on Bitbucket when its repository has no clone on this Mac.
+                PullRequestsLive(model: model, reviews: reviews, auto: reviews.autoReview, links: reviews.sessionLinks) { PRReviewWindowController.shared.openPullRequest(id: $0) }
+                    .onAppear { reviews.shows(.list, by: seat) }
             } else if !reviewing, model.fixture, model.reviews == nil, review == nil {
                 PullRequestsBoard(state: PullRequestsFixture.state("normal", query: model.query), actions: .init())
             } else if let review {
-                PullRequestDetailPage(model: review, canGoBack: model.reviews != nil, showChat: showChat) { reviewing = false }.equatable()
+                PullRequestDetailPage(model: review, canGoBack: model.reviews != nil, showChat: showChat, shows: { [weak reviews = model.reviews, seat] in reviews?.shows($0.map { .one($0) }, by: seat) }) { reviewing = false }.equatable()
             } else {
                 ContentUnavailableView("No pull requests", systemImage: "arrow.triangle.pull", description: Text("Reviews start once the app has read your pull requests."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -37,8 +38,13 @@ struct PullRequestsPage: View {
             FailureAgents.shared.attach(model.sessions)
             review = resolve(); review?.query = model.query
             wire()
+            PRReviewWindowController.shared.didOpen()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .launchPROpened)) { _ in reviewing = true; if review == nil { review = resolve() }; wire() }
+        .onDisappear { model.reviews?.shows(nil, by: seat) }
+        .onReceive(NotificationCenter.default.publisher(for: .launchPROpened)) { _ in
+            reviewing = true; if review == nil { review = resolve() }; wire()
+            PRReviewWindowController.shared.didOpen()
+        }
         // The dashboard's own search box filters the review's list too.
         .onChange(of: model.query) { review?.query = model.query }
     }
@@ -76,10 +82,16 @@ struct PullRequestsState: Equatable {
     var query = ""
     var readAt: Double = 0
     var now: Double = 0
+    /// Those whose news is muted, and those that open on Bitbucket: their repository has no clone on this Mac.
+    var muted: Set<String> = [], onBitbucket: Set<String> = []
 }
 
 struct PullRequestsActions {
     var open: (String) -> Void = { _ in }
+    /// Mutes one, or takes the mute back.
+    var mute: (String) -> Void = { _ in }
+    /// A row came on screen, or left it.
+    var sees: (String, Bool) -> Void = { _, _ in }
     var log: (URL) -> Void = { _ in }
     var refresh: () -> Void = {}
     var reviewBranch: () -> Void = {}
@@ -101,7 +113,7 @@ private struct PullRequestsLive: View {
 
     var body: some View {
         PullRequestsBoard(state: state, actions: PullRequestsActions(
-            open: open, log: { SafeLink.open($0, for: .bitbucket) },
+            open: open, mute: { id in if let pr = (reviews.mine + reviews.toReview).first(where: { $0.id == id }) { reviews.toggleMute(pr) } }, sees: { reviews.sees($0, $1) }, log: { SafeLink.open($0, for: .bitbucket) },
             refresh: { model.launch.refreshAll(); Task { await merged(again: true) } },
             reviewBranch: { startBranchReview() }, switchTo: { showCompactPicker() },
             sight: { reader.want($0, $1) }, readFiles: { reader.again($0) }))
@@ -136,7 +148,8 @@ private struct PullRequestsLive: View {
         }
         return PullRequestsState(data: .make(input), source: PullRequestsState.source(isOn: reviews.isOn, status: reviews.status, readAt: reviews.updatedAt, now: now), changes: reader.changes,
                                  merged: PullRequestsState.today(reader.merged, news, query: model.query, now: now), mergedSource: reader.mergedState(now: now),
-                                 query: model.query, readAt: reviews.updatedAt, now: now)
+                                 query: model.query, readAt: reviews.updatedAt, now: now,
+                                 muted: reviews.muted, onBitbucket: Set(prs.lazy.filter { !PRReviewWindowController.hasPage($0) }.map(\.id)))
     }
 
     /// Each branch an agent is working on now: the session's own, and its subagents' in their own worktrees.

@@ -23,6 +23,8 @@ final class ReleaseBoardModel: ObservableObject {
     let reviews: ReviewStore?
     let prod: ProdStore?
     let fixture: Bool
+    /// The machine guard's store, for the Machine page and its mark in the bar.
+    weak var machine: MachineStore?
     var close: () -> Void = {}
     private var cancellables = Set<AnyCancellable>()
     private var tick: Timer?
@@ -122,7 +124,7 @@ struct ConfirmSheet: View {
                 case .asking:
                     Spacer()
                     Button("Cancel") { board.cancelPending() }.buttonStyle(.dk).keyboardShortcut(.cancelAction)
-                    Button(pending.title) { board.confirm() }.buttonStyle(.dkMain).keyboardShortcut(.defaultAction)
+                    Button(pending.title, action: HeldKey.once { board.confirm() }).buttonStyle(.dkMain).keyboardShortcut(.defaultAction)
                 case .sending:
                     DashSpinner(); Text("Sending").font(.dk(.body)).foregroundStyle(DK.ink2)
                 case .done(let text): end(text, .done)

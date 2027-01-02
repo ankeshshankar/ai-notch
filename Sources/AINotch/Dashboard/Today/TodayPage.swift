@@ -32,9 +32,11 @@ struct TodayPage: View {
 
     private var offer: LinearOffer? { !board.fixture || LinearAuthModel.previewOffer ? .shared : nil }
 
+    /// The Agents page with the automatic runs open.
+    private var automatic: () -> Void { { [weak state] in AgentsAim.showRuns(); state?.tab = .agents } }
     private var actions: TodayActions {
-        guard !board.fixture else { return TodayActions(open: { state.tab = $0 }) }
-        return TodayActions(open: { state.tab = $0 }, chat: { [weak model] in model?.goTo($0) }, why: { AgentsAim.open([$0]) }, remind: { Reminders.shared.act($0, $1) }, review: { PRReviewWindowController.shared.openPullRequest(id: $0) },
+        guard !board.fixture else { return TodayActions(open: { state.tab = $0 }, automatic: automatic) }
+        return TodayActions(open: { state.tab = $0 }, automatic: automatic, chat: { [weak model] in model?.goTo($0) }, why: { AgentsAim.open([$0]) }, remind: { Reminders.shared.act($0, $1) }, review: { PRReviewWindowController.shared.openPullRequest(id: $0) },
                             web: { url, source in if let url { SafeLink.open(url, for: source) } }, reload: { [weak state] in state?.refresh() }, hide: { [weak model] in model?.hide($0) }, send: { [weak model] in model?.send($0) }, clear: { [weak board] in board?.query = "" })
     }
 }
@@ -57,7 +59,7 @@ extension DashboardPreview {
         }
         let model = TodayModel(snapshot, now: sample.now, span: span, open: value("--open"), again: value("--again") == "reading" ? .reading : value("--again") == "done" ? .done(at: sample.now) : .no)
         let query = value("--query") ?? "", under = value("--hover")?.split(separator: ":").map(String.init)
-        return AnyView(TodayFrame(model: model, query: query, under: under, offer: arguments.contains("--offer") ? .sample() : nil, week: value("--case") == "reading" ? DashWeek() : .sample))
+        return AnyView(TodayFrame(model: model, query: query, under: under, offer: arguments.contains("--offer") ? .sample() : nil))
     }
 }
 
@@ -67,12 +69,11 @@ private struct TodayFrame: View {
     let query: String
     let under: [String]?
     var offer: LinearOffer?
-    var week = DashWeek.sample
     var body: some View {
         DashShell {
             TodayStreet(model: model, actions: TodayActions(), query: query, offer: offer, linearBefore: offer != nil, pointed: under?.joined(separator: ":"))
         } bar: {
-            DashBar(pane: .today, counts: DashCounts(needsYou: model.snapshot.needsYou, agents: model.snapshot.lanes.count { $0.isOpen }, pullRequests: 1 + model.snapshot.toReview.count), week: week, isBig: $0,
+            DashBar(pane: .today, counts: DashCounts(needsYou: model.snapshot.needsYou, agents: model.snapshot.lanes.count { $0.isOpen }, pullRequests: 1 + model.snapshot.toReview.count), width: $0,
                     prompt: DashBarWords.prompt(.today), query: .constant(query), pick: { _ in }) { EmptyView() }
         } page: { EmptyView() }
         .environment(\.dkPicture, true)

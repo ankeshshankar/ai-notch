@@ -9,7 +9,7 @@ import SwiftUI
 enum PullRequestDetailFixture {
     static let names = ["failed", "elsewhere", "passed", "not-reviewed", "running", "stopped", "no-pipeline", "unread", "files", "files-unread",
                         "commits", "reviewers", "branch", "new-commits", "out-of-date", "menu", "confirm", "mine", "reviewing", "mocha", "no-names", "many-tests",
-                        "mine-not-reviewed", "mine-two-steps", "mine-unread", "mine-only-branch", "long", "mine-long", "report"] + FailureFixture.sheets + FailureFixture.lines
+                        "mine-not-reviewed", "mine-two-steps", "mine-unread", "mine-only-branch", "long", "mine-long", "report", "muted"] + FailureFixture.sheets + FailureFixture.lines
 
     struct Shown {
         var state: PullRequestDetailState
@@ -129,7 +129,7 @@ enum PullRequestDetailFixture {
         func allowed(_ action: ReviewAction) -> ReviewGate { ReviewGate.check(action, record: i.record, currentHead: i.pr.head, pipeline: PipelineState(i.pr.build?.state), alreadyApproved: i.pr.myReview == .approved) }
         i.approve = allowed(.approve); i.requestChanges = allowed(.requestChanges)
         i.side = side(i, now)
-        i.menu = .init(review: i.record?.phase == .done ? "Review again" : "Start review", canReview: true, hard: true, model: "Opus", hasReport: i.record?.phase == .done, canPin: true, lessons: 3, updated: "Read 1 min ago")
+        i.menu = .init(review: i.record?.phase == .done ? "Review again" : "Start review", canReview: true, hard: true, model: "Opus", hasReport: i.record?.phase == .done, canPin: true, lessons: 3, updated: "Read 1 min ago", muted: name == "muted" || name.hasSuffix("long") ? true : nil)
         return i
     }
 

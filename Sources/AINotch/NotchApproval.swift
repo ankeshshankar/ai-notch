@@ -219,7 +219,7 @@ extension NotchApprovalCard {
     }
 }
 
-/// The words around a prompt, shared by the card in the Agents panel and the notch's own page.
+/// The words around a prompt, shared by the notch's card and the dashboard.
 enum ApprovalWords {
     /// What the ask is, after the chat's name: "wants to run a command".
     static func wants(_ request: ApprovalRequest) -> String {

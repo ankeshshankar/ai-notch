@@ -478,16 +478,6 @@ extension PRReviewDev {
         expect(follow.steps.count == 3 && follow.current?.id == "earlier", "progress: follow-up steps")
         expect(ReviewProgress.read(folder: other, kind: .replies).steps.count == 2, "progress: replies steps")
 
-        // The notch's badge carries a short suffix while reviewing, and nothing while queued.
-        var record = ReviewRecord(key: "acme/web-app#31", head: "h", phase: .reviewing, auto: true, queuedAt: 1)
-        let half = ReviewProgress.read(folder: { ReviewProgressFixture.writeFull(.halfDone, to: other); return other }(), kind: .full)
-        let asked = PullRequest(ref: PullRequestRef(workspace: "acme", repo: "web-app", id: 31), title: "t", isDraft: false, author: PRPerson(uuid: nil, name: "a"), source: "s", destination: "main", role: .reviewing,
-                                participants: [], myReview: .none, taskCount: 0, commentCount: 0, updatedOn: "", updatedAt: 0, url: nil)
-        func badge() -> String? { PRBadge.make(pr: asked, stage: .reviewing(followUp: false, since: nowT - 252), record: record, now: nowT, progress: half)?.text }
-        expect(badge() == "Reviewing · 4m · 4/9", "progress: badge text (\(badge() ?? "none"))")
-        record.phase = .queued
-        expect(badge() == "Queued", "progress: queued stays as it was")
-
         // The poller runs only while something is watched, and counts its watchers.
         let poller = ReviewProgressPoller(sessions: sessions) { _ in }
         expect(!poller.isRunning, "poller: idle at first")

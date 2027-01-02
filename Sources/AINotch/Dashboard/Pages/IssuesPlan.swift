@@ -17,7 +17,7 @@ struct IssuesPlan: Equatable {
         // More height goes to the sky first, then to the lists; a low window takes some of it back.
         let window = height + DK.bar, usual = isBig ? 900.0 : 620
         let extra = window > usual ? min(80, window - usual) : isBig ? -min(60, (usual - window) * 0.4) : 0
-        counter = (isBig ? 432 : 300) + extra - DK.bar
+        counter = (isBig ? 418 : 286) + extra - DK.bar
     }
     private func pick(_ big: Double, _ small: Double) -> Double { isBig ? big : small }
 

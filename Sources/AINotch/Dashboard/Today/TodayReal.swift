@@ -11,31 +11,47 @@ import SwiftUI
 enum TodayReal {
     static func model(_ arguments: [String], span: TodaySpan, open: String?) -> TodayModel {
         let past = DashRender.option("--at", arguments).flatMap(Double.init), now = past ?? Date().timeIntervalSince1970
-        let chats = past == nil ? live(now) : []
+        var all = past == nil ? live(now) : []
         let store = DayHistoryStore(root: DayLog.root, projects: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects", isDirectory: true), writes: false)
-        let told = chats.map { DayHistoryStore.Chat($0.state, name: $0.named) }, before = footprint()
-        let read = time { store.updateNow(told, now: now) }
+        let before = footprint()
+        let read = time { store.updateNow(all.map { DayHistoryStore.Chat($0.state, name: $0.named) }, now: now) }
+        settle(&all, store, now)
+        let told = all.map { DayHistoryStore.Chat($0.state, name: $0.named) }, chats = all.filter { !folds($0.state) }, folded = all.map(\.state).filter(folds)
         let held0 = footprint()
         malloc_zone_pressure_relief(nil, 0)
         print(String(format: "memory after the first read %.0f MB, given back %.0f MB", held0, held0 - footprint()))
         let again = time { store.updateNow(told, now: now + 2) }
         let midnight = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
         let shown = chats.map { (state: $0.state, title: $0.title) }
-        func day(_ span: TodaySpan, _ now: Double) -> TodayDay { TodayDay.read(store, chats: shown, rows: [], span: span, midnight: midnight, now: now) }
-        print(String(format: "first read %.0f ms, next %.1f ms, memory %.0f -> %.0f MB, %d chats open", read, again, before, footprint(), chats.count))
+        func day(_ span: TodaySpan, _ now: Double) -> TodayDay { TodayDay.read(store, chats: shown, folded: folded, rows: [], span: span, midnight: midnight, now: now) }
+        print(String(format: "first read %.0f ms, next %.1f ms, memory %.0f -> %.0f MB, %d chats open, %d automatic runs", read, again, before, footprint(), chats.count, folded.count))
         let held = store.lanes(from: midnight, to: now)
-        print("held: \(held.count) chats, \(held.reduce(0) { $0 + $1.requests.count }) requests, \(held.reduce(0) { $0 + $1.requests.reduce(0) { $0 + $1.steps.count } }) steps, \(held.reduce(0) { $0 + $1.requests.reduce(0) { $0 + $1.waits.count } }) waits")
+        print("held: \(held.count) chats, \(held.count(where: \.isAutomatic)) of them automatic, \(held.reduce(0) { $0 + $1.requests.count }) requests, \(held.reduce(0) { $0 + $1.requests.reduce(0) { $0 + $1.steps.count } }) steps, \(held.reduce(0) { $0 + $1.requests.reduce(0) { $0 + $1.waits.count } }) waits")
         for span in TodaySpan.allCases { report(span, day(span, now), now) }
         if let path = DashRender.option("--list", arguments) { list(day(.day, now).lanes, to: path) }
 
         let first = day(span, now)
         var s = TodaySnapshot()
-        s.lanes = first.lanes; s.firstChat = first.first; s.hasLanes = true
+        s.lanes = first.lanes; s.firstChat = first.first; s.hasLanes = true; s.automatic = first.automatic
         s.builds = .off(reason: ""); s.reviews = .off(reason: ""); s.issues = .off(reason: "")
         let model = TodayModel(s, now: now, span: span, open: open)
         if arguments.contains("--measure") { measure(s, now: now) { day(span, $0) } }
         return model
     }
+
+    /// Who started each chat, and without those whose process is gone: as the store does it.
+    private static func settle(_ all: inout [(state: SessionState, title: String, named: String?)], _ store: DayHistoryStore, _ now: Double) {
+        let origins = ChatOrigins(), known = Dictionary(all.map { ($0.state.id, $0) }, uniquingKeysWith: { $1 })
+        let chats = origins.settle(all.map(\.state), isHeadless: store.isHeadless).chats, claimed = Set(chats.compactMap(\.pid))
+        let over = chats.filter { origins.isOver($0, claimed: claimed, now: now) }
+        print("\(all.count) files, \(all.count - chats.count) of them a second file of a run, \(over.count) without a process left")
+        all = chats.filter { chat in !over.contains { $0.id == chat.id } }.map { chat in
+            let was = known[chat.id]!
+            return (chat, was.title == was.state.project ? chat.project : was.title, was.named)
+        }
+    }
+    /// As the store does it (`SessionStore.isFolded`): there is no approval centre here.
+    private static func folds(_ s: SessionState) -> Bool { s.isAutomatic && s.phase != .waiting }
 
     /// The chats open now, as the state files have them: read, never cleaned up.
     private static func live(_ now: Double) -> [(state: SessionState, title: String, named: String?)] {

@@ -5,11 +5,12 @@ import SQLite3
 // Cursor's agent keeps no token counts on disk, so its usage comes from the same usage events
 // Cursor's own dashboard lists: one per model request, with tokens and what the plan counted for
 // it. The sign-in is the one Cursor already holds (read from its settings database), and it is
-// sent to cursor.com and nowhere else: never logged, never written to disk.
+// sent to cursor.com and nowhere else: never logged, never written to disk. Where Cursor keeps its
+// sign-in to itself, the API key from Setup reads them (`CursorKeyEvents`).
 //
 // Shape: `CursorUsageSource` (off main, read-only) fetches pages and parses them; `CursorLedger`
 // folds the events into per-day, per-model totals that `UsageScanner` keeps in the usage ledger
-// and publishes in its snapshot for the Usage panel.
+// and publishes in its snapshot for the Usage page.
 
 /// One usage event from Cursor's dashboard, reduced to what the ledger needs.
 struct CursorEvent: Equatable, Sendable {
@@ -31,9 +32,11 @@ struct CursorPage: Equatable, Sendable {
     var oldest: Double?
     /// How many events the dashboard says there are in all.
     var total: Int?
+    /// The newest row's time.
+    var newest: Double?
 }
 
-/// Whether Cursor's usage could be read, shown as one line in the Usage panel.
+/// Whether Cursor's usage could be read, shown as one line in the Usage page.
 enum CursorUsageStatus: Equatable, Sendable {
     /// No Cursor on this Mac: nothing to show.
     case off
@@ -61,6 +64,7 @@ enum CursorEvents {
         for row in rows {
             if let time = number(row["timestamp"]).map({ $0 / 1000 }) {
                 page.oldest = min(page.oldest ?? time, time)
+                page.newest = max(page.newest ?? time, time)
             }
             if let event = event(from: row) { page.events.append(event) }
         }
@@ -134,6 +138,10 @@ struct CursorLedger: Codable, Equatable {
     var failures = 0
     /// Some of the history could not be read and was left out; the panel says so for good.
     var partial = false
+    /// An API key has read into this ledger (`beginKey`).
+    var byKey: Bool?
+    /// The newest request held here when the API key began: by key only what came after it is ever added.
+    var floor: Double?
 
     /// How many polls in a row may get nowhere before the ledger gives up on that part.
     static let maxTries = 4
@@ -152,11 +160,20 @@ struct CursorLedger: Codable, Equatable {
         run = try values.decodeIfPresent(Run.self, forKey: .run)
         failures = try values.decodeIfPresent(Int.self, forKey: .failures) ?? 0
         partial = try values.decodeIfPresent(Bool.self, forKey: .partial) ?? false
+        byKey = try values.decodeIfPresent(Bool.self, forKey: .byKey)
+        floor = try values.decodeIfPresent(Double.self, forKey: .floor)
     }
 
     struct Run: Codable, Equatable {
         var page: Int
         var cutoff: Double
+        /// By key: the time the range ends at, fixed while its pages are read, so that their numbers stay the same.
+        var to: Double?
+        /// By key: the oldest row read of it so far, and how many rows Cursor says it has.
+        var reached: Double?
+        var total: Int?
+        /// By key: how often in a row its page lacked requests.
+        var short: Int?
     }
 
     struct Record: Codable, Equatable {
@@ -177,6 +194,7 @@ struct CursorLedger: Codable, Equatable {
         var best: [String: CursorEvent] = [:]
         for event in incoming {
             if let cutoff, event.time < cutoff { continue }
+            if let floor, event.time <= floor { continue }
             if let other = best[event.key],
                (other.tally.cost, other.tally.output) >= (event.tally.cost, event.tally.output) { continue }
             best[event.key] = event
@@ -204,7 +222,7 @@ struct CursorLedger: Codable, Equatable {
     func nextRequest() -> (page: Int, cutoff: Double?) {
         guard complete else { return (nextPage, nil) }
         if let run { return (run.page, run.cutoff) }
-        return (1, newestAt - Self.overlap)
+        return (1, max(newestAt - Self.overlap, floor ?? CursorKeyEvents.beginning))
     }
 
     /// What one chunk of a poll did to the run.
@@ -291,7 +309,7 @@ struct CursorLedger: Codable, Equatable {
         pruneRecent()
     }
 
-    private mutating func pruneRecent() {
+    mutating func pruneRecent() {
         let floor = newestAt - Self.overlap
         recent = recent.filter { $0.value.time >= floor }
     }
@@ -350,10 +368,20 @@ final class CursorRedirectGuard: NSObject, URLSessionTaskDelegate {
 }
 
 /// Fetches Cursor's usage events with the sign-in Cursor itself holds. Read-only; any failure
-/// ends in a status the Usage panel shows, never in anything that blocks or breaks.
+/// ends in a status the Usage page shows, never in anything that blocks or breaks.
 actor CursorUsageSource {
     static let pageSize = 50
     static let repeatedReason = "Cursor sent the same page again"
+    /// Cursor encrypts its saved sign-in for itself now. AI Notch does not look for a way round that.
+    static let sealedReason = "Cursor no longer lets other apps read its sign-in"
+    static let refusedReason = "Cursor does not give its usage for this API key"
+    static let badKeyReason = "Cursor did not accept the API key"
+    static let unreadableReason = "Cursor sent an answer this app can't read"
+    static let shortReason = "Cursor left requests out of its answer"
+    static let slowReason = "Cursor took too long to answer"
+    static let busyReason = "Cursor asked to slow down"
+    /// Whether waiting does not help: nothing is read from that day on, and the page says since when.
+    static func isForGood(_ why: String) -> Bool { [sealedReason, refusedReason, badKeyReason].contains(why) }
     private static let eventsURL = URL(string: "https://cursor.com/api/dashboard/get-filtered-usage-events")!
 
     /// What one poll found: events, where to go on (nil: it reached the end or the cutoff), and
@@ -367,10 +395,25 @@ actor CursorUsageSource {
         /// Cursor answered a page with something unusable (an error status, a redirect, a shape
         /// this app cannot read), as opposed to being out of reach.
         var pageFailed = false
+        /// What was read, or tried, with the API key; then the rest above says nothing. `turn` is which key it was.
+        var key: (turn: Int, reading: CursorKeyReading)?
     }
 
-    private enum Failure: Error {
+    /// What the scanner's minute is for the waits here; a test has a shorter one.
+    nonisolated(unsafe) static var minute = 60.0
+    /// Pages read by key before the ledger takes them in.
+    static let keyPages = 40
+
+    private enum Failure: Error, Equatable {
         case unavailable(String)
+        /// There is no sign-in to read with; the API key may do.
+        case noLogin(String)
+        /// Cursor says no to the key.
+        case refused(String)
+        /// It took too long.
+        case slow
+        /// The key was changed while it was read.
+        case changed
         /// Cursor answered, but not with usable events.
         case badAnswer(String)
         case rateLimited(TimeInterval)
@@ -381,6 +424,10 @@ actor CursorUsageSource {
     /// Kept in memory only, so a poll does not read the database again until the sign-in is refused.
     private var token: String?
     private var blockedUntil: Date?
+    /// Why the key is not tried again before then, unless it changes: none is there, or it was refused.
+    private var keyRests: (turn: Int, until: Date, why: String?)?
+    /// Polls by key in a row that Cursor answered with nothing usable: each makes the next one wait longer.
+    private var trouble = (turn: 0, count: 0)
 
     static var defaultDatabasePath: String {
         FileManager.default.homeDirectoryForCurrentUser
@@ -402,11 +449,12 @@ actor CursorUsageSource {
 
     /// Reads up to `maxPages` pages from `firstPage` (newest first), stopping at a page whose
     /// oldest row is older than `cutoff`, or at the last page.
-    func poll(from firstPage: Int, stopBefore cutoff: Double?, maxPages: Int) async -> Poll {
+    /// `held` is what the ledger has: the API key goes on from it where the sign-in cannot be read. `turn` is the key it goes with.
+    func poll(from firstPage: Int, stopBefore cutoff: Double?, maxPages: Int, held: CursorLedger, turn: Int) async -> Poll {
         var result = Poll()
         if let until = blockedUntil, until > Date() {
             result.nextPage = firstPage
-            result.status = .unavailable("Cursor asked to slow down")
+            result.status = .unavailable(Self.busyReason)
             return result
         }
         var page = firstPage
@@ -429,17 +477,20 @@ actor CursorUsageSource {
                 }
                 page += 1
                 try? await Task.sleep(nanoseconds: 250_000_000)
+            } catch Failure.noLogin(let why) where page == firstPage {
+                // A sign-in that ends further on: the next poll goes on from there.
+                return await pollByKey(held, turn: turn, instead: why)
             } catch Failure.rateLimited(let seconds) {
                 blockedUntil = Date().addingTimeInterval(seconds)
                 result.nextPage = page
-                result.status = .unavailable("Cursor asked to slow down")
+                result.status = .unavailable(Self.busyReason)
                 return result
             } catch Failure.badAnswer(let reason) {
                 result.nextPage = page
                 result.pageFailed = true
                 result.status = .unavailable(reason)
                 return result
-            } catch Failure.unavailable(let reason) {
+            } catch Failure.unavailable(let reason), Failure.noLogin(let reason) {
                 result.nextPage = page
                 result.status = .unavailable(reason)
                 return result
@@ -451,6 +502,85 @@ actor CursorUsageSource {
         }
         result.nextPage = page
         return result
+    }
+
+    /// One poll with the API key: the range the ledger asks for, page by page. Whatever stops it, what was read counts, and the
+    /// next poll goes on from there.
+    private func pollByKey(_ held: CursorLedger, turn: Int, instead why: String) async -> Poll {
+        let now = Date().timeIntervalSince1970
+        var ledger = held
+        ledger.beginKey()
+        var reading = CursorKeyReading(ledger.keyRun(now: now))
+        var status = CursorUsageStatus.ok
+        /// Further apart each time, up to about a quarter of an hour.
+        func rest(_ why: String, atLeast seconds: Double = 0) {
+            trouble = (turn, trouble.turn == turn ? trouble.count + 1 : 1)
+            keyRests = (turn, Date().addingTimeInterval(max(seconds, (pow(2, Double(min(trouble.count, 5) - 1)) - 1 / 12) * Self.minute)), why)
+            status = .unavailable(why)
+        }
+        do {
+            try await findKey(turn, instead: why)
+            for _ in 0..<Self.keyPages {
+                guard let run = reading.run else { break }
+                switch reading.take(try await keyPage(run.page, from: run.cutoff, to: run.to ?? now, turn: turn)) {
+                case .end: break
+                case .next: try? await Task.sleep(nanoseconds: UInt64(Self.minute / 240 * 1_000_000_000))
+                case .incomplete(let why): throw Failure.badAnswer(why)
+                }
+                trouble = (turn, 0)
+            }
+        } catch Failure.badAnswer(let why) {
+            reading.fail()
+            rest(why)
+        } catch Failure.slow {
+            reading.fail()
+            rest(Self.slowReason)
+        } catch Failure.rateLimited(let seconds) {
+            rest(Self.busyReason, atLeast: seconds)
+        } catch Failure.refused(let why) {
+            // A no stays a no for a while.
+            keyRests = (turn, Date().addingTimeInterval(3600), why)
+            status = .unavailable(why)
+        } catch Failure.unavailable(let why), Failure.noLogin(let why) {
+            status = .unavailable(why)
+        } catch {}
+        var result = Poll()
+        result.status = status
+        result.key = (turn, reading)
+        return result
+    }
+
+    /// Whether there is a key that is not resting.
+    private func findKey(_ turn: Int, instead why: String) async throws {
+        if let rests = keyRests, rests.turn == turn, rests.until > Date() { throw Failure.unavailable(rests.why ?? why) }
+        keyRests = nil
+        // Looking for a key starts a process: without one, not every minute.
+        guard await CursorKeyEvents.hasKey() else {
+            keyRests = (turn, Date().addingTimeInterval(600), nil)
+            throw Failure.unavailable(why)
+        }
+    }
+
+    private func keyPage(_ page: Int, from: Double, to: Double, turn: Int) async throws -> CursorPage {
+        guard CursorLimitSource.turn == turn else { throw Failure.changed }
+        let answer = await CursorKeyEvents.page(page, from: from, to: to)
+        guard CursorLimitSource.turn == turn else { throw Failure.changed }
+        switch answer {
+        case .failure(.badKey): throw Failure.refused(Self.badKeyReason)
+        case .failure(.noKey): throw Failure.noLogin("The API key for Cursor is gone")
+        case .failure(.unreadable): throw Failure.badAnswer(Self.unreadableReason)
+        case .failure(.noAnswer): throw Failure.slow
+        case .failure: throw Failure.unavailable("Can't reach Cursor")
+        case .success(let answer):
+            switch answer.status {
+            case 200:
+                guard let page = CursorKeyEvents.parse(answer.data) else { throw Failure.badAnswer(Self.unreadableReason) }
+                return page
+            case 429: throw Failure.rateLimited(Self.retryAfter(answer.retryAfter))
+            case 408, 500...: throw Failure.badAnswer(Self.failureReason(status: answer.status))
+            default: throw Failure.refused(Self.refusedReason)
+            }
+        }
     }
 
     private func fetchPage(_ page: Int) async throws -> CursorPage {
@@ -475,7 +605,7 @@ actor CursorUsageSource {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             switch code {
             case 200:
-                guard let parsed = CursorEvents.parse(data) else { throw Failure.badAnswer("Cursor sent an answer this app can't read") }
+                guard let parsed = CursorEvents.parse(data) else { throw Failure.badAnswer(Self.unreadableReason) }
                 return parsed
             case 401:
                 // The sign-in may have been renewed since it was read: read it again once.
@@ -484,9 +614,9 @@ actor CursorUsageSource {
                     token = nil
                     continue
                 }
-                throw Failure.unavailable("Cursor sign-in expired: open Cursor")
+                throw Failure.noLogin("Cursor sign-in expired: open Cursor")
             case 429:
-                throw Failure.rateLimited(Self.retryAfter(response as? HTTPURLResponse))
+                throw Failure.rateLimited(Self.retryAfter((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after")))
             default:
                 throw Failure.badAnswer(Self.failureReason(status: code))
             }
@@ -507,8 +637,8 @@ actor CursorUsageSource {
     }
 
     /// The `retry-after` header as seconds (a number or a date), a minute when absent, at most 15.
-    private static func retryAfter(_ response: HTTPURLResponse?) -> TimeInterval {
-        guard let text = response?.value(forHTTPHeaderField: "retry-after") else { return 60 }
+    private static func retryAfter(_ text: String?) -> TimeInterval {
+        guard let text else { return 60 }
         if let seconds = Double(text) { return min(max(seconds, 1), 900) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -520,13 +650,13 @@ actor CursorUsageSource {
     /// The cookie the dashboard sends: the account id (the token's `sub` claim), then the token.
     static func cookie(for token: String) throws -> String {
         let parts = token.split(separator: ".")
-        guard parts.count >= 2 else { throw Failure.unavailable("Cursor's sign-in is not readable") }
+        guard parts.count >= 2 else { throw Failure.noLogin("Cursor's sign-in is not readable") }
         var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
         guard let data = Data(base64Encoded: payload),
               let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let subject = claims["sub"] as? String, !subject.isEmpty else {
-            throw Failure.unavailable("Cursor's sign-in is not readable")
+            throw Failure.noLogin("Cursor's sign-in is not readable")
         }
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
         let encoded = subject.addingPercentEncoding(withAllowedCharacters: allowed) ?? subject
@@ -537,7 +667,7 @@ actor CursorUsageSource {
     /// database open, so a locked read waits briefly, and a database that cannot be opened with
     /// its log is read as it lies on disk.
     private static func readToken(_ path: String) throws -> String {
-        guard FileManager.default.fileExists(atPath: path) else { throw Failure.unavailable("Cursor is not installed or not signed in") }
+        guard FileManager.default.fileExists(atPath: path) else { throw Failure.noLogin("Cursor is not installed or not signed in") }
         let base = URL(fileURLWithPath: path).absoluteString
         var value: String?
         var queried = false
@@ -564,11 +694,10 @@ actor CursorUsageSource {
             sqlite3_finalize(statement)
             sqlite3_close(db)
         }
-        guard queried, let raw = value else { throw Failure.unavailable("Can't read Cursor's sign-in") }
+        guard queried, let raw = value else { throw Failure.noLogin("Can't read Cursor's sign-in") }
         let token = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"").union(.whitespacesAndNewlines))
-        if token.isEmpty { throw Failure.unavailable("Cursor is signed out") }
-        // Newer Cursor builds may keep the token encrypted, readable only by Cursor itself.
-        if token.hasPrefix("cursor-safe-storage:") { throw Failure.unavailable("Cursor keeps its sign-in encrypted") }
+        if token.isEmpty { throw Failure.noLogin("Cursor is signed out") }
+        if token.hasPrefix("cursor-safe-storage:") { throw Failure.noLogin(CursorUsageSource.sealedReason) }
         return token
     }
 }

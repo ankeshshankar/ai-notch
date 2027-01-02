@@ -12,6 +12,8 @@ struct AgentsActions {
     var pause: (_ session: String) -> Void = { _ in }
     var note: (_ session: String) -> Void = { _ in }
     var lines: (_ file: String, _ transcript: String) async -> [AgentsFiles.Line] = { _, _ in [] }
+    /// The card with everything known about a chat; nil leaves "All details" out.
+    var details: ((_ session: String) -> AnyView)?
 }
 
 /// Reads the stores into the page's values, and only while the page can be seen. A change rebuilds it at most every
@@ -36,7 +38,7 @@ final class AgentsPageModel: ObservableObject {
     private var reading: Task<Void, Never>?, filing: Task<Void, Never>?
     private let sample: AgentsSample?
 
-    init(_ sessions: SessionStore) {
+    init(_ sessions: SessionStore, details: ((String) -> AnyView)? = nil) {
         sample = nil
         self.sessions = sessions
         let center = sessions.approvals, controls = AgentControls.shared, reader = reader
@@ -48,7 +50,7 @@ final class AgentsPageModel: ObservableObject {
             stop: { id in with(id) { s, _ in controls.stop(s) } },
             pause: { id in with(id) { s, _ in controls.togglePause(s) } },
             note: { id in with(id) { s, store in controls.askNote(s, title: store.title(of: s)) } },
-            lines: { await reader.lines(of: $0, transcript: $1) })
+            lines: { await reader.lines(of: $0, transcript: $1) }, details: details)
     }
 
     /// Fixed data, for pictures and checks. Nil: the app has no session store, so there is nothing to read.
@@ -61,7 +63,7 @@ final class AgentsPageModel: ObservableObject {
         showDetail(new: true)
     }
 
-    var selected: AgentsRow? { snapshot.rows.first { $0.id == picked } ?? snapshot.rows.first { $0.id == snapshot.first } }
+    var selected: AgentsRow? { snapshot.row(picked) ?? snapshot.row(snapshot.first) }
 
     // MARK: Reading
 
@@ -79,6 +81,7 @@ final class AgentsPageModel: ObservableObject {
             sessions.$titles.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             CommandsStore.shared.$tasks.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             AgentControls.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            StopWatcher.shared.$hanging.dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
         Publishers.MergeMany(changes).debounce(for: .milliseconds(250), scheduler: RunLoop.main)
             .sink { [weak self] in MainActor.assumeIsolated { self?.rebuild() } }.store(in: &cancellables)
@@ -106,7 +109,8 @@ final class AgentsPageModel: ObservableObject {
 
     private func draw(_ shown: [SessionState], _ sessions: SessionStore, _ time: Double) {
         let asking = Dictionary(sessions.approvals.pending.map { ($0.request.session, $0.request.since) }, uniquingKeysWith: min)
-        let next = AgentsSnapshot.live(shown, title: sessions.title(of:), lanes: lanes, tasks: CommandsStore.shared, asking: asking, now: time)
+        let hanging = Dictionary(StopWatcher.shared.hanging.map { ($0.session, $0.since) }, uniquingKeysWith: min)
+        let next = AgentsSnapshot.live(shown, folded: sessions.automatic, title: sessions.title(of:), lanes: lanes, tasks: CommandsStore.shared, asking: asking, hanging: hanging, now: time)
         if next != snapshot { snapshot = next }
         now = time
         readAsks()
@@ -138,15 +142,14 @@ final class AgentsPageModel: ObservableObject {
 
 extension AgentsSnapshot {
     @MainActor
-    static func live(_ shown: [SessionState], title: (SessionState) -> String, lanes: [String: DayLane], tasks: CommandsStore, asking: [String: Double], now: Double) -> AgentsSnapshot {
-        let controls = AgentControls.shared, names = Dictionary(shown.map { ($0.id, title($0)) }, uniquingKeysWith: { $1 })
-        let attached = tasks.agentTasks, starts = ChatStarts.of(shown)
-        var s = AgentsSnapshot()
-        s.rows = shown.map { state in
+    static func live(_ shown: [SessionState], folded: [SessionState] = [], title: (SessionState) -> String, lanes: [String: DayLane], tasks: CommandsStore, asking: [String: Double], hanging: [String: Double] = [:], now: Double) -> AgentsSnapshot {
+        let controls = AgentControls.shared, names = Dictionary((folded + shown).map { ($0.id, title($0)) }, uniquingKeysWith: { $1 })
+        let attached = tasks.agentTasks, starts = ChatStarts.of(shown + folded)
+        func row(_ state: SessionState) -> AgentsRow {
             let lane = lanes[state.id], kind = AgentControls.kind(of: state)
             var row = AgentsRow(id: state.id, name: names[state.id] ?? state.project, place: RepoName.shown(state.project), tone: tone(state, now: now), doing: AgentsWords.doing(state, lane: lane), times: AgentTimes(state, chatStart: starts[state.id]), lastRequest: state.lastTurnSeconds)
-            if let parent = state.parentId.flatMap({ names[$0] }) { row.place += ", started by \(parent)" }
-            row.kids = AgentsKids.of(state, tasks: attached[state.id] ?? [], rows: Dictionary(tasks.tasks.filter { $0.sessionId == state.id }.map { ($0.taskId, $0) }, uniquingKeysWith: { $1 }), now: now)
+            row.parent = state.parentId
+            row.kids = AgentsKids.of(state, tasks: attached[state.id], rows: Dictionary(tasks.tasks.filter { $0.sessionId == state.id }.map { ($0.taskId, $0) }, uniquingKeysWith: { $1 }), now: now)
             row.memory = state.contextPercent; row.isCompacting = state.isCompacting(at: now); row.isTight = state.contextLevel != .normal
             row.model = state.model.map(modelName)
             row.controls = AgentsControls(canAsk: kind != .none && (state.phase != .idle || controls.isPaused(state)), takesNote: kind == .hooked, quits: kind == .process,
@@ -160,7 +163,22 @@ extension AgentsSnapshot {
             // A prompt of its own waits, whatever its last state says: the shared count has it as waiting too.
             if state.phase != .waiting, let since = asking[state.id] { row.tone = .waiting; row.doing = "Waiting for you"; row.times.step = since }
             return row
+        }
+        var s = AgentsSnapshot()
+        s.rows = shown.map { state in
+            var row = row(state)
+            // A run that asks for something stands among your chats while it does.
+            if let parent = state.parentId.flatMap({ names[$0] }) { row.place += ", started by \(parent)" } else if state.isAutomatic { row.place += ", started by a program" }
+            return row
         }.sorted(by: before)
+        // The same count as on Today: what ran since midnight.
+        let midnight = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
+        let day = lanes.values.filter { $0.requests.contains { ($0.end ?? now) >= midnight } }, runs = Dictionary(folded.map { state in
+            var row = row(state)
+            if let since = hanging[state.id] { row.isHanging = true; row.doing = "Looks stuck, quiet for \(AgentsWords.length(now - since))" }
+            return (state.id, row)
+        }, uniquingKeysWith: { $1 })
+        s.put(AutomaticRuns(day: day, folded: folded, shown: shown), live: runs, lanes: lanes, names: names, now: now)
         (s.helpers, s.background) = AgentsKids.running(shown, tasks: attached)
         return s
     }

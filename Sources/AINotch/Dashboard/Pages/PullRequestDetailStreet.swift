@@ -17,7 +17,7 @@ struct PullRequestDetailStreet {
 
     static let parcel = "open", reviewer = "review"
     static func door(_ step: Int) -> String { "step:\(step)" }
-    static func top(_ room: PageRoom) -> CGFloat { room.pick(90, 73) }
+    static func top(_ room: PageRoom) -> CGFloat { room.pick(76, 59) }
 
     @MainActor init(_ s: PullRequestDetailState, mode: PullRequestDetailUI.Mode, room: PageRoom) {
         let isBig = room.isBig, tall = mode == .report || mode == .chat, isListed = room.w - 2 * room.pad >= 1040, gap = room.pick(40, 24)
@@ -33,7 +33,7 @@ struct PullRequestDetailStreet {
         let sky = max(PRDetailWords.height(s, width: words.width, isBig: isBig), PRDetailAnswer.height(s, width: answer.width, isBig: isBig, tall: tall))
         // The report needs the room itself: then the picture is only its parcels.
         let isUnder = PRDetailAnswer.reach(s, width: answer.width, isBig: isBig) > answer.width - room.pick(118, 80) - 14
-        let high: CGFloat = tall ? room.pick(52, 38) : isUnder ? room.pick(146, 96) : room.pick(112, 72), least = tall ? 0 : room.pick(372, 244) + room.extra * 0.7
+        let high: CGFloat = tall ? room.pick(52, 38) : isUnder ? room.pick(146, 96) : room.pick(112, 72), least = tall ? 0 : room.pick(358, 230) + room.extra * 0.7
         let quay = min(max(least, Self.top(room) + sky + room.pick(12, 8) + high), room.h * 0.64).rounded()
         size.quay = Double(quay - DK.bar); size.foot = Double(quay + room.pick(40, 30) - DK.bar)
         lay(s, tall: tall, isBig: isBig, room: room)

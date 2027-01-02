@@ -8,6 +8,7 @@ import SwiftUI
 
 struct SetupAccounts: View {
     var body: some View {
+        SetupAIAccounts()
         SetupBox("Linear") {
             SetupRow("Sign in", info: "Sign in with Linear in the browser (read only, through Linear's MCP server). The dashboard lists your in-progress tickets and links each to its pull request. Tokens stay in the Keychain and renew themselves. Without a sign-in, a pasted key (below) is used.") { LinearSignInRow() }
             SetupRow("Key", info: "A personal API key (read only) from Linear's settings, for when you are not signed in. Stored in the Keychain.") {
@@ -58,7 +59,7 @@ struct SetupBuilds: View {
     }
 
     private static let help = """
-    The Builds panel shows EAS builds and Bitbucket Pipelines runs. It reads \(BuildsConfig.displayPath); with no file it stays hidden. Leave out a part you don't use.
+    The Releases page shows EAS builds and Bitbucket Pipelines runs. It reads \(BuildsConfig.displayPath); with no file it stays hidden. Leave out a part you don't use.
 
     eas: account (the Expo account that owns the project), slug, projectId (extra.eas.projectId in the app config), and optionally cli, the path of an eas-cli 24 or later to fall back on. Sign in with `eas login`, or store an EXPO_TOKEN in the Keychain as \(EASConfig.tokenService).
 
@@ -121,7 +122,7 @@ struct SetupPullRequests: View {
                 SetupChoices(items: [("Approved", \.approved), ("Changes requested", \.changes), ("Comments", \.comments), ("Review requests", \.reviews),
                                      ("Failed builds", \.builds), ("Merged or declined", \.closed), ("Ready to merge", \.ready), ("Review done", \.reviewDone)],
                              prefs: model.prNotify, set: model.setPRNotify)
-                SetupRow("When", info: "Once each: one of your pull requests approved, changes requested on it, new comments (grouped per pull request, at most every 10 minutes), a review asked of you, a failed build on yours (not when its pipeline already notified that run), one of yours merged or declined, one of yours ready to merge (every merge check passes; once per commit), and a review of AI Notch's that finished. Right-click a row in the notch to mute a pull request.") {
+                SetupRow("When", info: "Once each: one of your pull requests approved, changes requested on it, new comments (grouped per pull request, at most every 10 minutes), a review asked of you, a failed build on yours (not when its pipeline already notified that run), one of yours merged or declined, one of yours ready to merge (every merge check passes; once per commit), and a review of AI Notch's that finished. A pull request's \"\u{2026}\" menu on the dashboard mutes it.") {
                     SetupBadge("While the screen is locked; a finished review always", .off)
                 }
             }
@@ -200,7 +201,7 @@ struct SetupProduction: View {
                      ("Incident changed", \.incidentChanged), ("Incident resolved", \.incidentResolved), ("Error rate / latency", \.metrics), ("Watchdog story", \.watchdogStory)])
         }
         SetupBox("How") {
-            SetupSwitch("Pop open the notch", info: "Serious news (a monitor alerting, an incident declared) pops the notch open for about 6 s; Warn and recoveries only notify. Each news is told once. \"Snooze 1 h\" in the Production panel quiets everything for an hour.", isOn: alerts(\.popOpen))
+            SetupSwitch("Pop open the notch", info: "Serious news (a monitor alerting, an incident declared) pops the notch open for about 6 s; Warn and recoveries only notify. Each news is told once. \"Snooze 1 h\" on the alert in the notch, or on the dashboard's Production page, quiets everything for an hour.", isOn: alerts(\.popOpen))
             SetupSwitch("Notify while unlocked", info: "Datadog alerts notify even while you are at your Mac.", isOn: alerts(\.notifyUnlocked))
             SetupSwitch("Remind every 2 h", info: "While it is still alerting.", isOn: alerts(\.reminder))
         }

@@ -50,7 +50,8 @@ try:
     send("PermissionRequest", tool_name="Edit", tool_input={"file_path": "/tmp/a.swift"})
     send("PermissionDenied", tool_name="Edit", tool_use_id="u3", tool_input={"file_path": "/tmp/a.swift"})
     send("Stop")
-    lines = log()
+    # Who started it ("a", after the header) depends on who runs this script; test-own-chats.py checks it.
+    lines = [e for e in log() if e["k"] != "a"]
     kinds = [e["k"] for e in lines]
     expect(kinds[:2] == ["b", "r"] and lines[0]["id"] == "t-day", "the file begins with the chat, then the request")
     expect(lines[1].get("x", "").startswith("Search box"), "the request has a short title")
@@ -140,7 +141,7 @@ try:
     send("PermissionRequest", sid="t-cdx", args=("codex",), tool_name="Bash", tool_input={"command": "cargo build"})
     send("PostToolUse", sid="t-cdx", args=("codex",), tool_name="Bash", tool_use_id="x1", tool_input={"command": "cargo build"})
     send("Stop", sid="t-cdx", args=("codex",))
-    lines = log("t-cdx")
+    lines = [e for e in log("t-cdx") if e["k"] != "a"]
     expect([e["k"] for e in lines if e["k"] not in "wv"] == ["b", "r", "s", "e", "z"], "a Codex turn is told whole")
     expect([e["k"] for e in lines if e["k"] in "wv"] == ["w", "v"], "and its wait")
 
@@ -150,7 +151,7 @@ try:
     send("Notification", sid="t-gem", args=("gemini",), notification_type="ToolPermission", message=f"frob {SECRET}")
     send("AfterTool", sid="t-gem", args=("gemini",), tool_name="run_shell_command", tool_input={"command": f"frob {SECRET}"})
     send("AfterAgent", sid="t-gem", args=("gemini",))
-    kinds = [e["k"] for e in log("t-gem")]
+    kinds = [e["k"] for e in log("t-gem") if e["k"] != "a"]
     expect(kinds[:3] == ["b", "r", "s"] and "w" in kinds and "v" in kinds and "z" in kinds, f"a Gemini turn and its wait ({kinds})")
     expect(SECRET not in "".join(open(p).read() for p in files("t-gem")), "and no command in its reason")
 

@@ -118,17 +118,3 @@ public enum StepText {
         }
     }
 }
-
-/// The closed strip's words and the opened notch's header counts.
-public enum AgentStrip {
-    /// "3 running · 5 helpers"; "5 helpers" alone, or nil, when nothing runs.
-    public static func counts(running: Int, agents: Int) -> String? {
-        let a = agents > 0 ? (agents == 1 ? "1 helper" : "\(agents) helpers") : nil
-        let r = running > 0 ? "\(running) running" : nil
-        let s = [r, a].compactMap { $0 }.joined(separator: " \u{00B7} ")
-        return s.isEmpty ? nil : s
-    }
-
-    /// "1 needs you", "3 need you"; nil for none.
-    public static func needsYou(_ n: Int) -> String? { n == 0 ? nil : n == 1 ? "1 needs you" : "\(n) need you" }
-}

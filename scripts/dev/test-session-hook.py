@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Pipes StopFailure, PreCompact, PostCompact, UserPromptSubmit and SessionStart through the built
-hook into a temp sessions folder (CLAUDE_NOTCH_SESSIONS) and checks the state file. Touches nothing else."""
+hook into a temp sessions folder (CLAUDE_NOTCH_SESSIONS) and checks the state file; then the status line, for Claude Code's own
+folder and another one. Touches nothing else."""
 import json, os, subprocess, sys, tempfile, shutil
 
-hook = os.path.join(os.path.dirname(__file__), "..", "..", ".build", "release", "ai-notch-hook")
-folder = tempfile.mkdtemp(prefix="notch-hook-")
+hook = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "..", ".build", "release", "ai-notch-hook")
+top = tempfile.mkdtemp(prefix="notch-hook-")
+# The limits' file lies beside the sessions' folder.
+folder, limits = os.path.join(top, "sessions"), os.path.join(top, "limits.json")
+os.makedirs(folder)
 sid = "t-session-hook"
 env = dict(os.environ, CLAUDE_NOTCH_SESSIONS=folder, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="75")
 fails = checks = 0
@@ -135,8 +139,32 @@ try:
         send("PostToolUse", tool_name="Read", tool_use_id=i)
     expect(state()["toolCount"] == 2, "count: a session with PreToolUse counts each call once")
     send("SessionEnd")
+
+    # The status line: the limits are those of Claude Code's own folder, and your own line stays as it is in any.
+    def line(config, used, own="cat; printf ' %s' \"$CLAUDE_CONFIG_DIR\"; exit 3"):
+        """What your line printed and its exit code, and what the limits' file holds after it."""
+        given = json.dumps({"session_id": "t-none", "rate_limits": {"five_hour": {"used_percentage": used, "resets_at": 4e9}, "seven_day": {"used_percentage": used, "resets_at": 4e9}}})
+        inside = {k: v for k, v in env.items() if k != "CLAUDE_CONFIG_DIR"} | ({} if config is None else {"CLAUDE_CONFIG_DIR": config})
+        r = subprocess.run([hook, "statusline"] + ([own] if own else []), input=given, capture_output=True, text=True, env=inside, timeout=10)
+        expect((r.stdout, r.stderr, r.returncode) == ((given + " " + (config or ""), "", 3) if own else ("", "", 0)), f"limits: your own line with {config}: {r.returncode}")
+        try:
+            with open(limits) as f: return json.load(f)["fiveHour"]["usedPercent"]
+        except OSError: return None
+    main, other = os.path.expanduser("~/.claude"), os.path.join(top, "other")
+    os.makedirs(other)
+    link = os.path.join(top, "link")
+    os.symlink(main, link)
+    expect(line(other, 11) is None, "limits: another folder's are not written")
+    expect(line(None, 12) == 12, "limits: the status line's are written")
+    for config, used in (("", 13), (main, 14), (main + "/", 15), (link, 16)):
+        # Without a Claude Code of his own the user has no such folder to name.
+        if not config or os.path.isdir(main): expect(line(config, used) == used, f"limits: and with its own folder named: {config!r}")
+    last = line(None, 20)
+    for config in (other, other + "/", os.path.join(top, "gone"), os.path.dirname(main)):
+        expect(line(config, 21) == last, f"limits: another folder's do not replace them: {config!r}")
+    expect(line(other, 22, own=None) == last, "limits: nor without a line of yours")
     sid = "t-session-hook"
 finally:
-    shutil.rmtree(folder, ignore_errors=True)
+    shutil.rmtree(top, ignore_errors=True)
 print(f"session-hook: {checks - fails}/{checks} passed")
 sys.exit(1 if fails else 0)

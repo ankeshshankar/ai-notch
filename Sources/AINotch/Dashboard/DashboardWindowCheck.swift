@@ -9,6 +9,9 @@ enum DashboardWindowCheck {
         if arguments.contains("--production-check") { exit(MainActor.assumeIsolated { ProductionCheck.run() }) }
         if arguments.contains("--checks-page-check") { exit(MainActor.assumeIsolated { ChecksPageCheck.run() }) }
         if arguments.contains("--pages-bench") { exit(MainActor.assumeIsolated { PagesBench.run(arguments) }) }
+        if arguments.contains("--tasks-page-check") { exit(MainActor.assumeIsolated { TasksPageCheck.run() }) }
+        if arguments.contains("--code-page-check") { exit(MainActor.assumeIsolated { CodePageCheck.run() }) }
+        if arguments.contains("--machine-page-check") { exit(MainActor.assumeIsolated { MachinePageCheck.run() }) }
         if arguments.contains("--usage-check") { exit(MainActor.assumeIsolated { UsagePageCheck.run() }) }
         if arguments.contains("--pull-requests-check") { exit(MainActor.assumeIsolated { PullRequestsCheck.run() }) }
         if arguments.contains("--pull-request-page-cpu") { exit(MainActor.assumeIsolated { PullRequestDetailCost.run() }) }
@@ -38,13 +41,16 @@ enum DashboardWindowCheck {
         let setup = NSWindow(contentRect: .zero, styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         setup.collectionBehavior = [.fullScreenPrimary]
         expect(window.collectionBehavior.contains(setup.collectionBehavior), "the same full-screen flag as the Setup window")
+        let wide = DashboardController.usualPlace(on: NSRect(x: 0, y: 42, width: 1800, height: 1088)), small = NSRect(x: 0, y: 70, width: 1440, height: 797)
+        expect(wide == NSRect(x: 71, y: 118.5, width: 1658, height: 935), "opens at 1658 by 935 in the middle: \(wide)")
+        expect(DashboardController.usualPlace(on: small) == small.insetBy(dx: 40, dy: 40), "a smaller screen keeps a margin around it")
         // Names: every earlier one and every tab's opens the right tab.
         let names: [(String, DashTab)] = [("overview", .today), ("today", .today), ("builds", .releases), ("releases", .releases), ("launch", .today), ("health", .releases), ("alerts", .production),
                                           ("app", .production), ("production", .production), ("agents", .agents), ("usage", .usage), ("prs", .pullRequests), ("linear", .issues), ("issues", .issues)]
         for (name, tab) in names { expect(DashPane(rawValue: name)?.tab == tab, "--show-dashboard \(name) opens \(tab.title)") }
         expect(DashPane(rawValue: "nothing") == nil, "an unknown name opens nothing special")
         expect(DashPane.allCases.allSatisfy { DashPane(rawValue: $0.rawValue) == $0 && $0.tab.panes.contains($0) }, "every page has a name and a tab")
-        expect(DashTab.allCases.map(\.title) == ["Today", "Agents", "Pull requests", "Releases", "Production", "Issues", "Usage"], "the seven tabs in order")
+        DashHeaderCheck.run(expect)
         let state = DashboardState()
         state.pane = .health; state.tab = .usage; state.tab = .releases
         expect(state.pane == .health, "a tab comes back on the page it was left on")

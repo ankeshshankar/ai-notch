@@ -29,7 +29,7 @@ struct TodayFixture: DayHistoryReading {
     /// 3:40 PM, today: the pictures' clock.
     static var clock: Double { (Calendar.current.date(bySettingHour: 15, minute: 40, second: 0, of: Date()) ?? Date()).timeIntervalSince1970 }
 
-    enum Case: String, CaseIterable { case today, failure, quiet, question, longQuestion, questions, plan, long, sources, reading, crowded, two, manyTasks, stuck, stuckMany, reminder, one, many, row, names }
+    enum Case: String, CaseIterable { case today, failure, quiet, question, longQuestion, questions, plan, long, sources, reading, crowded, two, manyTasks, stuck, stuckMany, reminder, one, many, row, names, own, runs }
 
     /// Linear after its sign-in ended, with or without a list from before.
     static func unread(at: Double?) -> DKSource { .failed(reason: "Your Linear sign-in ended", lastGood: at) }
@@ -88,7 +88,6 @@ struct TodayFixture: DayHistoryReading {
         s.oldIssues = [TodayRow(id: "APP-12", title: "Empty parcel screen", detail: "APP-12", since: n - 9.2 * 86_400)]
         s.waitingOnOthers = 5
         s.production = TodayProduction(source: .fresh)
-        s.limit = TodayLimit(used: 86, resetsAt: Calendar.current.date(bySettingHour: 21, minute: 30, second: 0, of: Date(timeIntervalSince1970: n))?.timeIntervalSince1970, readAt: n - 60)
         s.tasks = [TodayTask(id: "t1", name: "App dev server", chat: "Visitor list redesign", start: t(170), ports: [8081]), TodayTask(id: "t2", name: "Stage watcher", chat: "Booking payment fix", start: t(7))]
         s.builds = .fresh; s.reviews = .fresh; s.issues = .fresh
         func release(_ id: Int, _ a: Double, _ b: Double, _ tone: DKTone, _ words: String, _ short: String? = nil) -> TodayRelease {
@@ -127,7 +126,9 @@ struct TodayFixture: DayHistoryReading {
             s.stopped = [TodayTask(id: "t1", name: "App dev server", chat: "Visitor list redesign", start: t(170), end: t(8))]; s.tasks = [s.tasks[1]]
             s.releases[3] = release(4, 24, 12, .done, "Production"); s.releases[4] = release(5, 50, 38, .failed, "Parcel reminders failed", "Tests"); s.releases.removeLast()
             day[2].requests[2] = request("c3", "Load photos later", n, 11, 6, [(11, 8, "Building the app"), (8, 6, "Measuring the start")], outcome: .failed)
-        case .quiet: s.needs = []; s.needsYou = 0; s.toReview = []; s.oldIssues = []; s.waitingOnOthers = 0; s.tasks = []; s.releases = []; day = []
+        // Thirty runs that programs started: two by the first chat, or all of them by nobody that is known.
+        case .own: day = [0, 1, 2, 5].map { day[$0] }; s.automatic = 28
+        case .quiet, .runs: s.automatic = which == .runs ? 30 : 0; s.needs = []; s.needsYou = 0; s.toReview = []; s.oldIssues = []; s.waitingOnOthers = 0; s.tasks = []; s.releases = []; day = []
         case .question: s.needs = [ask(n, tool: "AskUserQuestion", detail: "", rules: [], questions: [.init(text: "Which database goes first?", header: "Database", options: ["Dev", "Stage", "Both"])], plain: nil), failure]
         case .longQuestion: s.needs = [ask(n, tool: "AskUserQuestion", detail: "", rules: [], questions: [.init(text: "Which of the two databases should the new migration run on first, dev or stage?", header: "Database", options: ["Dev", "Stage", "Both"])], plain: nil), failure]
         case .questions: s.needs = [ask(n, tool: "AskUserQuestion", detail: "", rules: [], questions: [.init(text: "Which screens need the new search box?", header: "Screens", options: ["Visitors", "Parcels", "Guests", "Staff"], multiSelect: true), .init(text: "When should it ship?", header: "Release", options: ["This week", "Next week"])], plain: nil), failure]
@@ -138,7 +139,7 @@ struct TodayFixture: DayHistoryReading {
         case .sources:
             s.builds = .failed(reason: "The app password was refused.", lastGood: nil); s.releases = []; s.needsYou = nil; s.needs = [ask(n)]
             s.reviews = .failed(reason: "No connection.", lastGood: t(28)); s.issues = .failed(reason: "Your Linear sign-in ended.", lastGood: nil); s.oldIssues = []
-            s.production = TodayProduction(source: .old(at: t(28))); s.limit?.readAt = t(190)
+            s.production = TodayProduction(source: .old(at: t(28)))
             for i in day.indices { day[i].waitsAreComplete = false }
         case .reading: s = TodaySnapshot(); s.firstChat = nil; return (s, n)
         case .crowded:
@@ -163,6 +164,7 @@ struct TodayFixture: DayHistoryReading {
             let stops = s.needs.compactMap { if case .stuck(let stop) = $0 { stop } else { nil } }, asked = which == .stuck ? ["s1"] : []
             lanes = lanes.map { l in l.with(asking: asked.contains(l.id) ? ["stage"] : [], stuck: stops.filter { $0.session == l.id }) }
         }
+        if which == .own, let i = lanes.firstIndex(where: { $0.id == "s1" }) { lanes[i].runs = 2 }
         for kind in [DKTone.waiting, .failed, .working, .done] { s.lanes += lanes.filter { $0.tone == kind } }
         s.releases = s.releases.filter { ($0.end ?? n) > from }
         s.firstChat = first; s.hasLanes = true

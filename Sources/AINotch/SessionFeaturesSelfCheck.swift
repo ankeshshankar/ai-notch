@@ -215,7 +215,7 @@ enum SessionFeaturesSelfCheck {
             answered.wait()
             expect(git.branch == "feat-a\n" && git.failed == nil, "git runner: the answer, and nothing when git fails")
             expect(git.stopped?.timedOut == true && git.stopped?.status != 0 && git.took < 3, "git runner: stopped at its time limit")
-            // The Code panel's git history: written lines per day, without lockfiles, binaries, merges and copies of a commit.
+            // The Code page's git history: written lines per day, without lockfiles, binaries, merges and copies of a commit.
             let repo = root + "/history"
             try? FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
             sh(repo, ["init", "-q", "-b", "main"])
@@ -246,6 +246,68 @@ enum SessionFeaturesSelfCheck {
             expect(GitStats.isDue(lastReadAt: 0, now: now) && !GitStats.isDue(lastReadAt: now - 299, now: now) && GitStats.isDue(lastReadAt: now - 301, now: now), "git history: opened again within five minutes reads nothing")
             try? FileManager.default.removeItem(atPath: root)
         }
+
+        // "All details" on the Agents page: every line from made-up values.
+        let at = 1_000_000.0
+        var chat = SessionState(id: "c", cwd: "/tmp/homes", now: at - 7200)
+        func facts(_ change: (inout ChatFacts.Input) -> Void = { _ in }) -> ChatFacts {
+            var i = ChatFacts.Input(session: chat, title: "Fix the door", app: "Cursor", now: at)
+            change(&i)
+            return ChatFacts.make(i)
+        }
+        func text(_ lines: [ChatFacts.Line], _ id: String) -> String? { lines.first { $0.id == id }?.text }
+        chat.phase = .working; chat.turnStartedAt = at - 300; chat.toolCount = 1
+        chat.current = ToolNow(id: "t1", name: "mcp__figma__get_design", server: "figma", since: at - 120)
+        chat.lastTool = ToolNow(id: "t0", name: "Read", server: nil, since: at - 180)
+        expect(facts().moment == .init(id: "moment", text: "figma, get_design for 2 min", tone: .working), "details: the tool it runs now")
+        expect(text(facts().chat, "Last tool") == "Read, 3 min ago" && text(facts().chat, "This request") == "for 5 min", "details: the tool before it, and the request's time")
+        chat.current = nil
+        expect(facts().moment.text == "Thinking, last Read 3 min ago" && text(facts().chat, "Last tool") == nil, "details: between tools, said once")
+        expect(facts { $0.isPaused = true }.moment == .init(id: "moment", text: "Paused, its next step waits for you", tone: .waiting), "details: paused")
+        expect(facts { $0.isPaused = true; $0.isStopping = true }.moment == .init(id: "moment", text: "Stopping before its next step", tone: .failed), "details: stopping comes first")
+        let spend = LiveSpend(replies: ["a": .init(time: at - 60, cost: 4), "b": .init(time: at - 900, cost: 50)], lastReplyAt: at - 60, cacheTTL: 300)
+        expect(facts { $0.live = spend }.pace?.text == "\(money(0.8)) a minute", "details: the price of this request a minute")
+        chat.phase = .waiting; chat.waitingFor = "approval"
+        expect(facts().moment == .init(id: "moment", text: "Waiting for approval", tone: .waiting), "details: waiting")
+        chat.phase = .idle; chat.finishedAt = at - 600
+        expect(facts { $0.live = spend }.moment.text == "Finished 10 min ago", "details: finished")
+        expect(facts { $0.live = spend }.pace == .init(id: "pace", text: "Cache warm for 4 min", tone: .waiting, help: facts { $0.live = spend }.pace?.help), "details: how long the prompt cache lasts")
+        expect(facts { $0.live = LiveSpend(lastReplyAt: at - 400, cacheTTL: 300) }.pace == nil, "details: a cold cache says nothing")
+        chat.failure = "overloaded"; chat.failedAt = at - 120
+        expect(facts().moment == .init(id: "moment", text: "Overloaded, 2 min ago", tone: .failed), "details: failed")
+        chat.failure = nil; chat.failedAt = nil
+        expect(facts().work.isEmpty && facts().cost.isEmpty, "details: nothing known, no line for it")
+        let feature = SessionGit(branch: "feat/door", upstream: "origin/feat/door", ahead: 2, changed: 1, isRepo: true), other = SessionGit(branch: "fix/lock", isRepo: true)
+        let run = CIMark(state: .failed, source: .pipelines, name: "Pipeline #42", created: at - 900, at: at - 600, url: URL(string: "https://example.com/42")!)
+        let full = facts {
+            $0.git = feature; $0.ci = run
+            $0.work = SessionWork(dir: "/tmp/wt-a", git: feature, start: SessionGit(branch: "main", isRepo: true))
+            $0.helperWork = ["h1": SessionWork(dir: "/tmp/wt-b", git: other), "h2": SessionWork(dir: "/tmp/wt-a", git: feature)]
+            $0.ship = .init(level: .alert, since: at - 240, what: "git push", alerting: "Too many errors")
+            $0.usage = TokenTally(input: 1000, output: 2000, cacheWrite: 3000, cacheRead: 4000, cost: 12); $0.helpers = TokenTally(output: 500, cost: 3)
+            $0.background = "1 shell \u{00B7} 2 servers"
+        }
+        expect(full.work.map(\.id) == ["Git", "Worktree", "Helpers work in", "Build", "Production"], "details: its work, in order (\(full.work.map(\.id)))")
+        expect(text(full.work, "Git") == "feat/door, 1 uncommitted file, 2 unpushed commits, tracks origin/feat/door", "details: git")
+        expect(text(full.work, "Helpers work in") == "fix/lock (wt-b)", "details: helpers only where the chat is not")
+        expect(text(full.work, "Build") == "Pipeline #42, failed, 10 min ago" && full.work.first { $0.id == "Build" }?.run == run && full.work.first { $0.id == "Build" }?.tone == .failed, "details: the build, with its page")
+        expect(text(full.work, "Production") == "4 min after git push, alert, Too many errors" && full.work.last?.tone == .failed, "details: production after a push")
+        expect(text(facts { $0.ship = .init(level: .ok, since: at - 240, what: "git push", alerting: nil) }.work, "Production") == "4 min after git push, all well", "details: production is well")
+        expect(text(full.cost, "Cost") == "about \(money(12)), \(money(3)) of it by helpers", "details: cost")
+        expect(text(full.cost, "Tokens") == "\(compactTokens(10_000)): \(compactTokens(1000)) in, \(compactTokens(2000)) out, \(compactTokens(3000)) cache written, \(compactTokens(4000)) cache read", "details: tokens")
+        expect(text(full.chat, "Background") == "1 shell, 2 servers" && text(full.chat, "Runs in") == "\(chat.kind.name) in Cursor" && text(full.chat, "Folder") == "/tmp/homes" && text(full.chat, "Project") == "homes",
+               "details: where it runs")
+        expect(text(full.chat, "Started") == "2 h ago, 1 tool call since", "details: its age")
+        chat.mcp = ["figma": 2, "linear": 5]; chat.contextTokens = 190_000; chat.contextWindow = 200_000
+        expect(text(facts().chat, "MCP calls") == "linear 5, figma 2", "details: MCP calls, most first")
+        expect(text(facts().cost, "Chat memory")?.hasPrefix("190K of 200K tokens, 95%") == true && facts().cost.last?.tone != .idle, "details: chat memory (\(text(facts().cost, "Chat memory") ?? "none"))")
+
+        // Whether a pull request can merge, in its Branch panel.
+        func merge(_ checks: [PRMergeability.Check]) -> String { MergeChecksLine.words(.read(PRMergeability(checks: checks))).0 }
+        expect(MergeChecksLine.words(.reading).0 == "Checking" && MergeChecksLine.words(.unread).0 == "Bitbucket did not say" && merge([]) == "No checks reported", "merge: nothing to say yet")
+        expect(merge([.init(name: "minimum_approvals", status: "PASSED", blocking: false)]) == "Ready to merge", "merge: ready")
+        expect(merge([.init(name: "minimum_approvals", status: "FAILED", blocking: true), .init(name: "failed_builds", status: "FAILED", blocking: true)]) == "Blocked by minimum approvals, failed builds", "merge: what blocks it")
+        expect(merge([.init(name: "git", status: "PENDING", blocking: false, type: "git_mergeability_check")]) == "Bitbucket is still working it out", "merge: git has not said yet")
 
         print("session-selfcheck: \(checks - failures)/\(checks) passed")
         return failures == 0 ? 0 : 1

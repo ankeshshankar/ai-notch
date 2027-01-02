@@ -413,9 +413,18 @@ public struct BranchRows: Equatable, Sendable {
 /// cross; two agents share a lane when one was over, with its words, before the other began.
 public struct BranchLayout: Equatable, Sendable {
     public static let live = 58.0, done = 43.0
-    /// Lanes come no closer than this part of their height: below it the map scrolls. In a short window they come nearer,
-    /// with the 40 points a name needs still free; not while the finished ones have lines of their own, whose words need more.
+    /// The lanes of those at work come no closer than this part of their height: below it the map scrolls. In a short window
+    /// they come nearer, with the 40 points a name needs still free.
     public static let tightest = 0.78, tightestShort = 0.72
+
+    /// What a line keeps free on the chat's side and on the far side when the lanes are at their closest. One that is over has
+    /// its words along it, over the line above the chat and under it below: their lane gives way only as far as no
+    /// neighbour's line or bars come to stand on them.
+    static func least(isLive: Bool, isUp: Bool, tightest: Double) -> (near: Double, far: Double) {
+        isLive ? (live / 2 * tightest, live / 2 * tightest) : isUp ? (19, 21) : (16, 27)
+    }
+    /// How far from its line the middle of a finished one's words is.
+    public static func words(_ y: Double, isUp: Bool) -> Double { isUp ? y - 27 : y + 14 }
 
     /// The scale: from `start` at `left` to `now` at `edge`.
     public struct Scale: Equatable, Sendable {
@@ -436,14 +445,15 @@ public struct BranchLayout: Equatable, Sendable {
     public var ticks: [Tick] = []
     /// The whole map's height: more than was given when it has to scroll.
     public var height = 0.0
-    /// Where a finished one's words begin, and how wide they may be.
-    public var labels: [String: (x: Double, width: Double)] = [:]
+    /// Where a finished one's words begin, and how wide they may be: `along` is how far they went from `home`, where they stand
+    /// when nothing is in the way. `isFree`: no other agent's line goes through them.
+    public struct Label: Equatable, Sendable {
+        public var home: Double, along = 0.0, width: Double, isFree = true
+        public var x: Double { home + along }
+    }
+    public var labels: [String: Label] = [:]
     /// Whose line one leaves when its own starter has none here.
     public var hang: [String: String] = [:]
-
-    public static func == (a: BranchLayout, b: BranchLayout) -> Bool {
-        a.y == b.y && a.ticks == b.ticks && a.height == b.height && a.hang == b.hang && a.labels.count == b.labels.count && a.labels.allSatisfy { b.labels[$0.key]?.x == $0.value.x && b.labels[$0.key]?.width == $0.value.width }
-    }
 
     /// Which side of the chat's line each of its agents stands on: once given, an agent keeps it.
     public struct Sides: Equatable, Sendable {
@@ -460,22 +470,25 @@ public struct BranchLayout: Equatable, Sendable {
         public static func == (a: Sides, b: Sides) -> Bool { a.up == b.up }
     }
 
-    struct Block { var h: Double, from: Double, to: Double, put: [(id: String, at: Double)] }
+    /// `h` and `at` with room for all, `low` at the closest: every distance between the two keeps the lines apart as well.
+    struct Block { var h: Double, low: Double, from: Double, to: Double, put: [(id: String, at: Double, low: Double)] }
 
-    /// `top` and `bottom` are kept free in `room`; `words` measures a finished agent's name with its result.
-    public init(_ run: BranchRun, scale: Scale, sides: Sides, all: Bool = false, selected: String? = nil, top: Double, bottom: Double, room: Double, tightest: Double = BranchLayout.tightest, words: (BranchAgent) -> Double) {
+    /// `top` and `bottom` are kept free in `room`; `words` measures a finished agent's name with its result. `last`: where the
+    /// words stood on the map before this one.
+    public init(_ run: BranchRun, scale: Scale, sides: Sides, all: Bool = false, selected: String? = nil, top: Double, bottom: Double, room: Double, tightest: Double = BranchLayout.tightest, last: [String: Label] = [:], words: (BranchAgent) -> Double) {
         let t = scale.now
         let shown = Set(run.agents.keys.filter { run.isShown($0, at: t, all: all, selected: selected) })
         for id in shown where !run.isLive(id, at: t) && id != BranchRun.chat {
             guard let a = run.agents[id] else { continue }
             // As long as its own flat line when that is long: this takes no room from another.
             let width = min(max(236, scale.x(a.to ?? t) - max(scale.left, scale.x(a.from) + 44)), words(a) + 12)
-            labels[id] = (max(scale.left + 4, min(scale.x(a.from) + 44, scale.edge - 24 - width)), width)
+            labels[id] = Label(home: max(scale.left + 4, min(scale.x(a.from) + 44, scale.edge - 24 - width)), width: width)
         }
         let names = labels
-        func block(_ id: String) -> Block {
+        func block(_ id: String, _ isUp: Bool) -> Block {
             let isLive = run.isLive(id, at: t), h = isLive ? Self.live : Self.done, a = run.agents[id]
-            let c = pack(run.kids(of: id, at: t).filter(shown.contains))
+            let least = Self.least(isLive: isLive, isUp: isUp, tightest: tightest), low = least.near + least.far
+            let c = pack(run.kids(of: id, at: t).filter(shown.contains), isUp)
             let from = scale.x(a?.from ?? 0) - 6
             var to = Double.infinity, start = from
             if !isLive, let label = names[id] {
@@ -484,29 +497,164 @@ public struct BranchLayout: Equatable, Sendable {
             }
             // Its helpers' lines are part of its room, however long they reach.
             for kid in c.spans { to = max(to, kid.to); start = min(start, kid.from) }
-            return Block(h: h + c.h, from: start, to: to, put: [(id, h / 2)] + c.put.map { ($0.id, h + $0.at) })
+            return Block(h: h + c.h, low: low + c.low, from: start, to: to, put: [(id, h / 2, least.near)] + c.put.map { ($0.id, h + $0.at, low + $0.low) })
         }
-        func pack(_ ids: [String]) -> (h: Double, put: [(id: String, at: Double)], spans: [(from: Double, to: Double)]) {
-            var placed: [(b: Block, at: Double)] = []
-            for b in ids.reversed().map(block) {
+        func pack(_ ids: [String], _ isUp: Bool) -> (h: Double, low: Double, put: [(id: String, at: Double, low: Double)], spans: [(from: Double, to: Double)]) {
+            var placed: [(b: Block, at: Double, low: Double)] = []
+            for b in ids.reversed().map({ block($0, isUp) }) {
                 let at = ([0] + placed.map { $0.at + $0.b.h }).sorted().first { at in
                     !placed.contains { b.from < $0.b.to && $0.b.from < b.to && at < $0.at + $0.b.h && $0.at < at + b.h }
                 } ?? 0
-                placed.append((b, at))
+                placed.append((b, at, 0))
             }
-            return (placed.map { $0.at + $0.b.h }.max() ?? 0, placed.flatMap { p in p.b.put.map { ($0.id, p.at + $0.at) } }, placed.map { ($0.b.from, $0.b.to) })
+            // The same order with the lanes at their closest: each right behind those it stands behind now.
+            placed.sort { $0.at < $1.at }
+            for i in placed.indices {
+                let b = placed[i].b, at = placed[i].at
+                placed[i].low = placed[..<i].filter { b.from < $0.b.to && $0.b.from < b.to && $0.at + $0.b.h <= at + 0.01 }.map { $0.low + $0.b.low }.max() ?? 0
+            }
+            return (placed.map { $0.at + $0.b.h }.max() ?? 0, placed.map { $0.low + $0.b.low }.max() ?? 0, placed.flatMap { p in p.b.put.map { ($0.id, p.at + $0.at, p.low + $0.low) } }, placed.map { ($0.b.from, $0.b.to) })
         }
         let first = run.kids(of: BranchRun.chat, at: t).filter(shown.contains)
-        let up = pack(first.filter { sides.up[$0] ?? true }), down = pack(first.filter { !(sides.up[$0] ?? true) })
-        let needed = up.h + down.h + Self.live, space = max(1, room - top - bottom)
-        let factor = min(1, max(tightest, space / needed))
-        height = max(room, needed * factor + top + bottom)
-        let main = top + (height - top - bottom - needed * factor) / 2 + (up.h + Self.live / 2) * factor
+        let up = pack(first.filter { sides.up[$0] ?? true }, true), down = pack(first.filter { !(sides.up[$0] ?? true) }, false)
+        let needed = up.h + down.h + Self.live, closest = up.low + down.low + Self.live * tightest, space = max(1, room - top - bottom)
+        // 1: room for all; 0: at the closest, and what has no room scrolls.
+        let ease = needed <= space ? 1 : closest >= space ? 0 : (space - closest) / (needed - closest)
+        func part(_ full: Double, _ low: Double) -> Double { low + (full - low) * ease }
+        let taken = part(needed, closest), half = part(Self.live / 2, Self.live / 2 * tightest)
+        height = max(room, taken + top + bottom)
+        let main = top + (height - top - bottom - taken) / 2 + part(up.h, up.low) + half
         y[BranchRun.chat] = main
-        for p in up.put { y[p.id] = main - (Self.live / 2 + p.at) * factor }
-        for p in down.put { y[p.id] = main + (Self.live / 2 + p.at) * factor }
+        for p in up.put { y[p.id] = main - half - part(p.at, p.low) }
+        for p in down.put { y[p.id] = main + half + part(p.at, p.low) }
 
         fold(run, scale: scale, at: t) { !shown.contains($0) }
+        clearWords(run, scale: scale, last: last)
+    }
+
+    // MARK: Words out of the way
+
+    /// A line's own part: where it leaves its parent, runs flat, and, once over, is back.
+    public struct Reach: Equatable, Sendable {
+        public var from: Double, flat: Double, end: Double, back: Double
+        public init(from: Double, flat: Double, end: Double, back: Double) { self.from = from; self.flat = flat; self.end = end; self.back = back }
+    }
+
+    /// `curve`: how long the line of one at work takes to its own height.
+    public func reach(_ id: String, _ run: BranchRun, scale: Scale, at t: Double, curve: Double = 46) -> Reach {
+        guard let a = run.agents[id] else { return .init(from: 0, flat: 0, end: 0, back: 0) }
+        var from = scale.x(a.from)
+        // One begun right after its starter leaves where that line is flat, not beside its curve.
+        if let p = hang[id] ?? a.parent, p != BranchRun.chat { from = max(from, min(reach(p, run, scale: scale, at: t, curve: curve).flat, scale.edge - 24)) }
+        if run.isLive(id, at: t) { let flat = min(from + curve, scale.edge); return .init(from: from, flat: flat, end: scale.edge, back: scale.edge) }
+        let back = min(max(scale.x(a.to ?? t), from + 30) + 36, scale.edge - 22), end = max(back - 36, from + (back - from) * 0.5)
+        return .init(from: from, flat: min(from + 46, end), end: end, back: back)
+    }
+
+    /// Where the curve between two heights goes through the heights of `band`: nil when it does not.
+    static func crossing(_ band: ClosedRange<Double>, from a: (x: Double, y: Double), to b: (x: Double, y: Double)) -> ClosedRange<Double>? {
+        guard max(a.y, b.y) >= band.lowerBound, min(a.y, b.y) <= band.upperBound else { return nil }
+        guard abs(b.y - a.y) > 0.5 else { return min(a.x, b.x)...max(a.x, b.x) }
+        func x(_ y: Double) -> Double {
+            // Its height eases in and out as 3s² - 2s³; this is the way back from a height to s, and from there to the place.
+            let v = min(1, max(0, (y - a.y) / (b.y - a.y))), s = 0.5 - sin(asin(1 - 2 * v) / 3), r = 1 - s, m = (a.x + b.x) / 2
+            return a.x * r * r * r + 3 * m * s * r * r + 3 * m * s * s * r + b.x * s * s * s
+        }
+        let p = x(band.lowerBound), q = x(band.upperBound)
+        return min(p, q)...max(p, q)
+    }
+
+    /// How high the bars over a line reach.
+    static func bars(isLive: Bool) -> Double { isLive ? 24.5 : 19.25 }
+
+    /// What goes through the place of a finished one's words, from side to side: other lines on their way out and back, lines
+    /// with their bars, other words, and the marks on a line. Each with the room around it that keeps the words apart from it.
+    func across(_ id: String, _ run: BranchRun, scale: Scale, reach: [String: Reach]) -> [ClosedRange<Double>] {
+        guard let own = y[id] else { return [] }
+        let t = scale.now, isUp = own < (y[BranchRun.chat] ?? own), middle = Self.words(own, isUp: isUp), band = (middle - 11)...(middle + 11)
+        var out: [ClosedRange<Double>] = []
+        func line(_ r: ClosedRange<Double>?) { if let r { out.append((r.lowerBound - 7)...(r.upperBound + 7)) } }
+        func mark(_ x: Double, _ y: Double, _ r: Double) { if abs(y - middle) < 8 + r { out.append((x - r - 4)...(x + r + 4)) } }
+        for (other, there) in y where other != BranchRun.chat {
+            guard let r = reach[other], let a = run.agents[other], let parent = y[hang[other] ?? a.parent ?? BranchRun.chat] else { continue }
+            if other != id {
+                line(Self.crossing(band, from: (r.from, parent), to: (r.flat, there)))
+                if middle + 9 > there - Self.bars(isLive: run.isLive(other, at: t)) + 1, middle - 9 < there + 2 { line(r.flat...max(r.flat, r.end)) }
+                // Two that share a lane: each has its own part of it.
+                if abs(there - own) < 12 { line(r.from...max(r.from, r.back)) }
+                if let words = labels[other], abs(Self.words(there, isUp: there < (y[BranchRun.chat] ?? there)) - middle) < 18 { line(words.x...(words.x + words.width)) }
+                if !run.isLive(other, at: t) { line(Self.crossing(band, from: (r.end, there), to: (r.back, parent))) }
+            }
+            if !run.isLive(other, at: t) { mark(r.back + 2, parent, 10.5) }
+        }
+        for tick in ticks { if let there = y[tick.parent] { mark(tick.x, there, tick.agents.count == 1 ? 7.5 : 9.5) } }
+        for (other, there) in y {
+            let end = other == BranchRun.chat || run.isLive(other, at: t) ? scale.edge : reach[other]?.end ?? scale.edge
+            for ask in run.answered(other, at: t) { mark(min(end, scale.x(ask.to ?? t)), there, 8.5) }
+        }
+        return out
+    }
+
+    /// The least a name is cut to so that no line goes through it; where there is less room, the words stay over the line.
+    public static let leastWords = 52.0
+
+    /// Words that another agent's line goes through move along their own line to where nothing does: all of them in the nearest
+    /// place with room, else as much as the widest one holds, and where none holds a word they stay. They always stand over a part of their own line, so that nobody
+    /// takes them for another's. Those in `last` stand where they stood for as long as nothing goes through them there, and only
+    /// then do new ones look for a place. Laid out again with its own result as `last`, nothing moves.
+    private mutating func clearWords(_ run: BranchRun, scale: Scale, last: [String: Label]) {
+        let reach = Dictionary(uniqueKeysWithValues: y.keys.map { ($0, self.reach($0, run, scale: scale, at: scale.now)) }), whole = labels
+        /// How far along its line one's words may go. They begin before the line ends, and end after it runs flat.
+        func bounds(_ id: String) -> (low: Double, high: Double, first: Double, last: Double)? {
+            guard let all = whole[id], let r = reach[id] else { return nil }
+            return (min(all.home, scale.left + 4), max(all.home + all.width, min(r.end, scale.edge - 24)), min(all.home + all.width, r.flat + 6), max(all.home, r.end - 6))
+        }
+        func put(_ id: String, _ x: Double, _ width: Double, isFree: Bool) {
+            guard let old = labels[id] else { return }
+            // The same place, but for what is lost in the sums.
+            if old.isFree == isFree, abs(old.x - x) < 0.01, abs(old.width - width) < 0.01 { return }
+            labels[id] = Label(home: old.home, along: abs(old.x - x) < 0.01 ? old.along : x - old.home, width: width, isFree: isFree)
+        }
+        func settle(_ id: String) {
+            guard let now = labels[id], let all = whole[id], let b = bounds(id) else { return }
+            let taken = across(id, run, scale: scale, reach: reach).sorted { $0.lowerBound < $1.lowerBound }
+            let isHit = taken.contains { $0.lowerBound < now.x + now.width - 0.01 && $0.upperBound > now.x + 0.01 }
+            if !isHit, now.isFree, now.width >= all.width - 0.01 { return }
+            var free: [(from: Double, to: Double)] = [], from = b.low
+            for t in taken { if t.lowerBound > from { free.append((from, min(b.high, t.lowerBound))) }; from = max(from, t.upperBound) }
+            if from < b.high { free.append((from, b.high)) }
+            func spot(_ f: (from: Double, to: Double)) -> (x: Double, width: Double, isHere: Bool) {
+                let width = min(all.width, f.to - f.from)
+                return (min(max(now.x, f.from, b.first - width), f.to - width, b.last), width, f.from < now.x + now.width && f.to > now.x)
+            }
+            let spots = free.filter { $0.to > $0.from && $0.from <= b.last && $0.to >= b.first }.map(spot)
+            // Cut, or crossed until now, but nothing is in the way any more: they stay, and take the room that came free behind them.
+            if !isHit, let here = free.first(where: { $0.from <= now.x + 0.01 && $0.to >= now.x + now.width - 0.01 }) { return put(id, now.x, min(all.width, here.to - now.x), isFree: true) }
+            let holding = spots.filter { $0.width >= all.width - 0.01 }
+            // Where they are cut either way, where they stand counts for half as much again: two places that take turns as the
+            // wider one do not send them to and fro.
+            func worth(_ s: (x: Double, width: Double, isHere: Bool)) -> Double { s.width * (s.isHere ? 1.5 : 1) }
+            let best = holding.min { abs($0.x - now.x) < abs($1.x - now.x) } ?? spots.filter { $0.width >= Self.leastWords }.max { worth($0) < worth($1) }
+            if let best { put(id, best.x, best.width, isFree: true) } else { put(id, now.x, min(all.width, b.high - now.x), isFree: false) }
+        }
+        let new = whole.filter { last[$0.key] == nil }
+        for id in new.keys { labels[id] = nil }
+        for (id, all) in labels {
+            guard let old = last[id], let b = bounds(id) else { continue }
+            let width = min(old.width, all.width)
+            labels[id]?.along = old.along; labels[id]?.width = width; labels[id]?.isFree = old.isFree
+            put(id, min(max(all.home + old.along, b.low, b.first - width), b.high - width, b.last), width, isFree: old.isFree)
+        }
+        func inOrder(_ of: [String: Label]) -> [String] { of.sorted { ($0.value.x, $0.key) < ($1.value.x, $1.key) }.map(\.key) }
+        for id in inOrder(labels) { settle(id) }
+        labels.merge(new) { old, _ in old }
+        for id in inOrder(new) { settle(id) }
+        // One that moved may have left room for those that are cut or have none: until nothing moves any more.
+        for _ in 0..<12 {
+            let before = labels
+            for id in inOrder(before) { settle(id) }
+            if labels == before { break }
+        }
     }
 
     /// The finished ones among `isFolded`, on the line of whoever started them.

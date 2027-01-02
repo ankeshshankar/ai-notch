@@ -18,8 +18,13 @@ struct SetupGeneral: View {
         if let problem = model.location.problem { misplaced(problem) } else if model.hookBlocked { blocked }
         if model.didSetUp, model.requiredDone {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(DK.green).decorative()
-                Text("You're all set. Hover the notch to see your chats.").font(.dk(.row)).foregroundStyle(DK.ink1)
+                if waiting != nil {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(DK.amber).decorative()
+                    Text("One step left: approve the hooks in Codex.").font(.dk(.row)).foregroundStyle(DK.ink1)
+                } else {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(DK.green).decorative()
+                    Text("You're all set. Hover the notch to see your chats.").font(.dk(.row)).foregroundStyle(DK.ink1)
+                }
             }
             .padding(.leading, 2)
         } else if !model.requiredDone {
@@ -35,8 +40,17 @@ struct SetupGeneral: View {
                 }
             }
             if let codex = model.codex {
-                SetupRow("Codex", info: "Adds the hook to \(HookPlan.codex.count) Codex events, in ~/.codex/hooks.json: its turns, tools, helpers and permission prompts (answered in Codex, not the notch). Codex runs a new hook only once you trust it: in Codex, type /hooks and trust AI Notch's. A backup is saved first.") {
-                    status(codex, done: "Connected", error: model.errors["codex"])
+                SetupRow("Codex", info: "Adds the hook to \(HookPlan.codex.count) Codex events, in ~/.codex/hooks.json: its turns, tools, helpers and permission prompts (answered in Codex, not the notch). Codex runs a new hook only once you approve it there, and asks again after an update changes it. A backup is saved first.") {
+                    if codex.isDone, model.errors["codex"] == nil { trust } else { status(codex, done: "Connected", error: model.errors["codex"]) }
+                }
+                if codex.isDone, let waiting {
+                    SetupSteps {
+                        Text(waiting.count == waiting.all ? "Codex runs AI Notch's hooks once you approve them:" : "\(waiting.count) of AI Notch's \(waiting.all) hooks \(waiting.count == 1 ? "waits" : "wait"). Codex runs them once you approve them:")
+                        Text("1. Run this in Terminal.")
+                        SetupCode("codex")
+                        Text("2. Type /hooks and trust the ones that run ai-notch-hook codex.")
+                        Text("3. Start a new Codex chat. This row turns to Connected by itself.")
+                    }
                 }
             }
             if let gemini = model.gemini {
@@ -69,6 +83,20 @@ struct SetupGeneral: View {
                      : "macOS only runs a widget from an app signed with an Apple team. This build is signed ad hoc, so it has none; the notch works the same. A build you sign with your own team includes it (see the README).") {
                 SetupBadge(hasWidget ? "In Edit Widgets" : "Needs a signed build", .off)
             }
+        }
+    }
+
+    /// How many of the hooks wait for the user's yes in Codex; nil: none that is known.
+    private var waiting: (count: Int, all: Int)? { if case .waiting(let n, let all) = model.codexTrust { (n, all) } else { nil } }
+
+    /// The hooks are in Codex's file; whether it runs them is Codex's to say.
+    private var trust: SetupBadge {
+        switch model.codexTrust {
+        case nil: SetupBadge("Checking\u{2026}", .off)
+        case .connected: SetupBadge("Connected", .good)
+        case .waiting: SetupBadge("Waiting for your approval in Codex", .warn)
+        case .notConnected: SetupBadge("Not connected", .warn, help: "The hooks are in ~/.codex/hooks.json, but Codex does not list them. Update Codex, and check that hooks are not turned off in ~/.codex/config.toml.")
+        case .couldNotAsk: SetupBadge("Could not ask Codex", .off, help: "The hooks are in ~/.codex/hooks.json. Codex did not say whether it runs them: in Codex, type /hooks to see.")
         }
     }
 
@@ -157,7 +185,7 @@ struct SetupAlerts: View {
                         isOn: Binding(get: { model.failureAlertsOn }, set: { model.setFailureAlerts($0) }))
             SetupSwitch("Chat memory nearly full", info: "A notification, only while the screen is locked, when a Claude Code chat's memory (its context window) is nearly full: about 92% of where Claude compacts it on its own. Once each time it gets there, and again after a compaction. The percent comes from the chat's transcript; the notch shows it on the row either way.",
                         isOn: Binding(get: { model.contextAlertsOn }, set: { model.setContextAlerts($0) }))
-            SetupSwitch("Plan limit at 80% and 95%", info: "A notification, while unlocked too, when Claude's 5-hour or weekly limit passes 80% and again at 95%: when it resets and, from the last readings, when this pace runs out. Once per window and mark.",
+            SetupSwitch("Plan limit at 80% and 95%", info: "A notification, while unlocked too, when a limit of Claude Code, Codex or Cursor passes 80%, and again at 95%: how much is left, when it resets and, from the last readings, when this pace runs out. For every account on the Accounts page. Once for each mark until the limit resets; limits of one account that pass together are one notification.",
                         isOn: Binding(get: { model.limitAlertsOn }, set: { model.setLimitAlerts($0) }))
         }
         SetupBox("Sounds") {
@@ -261,17 +289,17 @@ struct SetupMachine: View {
     var body: some View {
         SetupBox("Memory") {
             SetupSwitch("Watch this Mac", info: Self.help, isOn: Binding(get: { model.machineOn }, set: { model.setMachineOn($0) }))
-            SetupSwitch("Memory nearly full", info: "A notification, only while the screen is locked: under 2 GB available, or the kernel's critical pressure, for 30 seconds, naming the biggest dev process. Its one action opens the Machine panel; nothing is closed from a notification. It comes again only after 10 minutes back at normal.",
+            SetupSwitch("Memory nearly full", info: "A notification, only while the screen is locked: under 2 GB available, or the kernel's critical pressure, for 30 seconds, naming the biggest dev process. Its one action opens the dashboard's Machine page; nothing is closed from a notification. It comes again only after 10 minutes back at normal.",
                         isOn: Binding(get: { model.machineNotify }, set: { model.setMachineNotify($0) }))
                 .disabled(!model.machineOn)
         }
         SetupBox("Background tasks") {
-            SetupSwitch("List background tasks", info: CommandsPanel.about, isOn: Binding(get: { model.commandsOn }, set: { model.setCommandsOn($0) }))
+            SetupSwitch("List background tasks", info: CommandWords.about, isOn: Binding(get: { model.commandsOn }, set: { model.setCommandsOn($0) }))
         }
     }
 
     private static let help = """
-    The Machine panel: free memory, and the dev processes holding it (Metro, Jest, make verify, turbo, the Android emulator, the iOS Simulator, Gradle and Kotlin daemons, adb, watchman), each with its footprint and whether it is idle. Close sends SIGTERM, and Force quit (a second click) SIGKILL only if it is still running 5 s later. Close idle never includes the emulator or the Simulator. Editors, terminals, shells, Claude Code, Codex and Cursor's agent are never touched.
+    The dashboard's Machine page: free memory, and the dev processes holding it (Metro, Jest, make verify, turbo, the Android emulator, the iOS Simulator, Gradle and Kotlin daemons, adb, watchman), each with its footprint and whether it is idle. Close sends SIGTERM, and Force quit (a second click) SIGKILL only if it is still running 5 s later. Close idle never includes the emulator or the Simulator. Editors, terminals, shells, Claude Code, Codex and Cursor's agent are never touched.
 
     Optional, in \(BuildsConfig.displayPath):
     \(MachineConfig.example)
@@ -289,8 +317,8 @@ struct SetupVPN: View {
     var body: some View {
         SetupBox {
             SetupRow("OpenVPN helper", info: Self.help) { helper }
-            SetupSwitch("Show in the notch", info: "The VPN panel in the notch. Off, it is hidden; a connection keeps running.", isOn: Binding(get: { vpn.isOn }, set: { vpn.setEnabled($0) }))
-            SetupSwitch("Tell me when it turns off", info: "A notification when a connection that was up ends without Disconnect (the network went away, the server ended it). Also while the screen is unlocked: traffic has stopped going through the VPN. Its one action opens the VPN panel.",
+            SetupSwitch("Show in the notch", info: "VPN in the notch's \"\u{2026}\" menu. Off, it is hidden; a connection keeps running.", isOn: Binding(get: { vpn.isOn }, set: { vpn.setEnabled($0) }))
+            SetupSwitch("Tell me when it turns off", info: "A notification when a connection that was up ends without Disconnect (the network went away, the server ended it). Also while the screen is unlocked: traffic has stopped going through the VPN. Its one action opens VPN in the notch.",
                         isOn: Binding(get: { vpn.notifyDrop }, set: { vpn.setNotify($0) }))
             if let note = vpn.note { SetupNote(note) }
         }

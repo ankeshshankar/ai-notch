@@ -189,19 +189,34 @@ struct PageRowBar: View {
 }
 
 /// The lists: they scroll when they must, under the picture, and say so by fading at the foot.
-struct PageLists<Content: View>: View {
+struct PageLists<Above: View, Content: View>: View {
     let room: PageRoom
     let top: CGFloat
     let spacing: CGFloat
     /// What stays free at the window's foot for a line there; nil is the height of one.
     var foot: CGFloat?
+    /// What stands over the lists at their whole width, and scrolls with them.
+    @ViewBuilder var above: Above
     @ViewBuilder var content: Content
     var body: some View {
         PageScroll {
-            HStack(alignment: .top, spacing: spacing) { content }
-                .padding(.horizontal, room.pad).padding(.top, room.pick(19, 10)).padding(.bottom, 10).frame(width: room.w, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 0) {
+                above
+                HStack(alignment: .top, spacing: spacing) { content }
+            }
+            .padding(.horizontal, room.pad).padding(.top, room.pick(19, 10)).padding(.bottom, 10).frame(width: room.w, alignment: .topLeading)
         }
-        .frame(width: room.w, height: max(room.h - top - 7 - (foot ?? room.pick(38, 28)), 60))
+        .frame(width: room.w, height: room.lists(top: top, foot: foot))
+    }
+}
+extension PageRoom {
+    /// How high the lists are that begin at `top`.
+    func lists(top: CGFloat, foot: CGFloat? = nil) -> CGFloat { max(h - top - 7 - (foot ?? pick(38, 28)), 60) }
+}
+
+extension PageLists where Above == EmptyView {
+    init(room: PageRoom, top: CGFloat, spacing: CGFloat, foot: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.init(room: room, top: top, spacing: spacing, foot: foot, above: { EmptyView() }, content: content)
     }
 }
 
@@ -259,6 +274,16 @@ struct PageTagLayer: View {
 @MainActor enum PageFocus {
     /// Not a key: by the time a view hears of it, the click itself may be over.
     static var isByMouse: Bool { switch NSApp.currentEvent?.type { case .keyDown, .keyUp: false; default: true } }
+}
+
+/// A key that stays down sends itself again and again. What asks before it acts must not take a repeat for the second press.
+@MainActor enum HeldKey {
+    static var isRepeat: Bool {
+        guard let event = NSApp?.currentEvent, event.type == .keyDown else { return false }
+        return event.isARepeat
+    }
+    /// For the button Return presses: a Return held since the step before does not press this one.
+    static func once(_ act: @escaping () -> Void) -> () -> Void { { if !isRepeat { act() } } }
 }
 
 /// The ring around what the keyboard is on.

@@ -15,9 +15,9 @@ enum BranchesPageCheck {
         nonisolated(unsafe) var a = (0, 0)
         Task.detached { a = await reader(in: own + "/logs"); done.signal() }
         done.wait()
-        let b = MainActor.assumeIsolated { pages() }, c = MainActor.assumeIsolated { live(in: own + "/live", socket: own + ".sock") }, d = MainActor.assumeIsolated { prices(in: own + "/prices") }
+        let b = MainActor.assumeIsolated { pages() }, e = MainActor.assumeIsolated { labels() }, c = MainActor.assumeIsolated { live(in: own + "/live", socket: own + ".sock") }, d = MainActor.assumeIsolated { prices(in: own + "/prices") }
         try? FileManager.default.removeItem(atPath: own)
-        let all = a.0 + b.0 + c.0 + d.0, failed = a.1 + b.1 + c.1 + d.1
+        let all = a.0 + b.0 + c.0 + d.0 + e.0, failed = a.1 + b.1 + c.1 + d.1 + e.1
         print("branches-page-check: \(all - failed)/\(all) passed")
         exit(failed == 0 ? 0 : 1)
     }
@@ -269,6 +269,189 @@ enum BranchesPageCheck {
         return (checks, failures)
     }
 
+    // MARK: Words along the lines
+
+    /// The words of those that are over, at the window's usual size and at its smallest, with many agents and with long names:
+    /// they stand on nothing and nothing stands on them. Where they are comes from a real window.
+    static func labels() -> (Int, Int) {
+        var failures = 0, checks = 0
+        func expect(_ ok: Bool, _ what: String) { checks += 1; if !ok { failures += 1; print("FAIL \(what)") } }
+        let now = BranchesSample.zero + 900
+        PagesLiveCheck.begin()
+        NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(true), with: "AXEnhancedUserInterface")
+        for size in [CGSize(width: 1658, height: 935), CGSize(width: 980, height: 620)] {
+            var map = CGSize.zero
+            let small = size.width < DK.smallWidth
+            func drawing(_ model: BranchesModel, _ run: BranchRun) -> BranchDrawing { laid(run, model.sides, start: model.start, at: now, on: map, small: small, all: model.all) }
+            for (n, isLong, all) in [(17, false, false), (17, true, true), (40, false, true), (40, true, true)] {
+                let run = BranchesSample.run(n, long: isLong), model = BranchesModel(sample: run, chat: BranchesSample.chat, now: now), what = "\(Int(size.width))x\(Int(size.height)), \(n) agents\(isLong ? " with long names" : "")\(all ? ", all shown" : "")"
+                model.all = all
+                let page = AgentsPageModel(BranchesSample.page(run, now: now))
+                let stage = PagesLiveCheck.Stage(AgentsContent(page: page, branches: BranchesLanes(sample: model), look: .branches).padding(.top, DK.bar).environment(\.dkSmall, small), size)
+                defer { stage.close() }
+                stage.settle(); PagesLiveCheck.Stage.spin(BranchEase.time + 0.2)
+                guard let list = stage.lists.max(by: { $0.frame.height * $0.frame.width < $1.frame.height * $1.frame.width }) else { expect(false, "\(what): the map is there"); continue }
+                map = list.frame.size
+                let d = drawing(model, run), up = Double(list.view.contentView.bounds.minY), tree = stage.tree().filter { $0.role == "AXButton" && $0.frame.minX >= list.frame.minX }
+                var seen: [CGRect] = [], wrong: [String] = []
+                for id in d.layout.labels.keys.sorted() {
+                    guard let mine = box(id, d), let name = run.agents[id]?.name else { continue }
+                    guard let there = tree.first(where: { $0.label.hasPrefix(name + ", ") && abs($0.frame.height - 18) < 1 })?.frame else { wrong.append("\(id) is not there"); continue }
+                    let own = there.offsetBy(dx: -list.frame.minX, dy: up - list.frame.minY)
+                    if abs(own.minX - mine.minX) > 1 || abs(own.midY - mine.midY) > 1 || abs(own.width - mine.width) > 1 { wrong.append("\(id) at \(own), not \(mine)") }
+                    seen.append(there)
+                }
+                expect(wrong.isEmpty && (!all || seen.count > 7), "\(what): the page has every one's words where they were laid out (\(seen.count)): \(wrong.prefix(3))")
+                let rows = tree.filter { abs($0.frame.height - 40) < 1 }.map(\.frame)
+                expect(!rows.isEmpty && seen.indices.allSatisfy { i in seen[..<i].allSatisfy { !$0.insetBy(dx: 0, dy: 1).intersects(seen[i]) } && rows.allSatisfy { !$0.insetBy(dx: 0, dy: 3).intersects(seen[i]) } }, "\(what): no two names on the page overlap (\(seen.count) along the lines, \(rows.count) at the right)")
+            }
+            for n in [3, 8, 17, 40] {
+                for (isLong, all, near) in [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, true, true), (true, true, true)] {
+                    let run = BranchesSample.run(n, long: isLong), model = BranchesModel(sample: run, chat: BranchesSample.chat, now: now)
+                    model.all = all; model.near = near
+                    let d = drawing(model, run), l = d.layout, what = "\(Int(size.width))x\(Int(size.height)), \(n) agents\(isLong ? " with long names" : "")\(all ? ", all shown" : "")\(near ? ", 20 minutes" : "")"
+                    var bad: [String] = [], away: [String] = [], over = 0, count = 0
+                    for id in l.labels.keys.sorted() {
+                        guard let mine = box(id, d), let place = l.labels[id] else { continue }
+                        count += 1
+                        let on = lying(on: mine, of: id, d), own = d.path(id)
+                        if own.end > d.scale.left, mine.minX > own.end + 12 || mine.maxX < own.flat { away.append("\(id) at \(Int(mine.minX)), its line ends at \(Int(own.end))") }
+                        if place.isFree { if !on.isEmpty { bad.append("\(id) under \(on.joined(separator: " and "))") }; continue }
+                        over += 1
+                        // Their own line is nowhere free for a word: only what crosses it may be there, never a line that runs along.
+                        if on.contains(where: { $0.hasPrefix("the line") || $0.hasPrefix("the words") }) { bad.append("\(id) along \(on.joined(separator: " and "))") }
+                        let r = d.path(id), least = BranchLayout.leastWords + 24
+                        for x in stride(from: max(r.from + 20, d.scale.left + 4), to: min(r.end, d.scale.edge - 24) - least, by: 3) where lying(on: CGRect(x: x, y: mine.minY, width: least, height: 18), of: id, d).isEmpty { bad.append("\(id) has room at \(Int(x))"); break }
+                    }
+                    expect(bad.isEmpty, "\(what): nothing stands on the \(count) names along the lines: \(bad.count) wrong, \(bad.prefix(4))")
+                    expect(away.isEmpty, "\(what): every name stands at its own line: \(away.count) away from it, \(away.prefix(4))")
+                    expect(over * 4 <= count, "\(what): \(over) of \(count) names have no free place")
+                }
+            }
+            // Every other agent that comes once sent names to and fro, one by 642 points.
+            var kept = 0, anew = 0
+            for n in [17, 40] {
+                for (isLong, all) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let m = moves(BranchesSample.run(n, now: 34, long: isLong), on: map, small: small, all: all), what = "\(Int(size.width))x\(Int(size.height)), \(n) agents\(isLong ? " with long names" : "")\(all ? ", all shown" : "")"
+                    expect(m.needless.isEmpty, "\(what): a name moves only when something comes to stand where it was: \(m.needless.count) moved all the same, \(m.needless.prefix(4))")
+                    expect(m.restless == 0, "\(what): a map drawn again moves nothing: \(m.restless) did")
+                    expect(m.kept <= m.anew, "\(what): \(m.kept) moves, \(m.anew) if each map began anew")
+                    kept += m.kept; anew += m.anew
+                }
+            }
+            expect(kept < anew, "\(Int(size.width))x\(Int(size.height)): names move less often: \(kept) times, \(anew) if each map began anew")
+            print("names along the lines, \(Int(size.width))x\(Int(size.height)): \(kept) moves over the whole run, \(anew) if each map began anew")
+            let g = glide(size, map, small: small), still = glide(size, map, small: small, still: true)
+            expect(g == nil, "\(Int(size.width))x\(Int(size.height)): a name glides to its new place: \(g ?? "")")
+            expect(still?.hasSuffix(" at once") == true, "\(Int(size.width))x\(Int(size.height)): and is there at once for who wants less motion: \(still ?? "it glides")")
+        }
+        return (checks, failures)
+    }
+
+    /// What the page draws of a run at a moment, on a map of this size without its clock. `last`: the places on the map before.
+    private static func laid(_ run: BranchRun, _ sides: BranchLayout.Sides, start: Double, at t: Double, on map: CGSize, small: Bool, all: Bool, last: [String: BranchLayout.Label] = [:]) -> BranchDrawing {
+        let scale = BranchLayout.Scale(start: start, now: max(t, start + 60), left: BranchClock.left(small), edge: map.width - BranchClock.names(map.width, small))
+        let l = BranchLayout(run, scale: scale, sides: sides, all: all, top: 34, bottom: 30, room: map.height, tightest: map.height + 26 < 340 && !all ? BranchLayout.tightestShort : BranchLayout.tightest, last: last, words: BranchMap.words)
+        return BranchDrawing(run: run, layout: l, scale: scale, at: t, y: l.y, lit: nil, sides: sides)
+    }
+    private static func box(_ id: String, _ d: BranchDrawing) -> CGRect? {
+        guard let p = d.layout.labels[id], let y = d.y[id], d.scale.x(d.run.agents[id]?.to ?? 0) + 40 > d.scale.left else { return nil }
+        return CGRect(x: p.x, y: BranchLayout.words(y, isUp: d.isUp(id)) - 9, width: p.width, height: 18)
+    }
+
+    /// The whole made-up run, looked at every few seconds as the page does, each map after the one before: how often a name
+    /// moves, and how often it would if each map began anew; the names that moved although nothing came to stand where they
+    /// were; and how many maps moved a name when they were only drawn again.
+    private static func moves(_ run: BranchRun, on map: CGSize, small: Bool, all: Bool) -> (kept: Int, anew: Int, needless: [String], restless: Int) {
+        var sides = BranchLayout.Sides(), last: [String: BranchLayout.Label] = [:], fresh = last, out = (kept: 0, anew: 0, needless: [String](), restless: 0)
+        for t in stride(from: run.start + 60, through: run.start + 82 * 60, by: 5) {
+            sides.give(run, at: t)
+            func lay(_ last: [String: BranchLayout.Label]) -> BranchDrawing { laid(run, sides, start: run.start, at: t, on: map, small: small, all: all, last: last) }
+            let d = lay(last), new = lay([:]).layout.labels
+            if lay(d.layout.labels).layout != d.layout { out.restless += 1 }
+            out.anew += new.filter { id, p in fresh[id].map { abs($0.along - p.along) > BranchEase.least } ?? false }.count
+            for (id, place) in d.layout.labels {
+                guard let was = last[id], abs(place.along - was.along) > BranchEase.least else { continue }
+                out.kept += 1
+                guard let now = box(id, d) else { continue }
+                // Where it was, with the room a name keeps around it; or its own line is no longer there.
+                let old = CGRect(x: place.home + was.along, y: now.minY, width: was.width, height: 18), own = d.path(id)
+                if lying(on: old.insetBy(dx: -9, dy: -2), of: id, d).isEmpty, old.minX < own.end - 7, old.maxX > own.flat + 7 { out.needless.append("\(id) \(Int((t - run.start) / 60)) minutes in, from \(Int(was.along)) to \(Int(place.along))") }
+            }
+            last = d.layout.labels; fresh = new
+        }
+        return out
+    }
+
+    /// A real page taken to just before a name has to move, and then to just after: nil when the name is on its way for a
+    /// moment and then stands where it was laid out. `still`: as for who wants less motion.
+    private static func glide(_ size: CGSize, _ map: CGSize, small: Bool, still: Bool = false) -> String? {
+        let now = BranchesSample.zero + 900, run = BranchesSample.run(40, now: 15), model = BranchesModel(sample: run, chat: BranchesSample.chat, now: now)
+        model.all = true
+        // The page lays out its first map at the newest moment, and each after the one before.
+        func lay(_ t: Double, _ last: BranchDrawing?) -> BranchDrawing { laid(run, model.sides, start: run.start, at: t, on: map, small: small, all: true, last: last?.layout.labels ?? [:]) }
+        let first = lay(now, nil)
+        var best: (t: Double, id: String, from: CGRect, to: CGRect)?
+        for t in stride(from: run.start + 20 * 60, to: now - 10, by: 5) {
+            let a = lay(t, first), b = lay(t + 5, a)
+            for (id, p) in b.layout.labels {
+                guard let was = a.layout.labels[id], let from = box(id, a), let to = box(id, b) else { continue }
+                if abs(p.along - was.along) > abs((best?.to.minX ?? 0) - (best?.from.minX ?? 0)) { best = (t, id, from, to) }
+            }
+        }
+        guard let best, abs(best.to.minX - best.from.minX) > 30, let name = run.agents[best.id]?.name else { return "no name moves far in this run" }
+        let stage = PagesLiveCheck.Stage(AgentsContent(page: AgentsPageModel(BranchesSample.page(run, now: now)), branches: BranchesLanes(sample: model), look: .branches).padding(.top, DK.bar).environment(\.dkSmall, small).environment(\._accessibilityReduceMotion, still), size)
+        defer { stage.close() }
+        func rest() { stage.settle(); PagesLiveCheck.Stage.spin(BranchEase.time + 0.2) }
+        rest()
+        func x() -> Double? {
+            guard let list = stage.lists.max(by: { $0.frame.height * $0.frame.width < $1.frame.height * $1.frame.width }) else { return nil }
+            return stage.tree().first { $0.role == "AXButton" && $0.label.hasPrefix(name + ", ") && abs($0.frame.height - 18) < 1 && $0.frame.minX >= list.frame.minX }.map { Double($0.frame.minX - list.frame.minX) }
+        }
+        model.seek(best.t); rest()
+        guard let before = x(), abs(before - best.from.minX) < 1 else { return "\(best.id) stands at \(x() ?? -1) before, not at \(best.from.minX)" }
+        model.seek(best.t + 5)
+        var seen: [Double] = []
+        let end = Date().addingTimeInterval(BranchEase.time + 0.4)
+        while Date() < end { PagesLiveCheck.Stage.spin(0.02); if let at = x() { seen.append(at) } }
+        let low = min(before, best.to.minX) + 3, high = max(before, best.to.minX) - 3
+        guard let after = seen.last, abs(after - best.to.minX) < 1 else { return "\(best.id) ends at \(seen.last ?? -1), not at \(best.to.minX)" }
+        guard seen.contains(where: { $0 > low && $0 < high }) else { return "\(best.id) goes from \(Int(before)) to \(Int(after)) at once" }
+        return nil
+    }
+
+    /// What is on a finished one's words, followed along everything that is drawn and not by the layout's own sums.
+    private static func lying(on box: CGRect, of id: String, _ d: BranchDrawing) -> [String] {
+        var out: [String] = []
+        func curve(_ a: CGPoint, _ b: CGPoint, _ what: String) {
+            let m = (a.x + b.x) / 2
+            for i in 0...80 {
+                let s = Double(i) / 80, r = 1 - s
+                if box.contains(CGPoint(x: a.x * r * r * r + 3 * m * s * r * r + 3 * m * s * s * r + b.x * s * s * s, y: a.y * r * r * (1 + 2 * s) + b.y * s * s * (3 - 2 * s))) { out.append(what); return }
+            }
+        }
+        func mark(_ x: Double, _ y: Double, _ r: Double, _ what: String) {
+            let dx = max(box.minX - x, 0, x - box.maxX), dy = max(box.minY + 2 - y, 0, y - box.maxY + 2)
+            if dx * dx + dy * dy < r * r { out.append(what) }
+        }
+        for (other, y) in d.y {
+            let isChat = other == BranchRun.chat, isLive = isChat || d.run.isLive(other, at: d.at), p = isChat ? .init(from: d.scale.left, flat: d.scale.left, end: d.scale.edge, back: d.scale.edge) : d.path(other), up = d.parent(other).flatMap { d.y[$0] } ?? y
+            if other != id {
+                // With the bars over it.
+                let tall = isLive ? 24.5 : 19.25
+                if p.end > p.flat, CGRect(x: p.flat, y: y - tall, width: p.end - p.flat, height: tall + 2).insetBy(dx: 0, dy: 0.5).intersects(box.insetBy(dx: 0, dy: 0.5)) { out.append("the line of \(other)") }
+                if !isChat { curve(CGPoint(x: p.from, y: up), CGPoint(x: p.flat, y: y), "\(other) on its way out") }
+                if !isLive { curve(CGPoint(x: p.end, y: y), CGPoint(x: p.back, y: up), "\(other) on its way back") }
+                if let w = d.layout.labels[other], CGRect(x: w.x, y: BranchLayout.words(y, isUp: d.isUp(other)) - 9, width: w.width, height: 18).insetBy(dx: 0, dy: 1).intersects(box.insetBy(dx: 0, dy: 1)) { out.append("the words of \(other)") }
+            }
+            if !isLive, p.back > d.scale.left { mark(p.back + 2, up, 9, "the mark of \(other)") }
+            for gap in d.gaps(other) { if let w = d.words(over: gap, of: other) { let half = Double(DKFit.width(w.words, 12, .medium)) / 2; if CGRect(x: w.x - half, y: y - 21, width: 2 * half, height: 12).intersects(box.insetBy(dx: 0, dy: 3)) { out.append("the words over \(other)'s wait") } } }
+        }
+        for tick in d.layout.ticks { if let y = d.y[tick.parent] { mark(tick.x, y, tick.agents.count == 1 ? 6 : 8, "a mark of \(tick.agents.count)") } }
+        for m in d.answered { if let y = d.y[m.agent] { mark(m.x, y, 7, "an answer to \(m.agent)") } }
+        return out
+    }
+
     // MARK: Logs written for this
 
     /// Plays Claude Code: a chat's log, its agents' logs and their notes.
@@ -450,7 +633,7 @@ enum BranchesPageCheck {
         Task.detached { read = await BranchReader().run(source, changed: nil, now: now); done.signal() }
         done.wait()
         guard let run = read else { return (1, 1) }
-        let page = UsageScanner(ledger: URL(fileURLWithPath: folder + "/ledger.json"), home: URL(fileURLWithPath: folder), prices: PriceBook(rates: [:])) { _ in }.scanForCheck()
+        let page = UsageScanner(ledger: URL(fileURLWithPath: folder + "/ledger.json"), home: URL(fileURLWithPath: folder), folders: [], prices: PriceBook(rates: [:])) { _ in }.scanForCheck()
         let whole = page.chats["t-chat"]?.cost.values.reduce(0, +) ?? -1, agents = page.agentShare["t-chat"]?.cost ?? -1
         let mine = run.money(at: now), helpers = run.money(of: "one", at: now).sum + run.money(of: "two", at: now).sum
         func same(_ a: Double, _ b: Double) -> Bool { a > 0 && abs(a - b) < 1e-9 }

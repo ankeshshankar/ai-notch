@@ -190,7 +190,7 @@ final class StudioOver {
         right.put(x + engine.notch.width / 2 + 8, 8, hints.notices.isEmpty ? 0 : chrome)
         if engine.scene.extra != extra {
             extra = engine.scene.extra
-            more.show(StudioRowButton(id: "extra", text: "\(extra) more", ink: StudioInk.plate, size: 11.5) { [weak self] in self?.actions.go(.host) })
+            more.show(StudioRowButton(id: "extra", text: "\(extra) more", ink: StudioInk.plate, size: 11.5) { [weak self] in self?.actions.crew() })
         }
         more.put(x + half - 46 - Double(more.frame.width), 7, extra > 0 ? chrome : 0)
         let wide = Double(tag.frame.width), room2 = half - 8
@@ -283,9 +283,10 @@ private struct StudioMenuWords: View {
     var items: [StudioMenuItem]
     var choose: (String) -> Void
     var body: some View {
-        Grid(horizontalSpacing: 0, verticalSpacing: 0) {
-            ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { i in
-                GridRow { cell(items[i]); if i + 1 < items.count { cell(items[i + 1]) } else { Color.clear.frame(width: 159, height: 25) } }
+        VStack(spacing: 0) {
+            ForEach(items) { item in
+                if item.id == "quit" { Rectangle().fill(Color.white.opacity(StudioInk.isStrong ? 0.4 : 0.09)).frame(width: 138, height: 1).padding(.vertical, 5) }
+                cell(item)
             }
         }
         .padding(6).studioSheet(14)
@@ -294,7 +295,7 @@ private struct StudioMenuWords: View {
     private func cell(_ item: StudioMenuItem) -> some View {
         StudioHover(key: "studio:menu:\(item.id)") { over in
             Button { choose(item.id) } label: {
-                Text(item.title).font(.system(size: 13)).foregroundStyle(over ? StudioInk.keyInk : StudioInk.text).padding(.horizontal, 10).frame(width: 159, height: 25, alignment: .leading)
+                Text(item.title).font(.system(size: 13)).foregroundStyle(over ? StudioInk.keyInk : StudioInk.text).padding(.horizontal, 10).frame(width: 158, height: 28, alignment: .leading)
                     .background(over ? StudioInk.key : .clear, in: .rect(cornerRadius: 7)).contentShape(.rect)
             }
             .buttonStyle(.plain)

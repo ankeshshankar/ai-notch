@@ -2,39 +2,81 @@ import DashCore
 import NotchCore
 import SwiftUI
 
-// The picture of the Usage page: the week's line, here close up as two bands of light, and under it a street on the quay.
-// Every day is a house as high as its cost, or as its tokens; a window is a round sum. Today's house is lit, with a floor for every chat.
+// The picture of the Usage page: the limits as bands of light, and under them a street on the quay. Every day is a house as high
+// as its cost, or as its tokens; a window is a round sum. Today's house is lit, with a floor for every chat.
 
 /// What of the picture the pointer or the keyboard is on.
-enum UsageSpot: Hashable { case week, five, spending, day(Int), chat(String), repository(String) }
+enum UsageSpot: Hashable {
+    case bar(Int, Int), spending, day(Int), chat(String)
+    /// A row of the lists by repository and by tool, by its id.
+    case row(String)
+}
 
 extension UsageSpot {
-    /// For pictures: "week", "five", "spending", the number of a house, or "chat:c1".
+    /// For pictures: "week" and "five" (the first row's two first bars), "bar:2.1" (the third row's second), "spending", the
+    /// number of a house, or "chat:c1".
     init?(_ words: String) {
-        self = words == "week" ? .week : words == "five" ? .five : words == "spending" ? .spending : words.hasPrefix("chat:") ? .chat(String(words.dropFirst(5))) : Int(words).map { .day($0) } ?? .week
+        let bar = words.hasPrefix("bar:") ? words.dropFirst(4).split(separator: ".").compactMap { Int($0) } : []
+        self = bar.count == 2 ? .bar(bar[0], bar[1]) : words == "five" ? .bar(0, 1) : words == "spending" ? .spending : words.hasPrefix("chat:") ? .chat(String(words.dropFirst(5))) : Int(words).map { .day($0) } ?? .bar(0, 0)
     }
 }
 
-/// Where the picture's parts stand, in the window's points.
+/// Where the picture's parts stand, in the window's points, from the headline down: each takes what it needs, and the houses stand
+/// right under the row that says what they count.
 struct UsagePlace: Hashable {
     let room: PageRoom
+    let grid: LimitGrid
+    let headline: CGFloat
+    /// The accounts' names stand left of their bars, in a column this wide.
+    let names: CGFloat
+    /// The first bar's top.
+    let bands: CGFloat
+    /// Under the bars, a quiet line with the accounts that have no numbers.
+    let note: CGFloat?
+    /// The row with the tools and the time shown.
+    let chips: CGFloat
     /// The line the houses stand on, and the one the lists begin at.
     let floor: CGFloat, ground: CGFloat
+    /// The height of the upper of the street's two lines.
+    let line: CGFloat
     /// The street from its first house to its last.
     let x0: CGFloat, x1: CGFloat
 
-    init(_ room: PageRoom) {
+    init(_ room: PageRoom, _ state: UsagePageState) {
+        self.init(room, rows: Self.shown(state, room), headline: state.headline.line, hasNote: !state.without.isEmpty || state.limits.count > Self.most(room))
+    }
+    init(_ room: PageRoom, rows: [LimitLine], headline words: String, hasNote: Bool) {
         self.room = room
-        floor = room.pick(502, 302) + room.extra; ground = floor + room.pick(58, 46)
+        names = Self.names(rows, room)
+        grid = LimitGrid(rows, width: room.w - 2 * room.pad - names, isBig: room.isBig)
+        headline = DK.bar + room.pick(14, 6)
+        // The next heavier weight is measured and a little is left over, so a line that is close counts as two.
+        let lines: CGFloat = DKFit.width(words, room.pick(15, 13), .regular) > Self.verdictWidth(room) * 0.97 ? 2 : 1
+        bands = headline + room.pick(39, 28.5) + lines * room.pick(18, 16) + room.pick(14, 9)
+        let foot = bands + grid.foot
+        note = hasNote ? foot + room.pick(5, 3) : nil
+        chips = foot + (hasNote ? room.pick(25, 21) : 0) + room.pick(14, 8)
+        let sky = chips + Self.chip(room) + room.pick(10, 6), label = room.pick(28, 24)
+        let least = sky + label + room.pick(144, 70), last = room.h - room.pick(172, 126) - room.pick(58, 46)
+        floor = max(min(max(room.pick(502, 318) + room.extra, least), last), sky + label + 30).rounded()
+        ground = floor + room.pick(58, 46)
+        line = ((floor - sky - label) / 1.25).rounded()
         x0 = room.pad + room.pick(48, 40); x1 = room.w - room.pad
     }
     var water: CGFloat { floor - room.pick(30, 20) }
-    /// The height of the upper of the two lines.
-    var line: CGFloat { room.pick(198, 111) + room.extra * 0.5 }
-    /// Where the bands begin at both sides, and how high they are.
-    static let side: CGFloat = 20, top: CGFloat = 62
-    var band: CGFloat { room.pick(20, 18) }
-    var second: CGFloat { Self.top + band + room.pick(7, 6) }
+    /// Where the bars begin.
+    var left: CGFloat { room.pad + names }
+    static func chip(_ room: PageRoom) -> CGFloat { room.pick(26, 22) }
+    /// At its right stands what the stripes are.
+    static func verdictWidth(_ room: PageRoom) -> CGFloat { room.w - 2 * room.pad - room.pick(320, 270) }
+    static func nameSize(_ room: PageRoom) -> CGFloat { room.pick(13, 12) }
+    private static func names(_ rows: [LimitLine], _ room: PageRoom) -> CGFloat {
+        guard let most = rows.map({ DKFit.width($0.account.fullName, nameSize(room), .semibold) }).max() else { return 0 }
+        return (min(most, room.pick(210, 150)) + room.pick(18, 12)).rounded(.up)
+    }
+    /// More accounts than this are named in the quiet line.
+    static func most(_ room: PageRoom) -> Int { room.isBig ? 8 : 6 }
+    static func shown(_ state: UsagePageState, _ room: PageRoom) -> [LimitLine] { Array(state.limits.prefix(most(room))) }
 }
 
 /// A floor of today's house: what one chat used.
@@ -43,6 +85,8 @@ struct UsageFloor: Hashable, Identifiable {
     /// In the pictures' own light; nil is what no chat is known for.
     var body: SIMD3<Double>?
     static let plain = SIMD3(0.24, 0.25, 0.265)
+    /// The automatic runs: cooler than any chat.
+    static let run = SIMD3(0.13, 0.18, 0.25)
     var color: Color { let c = body ?? Self.plain; return Color(.sRGB, red: pow(c.x, 1 / 2.2), green: pow(c.y, 1 / 2.2), blue: pow(c.z, 1 / 2.2)) }
 }
 
@@ -53,12 +97,28 @@ struct UsageStreetData: Equatable {
     var isYear = false
     var measure = UsageMeasure.cost
 
-    /// The sum the lower line stands for, and what one window is: two of these lines and a half hold the highest house.
-    var scale: (step: Double, unit: Double) {
+    /// The sum the lower line stands for. The upper one is twice that, and two and a half hold the highest house: the steps are
+    /// close to each other, so that it is never much lower than the room it has.
+    var step: Double {
         let need = max(bars.compactMap(\.amount).max() ?? 0, 1) / 2.5, ten = pow(10, floor(log10(need)))
-        let all: [(Double, Double)] = [(1, 0.25), (1.5, 0.5), (2, 0.5), (3, 1), (5, 2.5), (7.5, 2.5), (10, 2.5)]
-        let k = all.first { $0.0 * ten >= need * 0.9999 } ?? all[6]
-        return (max(k.0 * ten, 1), max(k.1 * ten, 0.25))
+        return Self.round.map { $0 * ten }.first { $0 >= need * 0.9999 && isShort($0) } ?? 10 * ten
+    }
+    /// What one window is: a whole part of a line's sum, at least this high.
+    func unit(_ step: Double, height: CGFloat, least: CGFloat) -> Double {
+        let ten = pow(10, floor(log10(step)))
+        let k = (1...6).reversed().first { k in
+            let part = step / Double(k)
+            return height / CGFloat(k) >= least && isShort(part) && Self.round.contains { abs($0 * ten - part) < part * 1e-6 || abs($0 * ten / 10 - part) < part * 1e-6 }
+        } ?? 1
+        // Rather two windows that are not a whole sum, "two are $125", than one as high as the line.
+        return step / Double(k == 1 && height / 2 >= least ? 2 : k)
+    }
+    private static let round = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 8, 10]
+    /// The axis says it in full: "$12.50" would be "$13" there, and "1.25B" "1.2B".
+    private func isShort(_ v: Double) -> Bool {
+        guard measure == .tokens else { return abs(v - v.rounded()) < 1e-6 }
+        let tenths = v / pow(1000, floor(log10(max(v, 1)) / 3 + 1e-9)) * 10
+        return abs(tenths - tenths.rounded()) < 1e-6
     }
 }
 
@@ -79,8 +139,9 @@ struct UsageHouses: Equatable {
 
     init(_ data: UsageStreetData, place: UsagePlace) {
         self.place = place
-        let k = data.scale, n = max(data.bars.count, 1), slot = (place.x1 - place.x0) / CGFloat(n)
-        step = k.step; unit = k.unit; measure = data.measure; point = place.line / CGFloat(2 * step)
+        let n = max(data.bars.count, 1), slot = (place.x1 - place.x0) / CGFloat(n)
+        step = data.step; measure = data.measure; point = place.line / CGFloat(2 * step)
+        unit = data.unit(step, height: place.line / 2, least: place.room.pick(17, 12))
         width = (min(slot * 0.70, place.room.pick(96, 72)) * 2).rounded() / 2
         for (i, b) in data.bars.enumerated() {
             let x = place.x0 + slot * (CGFloat(i) + 0.5)
@@ -135,15 +196,15 @@ struct UsagePastHouses: View, Equatable {
         StreetStill(key: Key(houses: all, place: at, unit: set.unit, strong: strong), water: at.water - up, isClear: true) { p, _ in
             let floor = at.floor - up, room = at.room, day = p.isDay, unit = CGFloat(set.unit) * set.point, gap = room.pick(8, 6), side = set.margin
             for h in all {
-                let body = day ? (h.isWeek ? SIMD3(0.36, 0.39, 0.43) : SIMD3(0.50, 0.54, 0.58)) : h.isWeek ? SIMD3(1.15, 1.15, 1.2) : SIMD3(0.72, 0.95, 1.2)
-                p.wall(StreetWall(x: h.x, width: set.width, eaves: floor - h.height, foot: floor, roof: 0, isFlat: true, body: strong ? body * (day ? 0.6 : 1.8) : body, plain: 0.4, quiet: strong ? 0 : day ? 0.35 : 1, quietFrom: floor + 50))
+                let body = day ? (h.isWeek ? SIMD3(0.36, 0.39, 0.43) : SIMD3(0.50, 0.54, 0.58)) : h.isWeek ? SIMD3(1.15, 1.15, 1.2) : SIMD3(1.7, 2.15, 2.7)
+                p.wall(StreetWall(x: h.x, width: set.width, eaves: floor - h.height, foot: floor, roof: 0, isFlat: true, body: strong ? body * (day ? 0.6 : 1.8) : body, plain: 0.4, quiet: strong ? 0 : day ? 0.35 : h.isWeek ? 1 : 0.6, quietFrom: floor + 50))
                 guard set.width > 10 else { continue }
                 var k = 0
                 while CGFloat(k) * unit < h.height, k < 60 {
                     let rest = h.height - CGFloat(k) * unit, high = min(unit, rest) - (rest <= unit + room.pick(8, 5) ? max(0, gap - max(0, rest - unit)) : 0)
                     if high >= room.pick(6, 4) {
-                        p.window(StreetPane(x: h.x - set.width / 2 + side, y: floor - CGFloat(k) * unit - high + 2, width: set.width - 2 * side, height: high - room.pick(4, 3), light: h.isWeek ? (day ? 0.42 : 0.17) : 0,
-                                            color: StreetGlow.past, body: h.isWeek ? SIMD3(0.36, 0.33, 0.30) : SIMD3(0.16, 0.20, 0.26), frame: day ? 1 : 0.5, quiet: 1, back: day ? (h.isWeek ? 0 : 0.25) : h.isWeek ? 0.12 : 0.42))
+                        p.window(StreetPane(x: h.x - set.width / 2 + side, y: floor - CGFloat(k) * unit - high + 2, width: set.width - 2 * side, height: high - room.pick(4, 3), light: h.isWeek ? (day ? 0.42 : 0.17) : day ? 0 : 0.11,
+                                            color: h.isWeek ? StreetGlow.past : SIMD3(0.40, 0.62, 1.0), body: h.isWeek ? SIMD3(0.36, 0.33, 0.30) : SIMD3(0.20, 0.28, 0.38), frame: day ? 1 : 0.5, quiet: 1, back: day ? (h.isWeek ? 0 : 0.25) : h.isWeek ? 0.12 : 0.42))
                     }
                     k += 1
                 }
@@ -327,62 +388,73 @@ struct UsageStreetState {
         guard let old = data else { data = next; return }
         guard old != next else { return }
         let left = min(max(ledger.left, 0), 1)
-        if old.measure != next.measure || old.bars.map(\.id) != next.bars.map(\.id) || old.scale.step != next.scale.step, left <= 0.5 { before = old; turnGoal += old.bars.isEmpty ? 0.5 - left : 1 - 2 * left }
+        if old.measure != next.measure || old.bars.map(\.id) != next.bars.map(\.id) || old.step != next.step, left <= 0.5 { before = old; turnGoal += old.bars.isEmpty ? 0.5 - left : 1 - 2 * left }
         data = next
     }
 }
 
 // MARK: The limits
 
-/// A limit as a band of light: the solid part is what will be left at the reset, the striped part what today's pace still
-/// uses. It grows out of the week's line at the top of every page.
+/// A limit as a band of light: the solid part is what will be left at the reset, the striped part what the pace still uses.
 struct UsageBand: View, Animatable {
-    let isWeek: Bool
-    let width: CGFloat, height: CGFloat
-    /// From 0 to 1: what is left, what stays, how far it has grown, how sure the number is.
-    var left: Double, keep: Double, grow: Double, known: Double
+    /// What an account goes by has the warm light; the others are quieter.
+    let isMain: Bool
+    let level: AccountRow.Level
+    var width: CGFloat
+    let height: CGFloat
+    /// From 0 to 1: what is left, what stays, how far the light has run in from the left, how sure the number is.
+    var left: Double, keep: Double, run = 1.0, known: Double
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     static let air: CGFloat = 24
 
-    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>> {
-        get { .init(.init(left, keep), .init(grow, known)) }
-        set { left = newValue.first.first; keep = newValue.first.second; grow = newValue.second.first; known = newValue.second.second }
+    var animatableData: AnimatablePair<CGFloat, AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>>> {
+        get { .init(width, .init(.init(left, keep), .init(run, known))) }
+        set { width = newValue.first; left = newValue.second.first.first; keep = newValue.second.first.second; run = newValue.second.second.first; known = newValue.second.second.second }
     }
 
-    static func light(_ left: Double, isWeek: Bool, isDay: Bool) -> SIMD3<Double> {
-        isWeek || left <= 0.001 ? DashWeekLight.color(1 - left, isDay: isDay) : isDay ? SIMD3(0.21, 0.24, 0.27) : SIMD3(0.118, 0.142, 0.170)
+    static func light(_ left: Double, _ level: AccountRow.Level, isMain: Bool, isDay: Bool) -> SIMD3<Double> {
+        isMain || left <= 0.001 ? color(1 - left, level, isDay: isDay) : level > .calm ? UsageAccountBand.light(level, isWeek: false, isDay: isDay) : isDay ? SIMD3(0.21, 0.24, 0.27) : SIMD3(0.118, 0.142, 0.170)
     }
+    /// Calm with much left: pale gold at night, the deep water of the harbour by day. Amber warns of the last 30%, red of the
+    /// last 10%. By night the gold turns on its way there.
+    private static func color(_ used: Double, _ level: AccountRow.Level, isDay: Bool) -> SIMD3<Double> {
+        func step(_ a: Double, _ b: Double) -> Double { let t = min(max((used - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
+        if isDay { return level == .calm && used < 0.999 ? SIMD3(0.050, 0.125, 0.180) : UsageAccountBand.light(used < 0.999 ? level : .red, isWeek: true, isDay: true) }
+        if level == .red || used >= 0.999 { return PageLight.mix(SIMD3(1, 0.30, 0.08), SIMD3(1, 0.13, 0.075), step(0.9, 0.97)) }
+        return PageLight.mix(SIMD3(1, 0.83, 0.58), SIMD3(1, 0.52, 0.16), step(0.5, 0.86))
+    }
+
+    static func trough(isDay: Bool) -> SIMD3<Double> { isDay ? SIMD3(0.40, 0.43, 0.45) : SIMD3(0.0125, 0.0150, 0.0190) }
 
     /// The light on the air is drawn once, this bright; the band's own brightness is how much of it is seen.
-    private var most: Double { isWeek ? 0.7 : 0.03 }
+    private var most: Double { isMain ? 0.7 : level > .calm ? 0.2 : 0.03 }
 
     var body: some View {
-        let day = scheme == .light, strong = contrast == .increased, g = isWeek ? grow : 1, h = 3 + (height - 3) * g, w = max(width - 2 * UsagePlace.side, 0)
-        let trough = (day ? SIMD3(0.40, 0.43, 0.45) : SIMD3(0.0125, 0.0150, 0.0190)) * (strong ? (day ? 1.25 : 2) : 1), end = w * min(max(left, 0), 1), stay = min(w * max(keep, 0), end)
-        let light = Self.light(left, isWeek: isWeek, isDay: day), top = day ? 1.0 : 1.06, foot = day ? 1.0 : 0.84, shape = RoundedRectangle(cornerRadius: 4)
-        let glow = light * 0.5 * (isWeek ? 1.4 : 0.25) * known, bright = max(glow.x, glow.y, glow.z)
-        let y = Self.air - 1.5 * (1 - g)
+        let day = scheme == .light, strong = contrast == .increased, w = max(width, 0), trough = Self.trough(isDay: day) * (strong ? (day ? 1.25 : 2) : 1)
+        let end = w * min(max(left, 0), 1) * min(max(run, 0), 1), stay = min(w * max(keep, 0), end)
+        let light = Self.light(left, level, isMain: isMain, isDay: day), top = day ? 1.0 : 1.06, foot = day ? 1.0 : 0.84, shape = RoundedRectangle(cornerRadius: 4)
+        let glow = light * 0.5 * (isMain ? 1.4 : level > .calm ? 0.4 : 0.25) * known, bright = max(glow.x, glow.y, glow.z)
         ZStack(alignment: .topLeading) {
             Color.clear
             ZStack {
                 shape.fill(across(trough, 1, day ? 1 : 0.65))
                 if strong { shape.stroke(PageInk.quiet, lineWidth: 1) }
             }
-            .frame(width: w, height: height).scaleEffect(y: h / height, anchor: .top).offset(x: UsagePlace.side, y: y)
+            .frame(width: w, height: height).offset(x: Self.air, y: Self.air)
             if left > 0.001, known > 0.01, !day {
                 let hue = glow / max(bright, 1e-9), color = Color(.sRGB, red: pow(hue.x, 1 / 1.6), green: pow(hue.y, 1 / 1.6), blue: pow(hue.z, 1 / 1.6))
+                // A light shorter than its two ends is fainter: it has just begun to run.
                 color.frame(width: w + 2 * Self.air, height: height + 2 * Self.air).mask(UsageBandGlow(height: height, most: most, end: end))
-                    .opacity(pow(bright / most, 1 / 1.6)).scaleEffect(y: (h + 2 * Self.air) / (height + 2 * Self.air), anchor: UnitPoint(x: 0.5, y: 0.5))
-                    .offset(x: UsagePlace.side - Self.air, y: (h - height) / 2 - 1.5 * (1 - g))
+                    .opacity(pow(bright / most, 1 / 1.6) * min(1, end / 16))
             }
             ZStack(alignment: .topLeading) {
                 Color.clear
                 if left > 0.001, known > 0.01 {
                     across(light, top, foot).frame(width: stay).opacity(known)
                     if end - stay > 0.5 {
-                        across(PageLight.mix(trough, light, day ? 0.58 : 0.34), top, foot).frame(width: end - stay).offset(x: stay).opacity(known)
-                        across(PageLight.mix(trough, light, day ? 0.82 : 0.58), top, foot).frame(width: w).mask(UsageBandStripes(width: w, height: height).equatable())
+                        across(PageLight.mix(trough, light, UsageBandStripes.parts(isDay: day).under), top, foot).frame(width: end - stay).offset(x: stay).opacity(known)
+                        across(PageLight.mix(trough, light, UsageBandStripes.parts(isDay: day).over), top, foot).frame(width: w).mask(UsageBandStripes(width: w, height: height).equatable())
                             .offset(x: -stay).frame(width: end - stay, alignment: .leading).clipped().offset(x: stay).opacity(known)
                     }
                 } else if left <= 0.001, known > 0.01 {
@@ -392,11 +464,13 @@ struct UsageBand: View, Animatable {
                 // Not known: fog lies in it, and nothing says how much.
                 if known < 0.99 { fog(day).opacity(1 - known) }
             }
-            .frame(width: w, height: height).clipShape(shape).scaleEffect(y: h / height, anchor: .top).offset(x: UsagePlace.side, y: y)
+            .frame(width: w, height: height).clipShape(shape).offset(x: Self.air, y: Self.air)
         }
         // The numbers above are the movement: nothing in here has one of its own.
         .transaction { $0.animation = nil }
-        .frame(width: width, height: height + 2 * Self.air, alignment: .topLeading).allowsHitTesting(false).accessibilityHidden(true)
+        .frame(width: w + 2 * Self.air, height: height + 2 * Self.air, alignment: .topLeading).allowsHitTesting(false).accessibilityHidden(true)
+        // Where it stands moves with the row and its words.
+        .geometryGroup()
     }
     private func across(_ color: SIMD3<Double>, _ a: Double, _ b: Double) -> LinearGradient { LinearGradient(colors: [DashLight.color(color * a), DashLight.color(color * b)], startPoint: .top, endPoint: .bottom) }
     private func fog(_ day: Bool) -> LinearGradient {
@@ -408,10 +482,13 @@ struct UsageBand: View, Animatable {
 /// The stripes of a whole band; the band shows its part of them and gives them their colour.
 struct UsageBandStripes: View, Equatable {
     let width: CGFloat, height: CGFloat
+    /// How much of the light is seen between the stripes and in them; they take half the band each.
+    static func parts(isDay: Bool) -> (under: Double, over: Double) { isDay ? (0.58, 0.82) : (0.34, 0.58) }
+    static func mean(isDay: Bool) -> Double { let p = parts(isDay: isDay); return (p.under + p.over) / 2 }
     var body: some View {
         Canvas { c, size in
-            // They keep their places on the page: 7 points apart, counted from the window's left side.
-            var lines = Path(), x = -UsagePlace.side - 7 * (size.height / 7).rounded(.up)
+            // They keep their places in the band, 7 points apart.
+            var lines = Path(), x = -7 * (size.height / 7).rounded(.up)
             while x < size.width + size.height {
                 lines.move(to: CGPoint(x: x, y: size.height)); lines.addLine(to: CGPoint(x: x + size.height, y: 0))
                 x += 7
@@ -427,11 +504,14 @@ struct UsageBandStripes: View, Equatable {
 struct UsageBandGlow: View {
     let height: CGFloat, most: Double, end: CGFloat
     var body: some View {
-        let air = UsageBand.air, cap = UsageBandAir.cap, last = (end * 2).rounded() / 2
+        let air = UsageBand.air, cap = UsageBandAir.cap, last = (end * 2).rounded() / 2, span = max(last - 2 * cap, 0)
+        // A picture that is pulled out fades at its two sides: a point of each is pulled past the edge and cut away.
+        let pull = span / (cap - 2)
         ZStack(alignment: .topLeading) {
             Color.clear
             UsageBandAir(part: .left, height: height, most: most).equatable()
-            UsageBandAir(part: .middle, height: height, most: most).equatable().scaleEffect(x: max(last - 2 * cap, 0) / cap, anchor: .leading).offset(x: air + cap)
+            UsageBandAir(part: .middle, height: height, most: most).equatable().scaleEffect(x: pull, anchor: .leading).offset(x: -pull)
+                .frame(width: span, alignment: .leading).clipped().offset(x: air + cap)
             UsageBandAir(part: .right, height: height, most: most).equatable().offset(x: max(last - cap, cap) + air)
         }
     }
@@ -449,21 +529,5 @@ struct UsageBandAir: View, Equatable {
             PageLight.fill(&c, CGRect(x: x, y: air, width: far - x, height: height), SIMD3(repeating: most), radius: 4, alpha: 0, glow: 1, isDay: false)
         }
         .frame(width: wide, height: height + 2 * air)
-    }
-}
-
-/// The sky over the week's thin line, which is the frame's: here the bands take its place.
-struct UsageBandSky: View {
-    let room: PageRoom
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    static let top: CGFloat = 53
-    var body: some View {
-        let sky = scheme == .light ? DashLight.day : DashLight.night
-        LinearGradient(stops: (0...5).map { i in
-            let t = Double(i) / 5, y = Self.top + (DK.bar - Self.top) * t
-            return .init(color: contrast == .increased ? DK.window : DashLight.color(sky.top + (sky.low - sky.top) * pow(y / room.h, 1.5)), location: t)
-        }, startPoint: .top, endPoint: .bottom)
-        .frame(width: room.w, height: DK.bar - Self.top).placed(0, Self.top).accessibilityHidden(true)
     }
 }

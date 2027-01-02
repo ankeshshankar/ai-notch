@@ -13,8 +13,12 @@ final class DayHistoryStore: DayHistoryReading, @unchecked Sendable {
         var finishedAt: Double?
         /// The steps of its running subagents; nil when one of them is not known by its call.
         var agents: Set<String>?
+        /// Who started it, and which chat did, as far as that is known.
+        var starter: Starter?, parent: String?
 
-        init(id: String, name: String? = nil, repository: String? = nil, transcriptPath: String? = nil, isLive: Bool = false, finishedAt: Double? = nil, agents: Set<String>? = nil) {
+        init(id: String, name: String? = nil, repository: String? = nil, transcriptPath: String? = nil, isLive: Bool = false, finishedAt: Double? = nil, agents: Set<String>? = nil,
+             starter: Starter? = nil, parent: String? = nil) {
+            self.starter = starter; self.parent = parent
             self.id = id; self.name = name; self.repository = repository; self.transcriptPath = transcriptPath
             self.isLive = isLive; self.finishedAt = finishedAt; self.agents = agents
         }
@@ -23,7 +27,8 @@ final class DayHistoryStore: DayHistoryReading, @unchecked Sendable {
             let running = session.runningAgents
             self.init(id: session.id, name: name, repository: session.project, transcriptPath: session.kind == .claude ? session.transcriptPath : nil,
                       isLive: session.phase != .idle || !running.isEmpty, finishedAt: session.finishedAt,
-                      agents: running.contains { $0.toolUseId == nil } ? nil : Set(running.map(DayRecorder.key)))
+                      agents: running.contains { $0.toolUseId == nil } ? nil : Set(running.map(DayRecorder.key)),
+                      starter: session.startedBy.flatMap(Starter.init), parent: session.isAutomatic ? session.parentId : nil)
         }
     }
 
@@ -39,6 +44,8 @@ final class DayHistoryStore: DayHistoryReading, @unchecked Sendable {
     private struct Built: Equatable { var lane: DayLane, waitsSince: Double? }
     private let lock = NSLock()
     private var built: [Built] = []
+    /// Chats whose transcript alone says that a script runs them.
+    private var headless: Set<String> = []
     private var time = 0.0
     /// The earliest time asked for in this hour and the one before it.
     private var wanted = (now: Double.infinity, before: Double.infinity, hour: 0.0)
@@ -49,7 +56,7 @@ final class DayHistoryStore: DayHistoryReading, @unchecked Sendable {
     private final class Source {
         var log: [DayEvent] = [], logRead: [String: UInt64] = [:]
         var transcript: DayTranscript?, transcriptSize: UInt64 = 0, readAt = 0.0
-        var chat: Chat?, built: Built?, foldedAt = 0.0, isStale = true, savedName: String?
+        var chat: Chat?, built: Built?, foldedAt = 0.0, isStale = true, savedName: String?, savedStart: DayEvent?
     }
     private let queue = DispatchQueue(label: "ai-notch.day-history", qos: .utility)
     private var sources: [String: Source] = [:]
@@ -86,6 +93,8 @@ final class DayHistoryStore: DayHistoryReading, @unchecked Sendable {
             return lane
         }
     }
+
+    func isHeadless(_ id: String) -> Bool { lock.withLock { headless.contains(id) } }
 
     /// Whether everything asked for so far has been read.
     var isLoaded: Bool { lock.withLock { isReady } }
@@ -172,27 +181,52 @@ final class DayHistoryStore: DayHistoryReading, @unchecked Sendable {
             _ = transcript.refresh()
             fold = DayFold(log: source.log, transcript: transcript.events)
         }
-        // A headless run no hook told of may be a review the app ran itself: not one of your chats.
-        let isHeadless = source.log.isEmpty && source.transcript?.isHeadless == true
-        guard !fold.isHidden, !isHeadless else { source.built = nil; return }
+        // A headless run no hook told of may be a review the app ran itself: not one of your chats. Nor is the second log of a
+        // Cursor run, which Cursor's use of Claude Code's hooks wrote before they told the two apart.
+        let isHeadless = source.transcript?.isHeadless == true
+        let isTwin = source.transcript == nil && chat == nil && fold.source == nil && sources["cursor-" + id] != nil
+        guard !fold.isHidden, !isTwin, !(source.log.isEmpty && isHeadless) else { source.built = nil; return }
         if let running = chat?.agents { fold.keepOnly(agents: running) }
         // Its last line may be a moment behind the state's word that the turn is over.
         let isSettling = chat != nil && now - fold.lastHeard < 3
         if isSettling { source.isStale = true }
         let name = chat?.name ?? source.transcript?.name ?? fold.name
-        let lane = fold.lane(id: id, title: name, repository: chat?.repository ?? fold.repository ?? source.transcript?.folder.map(ActingRepo.name(of:)),
+        var lane = fold.lane(id: id, title: name, repository: chat?.repository ?? fold.repository.map(repositoryName) ?? source.transcript?.folder.map(ActingRepo.name(of:)),
                              isLive: chat?.isLive == true || isSettling, endedAt: chat?.finishedAt, now: now)
+        // That you started it, or went on with it, stands. Else the hook's word first, then what the app found out, then the transcript's.
+        let starter = chat?.starter == .person ? .person : fold.starter ?? chat?.starter
+        lane.isAutomatic = starter.map { $0 != .person } ?? (fold.isAutomatic || isHeadless)
+        lane.parent = lane.isAutomatic ? fold.parent ?? chat?.parent : nil
         source.built = lane.requests.isEmpty ? nil : Built(lane: lane, waitsSince: fold.waitsSince)
         // Kept for after the chat is closed, when nobody else remembers it.
         if writes, let name = chat?.name, !source.log.isEmpty, name != fold.name, name != source.savedName {
             source.savedName = name
             DayLog.append([DayEvent(.name, now, text: name)], chat: id, source: fold.source, root: root)
         }
+        if writes, let starter = chat?.starter, !source.log.isEmpty,
+           lane.isAutomatic ? !fold.isAutomatic || fold.parent == nil && lane.parent != nil : starter == .person && fold.starter != .person {
+            let start = DayEvent(.started, 0, id: lane.parent, tool: starter.rawValue)
+            guard start != source.savedStart else { return }
+            source.savedStart = start
+            DayLog.append([DayEvent(.started, now, id: lane.parent, tool: starter.rawValue)], chat: id, source: fold.source, root: root)
+        }
     }
 
+    /// The repository's name as the log has it: a run in no folder Cursor trusts was written down with that folder's whole
+    /// path for a name.
+    private func repositoryName(_ name: String) -> String {
+        if let known = folderNames[name] { return known }
+        let found = CursorFolder.folder(named: name).map(ActingRepo.name(of:)) ?? name
+        folderNames[name] = found
+        return found
+    }
+    private var folderNames: [String: String] = [:]
+
     private func publish() {
+        let scripted = Set(sources.filter { $0.value.transcript?.isHeadless == true }.keys)
         let new = sources.values.compactMap(\.built).sorted { ($0.lane.requests[0].start, $0.lane.id) < ($1.lane.requests[0].start, $1.lane.id) }
         let isChange: Bool = lock.withLock {
+            headless = scripted
             guard new != built else { return false }
             built = new
             return true

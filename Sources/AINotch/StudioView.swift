@@ -66,7 +66,7 @@ final class StudioView: NSView {
         setNotch(notch)
         showMenuMark()
         showBoardMark()
-        over.actions = StudioActions(go: { [weak self] in self?.actions.go($0) }, notice: { [weak self] in self?.actions.notice($0) }, choose: { [weak self] in self?.setMenu(false); self?.actions.choose($0) })
+        over.actions = StudioActions(go: { [weak self] in self?.actions.go($0) }, crew: { [weak self] in self?.actions.crew() }, notice: { [weak self] in self?.actions.notice($0) }, choose: { [weak self] in self?.setMenu(false); self?.actions.choose($0) })
         prefs = MotionPrefs.shared.$reduce.sink { [weak self] in self?.engine.calm = $0; self?.run() }
         contrast = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification).receive(on: RunLoop.main).sink { [weak self] _ in
             if let self, engine.isStrong != StudioInk.isStrong { renew() }

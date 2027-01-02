@@ -33,7 +33,7 @@ enum StudioFixture {
                                                       release: s.release.map { .init(text: $0.isBad ? "The new version looks worse" : "Release on its way, 6 min", tone: $0.isBad ? .red : .plain) }, now: now),
                            rail: StudioAbout.rail(limits, now: now), reel: StudioAbout.reel(s.background, names: ["Stage server", "Test watcher"]),
                            host: StudioAbout.host(needs: s.items.count, working: s.agents.filter { $0.status == .working }.count, hasAlert: s.frontItem?.id == "production", quiet: "No agent is running."),
-                           notices: notices, menu: StudioAbout.menu(off: [], isPinned: false))
+                           notices: notices, menu: StudioAbout.menu(hasVPN: true))
     }
 
     // MARK: what waits, by a short name
@@ -133,6 +133,13 @@ enum StudioFixture {
         let words = args[i + 1].split(separator: ",").map(String.init)
         return scene(words.first.flatMap(Int.init) ?? 8, items: words.compactMap { item($0) })
     }
+    /// `--sky <HH:mm>`: the window as at that time today, in a preview of the chats in CLAUDE_NOTCH_SESSIONS.
+    static let sky: StudioScene.Sky? = {
+        let args = CommandLine.arguments
+        guard args.contains("--preview"), let i = args.firstIndex(of: "--sky"), i + 1 < args.count else { return nil }
+        let time = args[i + 1].split(separator: ":").compactMap { Int($0) }
+        return time.count == 2 ? Calendar.current.date(bySettingHour: time[0], minute: time[1], second: 0, of: Date()).map { .at($0) } : nil
+    }()
 }
 
 @MainActor

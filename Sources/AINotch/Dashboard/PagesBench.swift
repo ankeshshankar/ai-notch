@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// `AINotch --pages-bench production|usage [--shots <folder>] [--size 980x620] [--light]`: a picture page with made-up data in a
+// `AINotch --pages-bench production|usage [--shots <folder> | --film <file.mov>] [--state real] [--size 980x620] [--light]`: a picture page with made-up data in a
 // window of its own on the real screen for about 20 seconds. It changes the range, the state and the search, points, presses and
 // uses the keys, and prints how long the main thread worked in each turn (`DashTurns`; `--drawn` names the layers drawn anew).
 // With `--shots` it takes pictures of its own window half way instead. Clicks and keys go straight to the window: the real pointer is left alone.
@@ -11,26 +11,39 @@ import SwiftUI
         @Published var range = DashRange.day { didSet { look() } }
         @Published var span = UsageSpan.fortnight { didSet { look() } }
         @Published var measure = UsageMeasure.cost { didSet { look() } }
+        @Published var only: String? { didSet { look() } }
         @Published var name = "healthy" { didSet { look() } }
         @Published var query = "" { didSet { look() } }
         @Published var production = ProductionFixture.state("healthy")
         @Published var usage = UsagePageFixture.state("normal")
         var done: [String] = []
+        /// The made-up days are put together once for each name, span and measure: the app has its own at hand, so a turn is not
+        /// charged for them. What is measured is what the page makes of them, and the drawing.
+        private var inputs: [String: UsagePageState.Input] = [:]
+        func input(_ name: String) -> UsagePageState.Input {
+            let key = "\(name) \(span) \(measure)"
+            var i = inputs[key] ?? UsagePageFixture.input(name, span: span, measure: measure)
+            inputs[key] = i; i.query = query; i.only = only
+            return i
+        }
+        func prepare(_ names: [String]) { for name in names { for s in UsageSpan.allCases { for m in UsageMeasure.allCases {
+            inputs["\(name) \(s) \(m)"] = UsagePageFixture.input(name, span: s, measure: m)
+        } } } }
         func look() {
-            if pane == .production { production = ProductionFixture.state(name, range: range, query: query) } else { usage = UsagePageFixture.state(name, span: span, query: query, measure: measure) }
+            if pane == .production { production = ProductionFixture.state(name, range: range, query: query) } else { usage = .make(input(name)) }
         }
     }
     private struct Root: View {
         @ObservedObject var way: Way
         var body: some View {
             DashShell {
-                DashBar(pane: way.pane, counts: .sample, week: .sample, isBig: $0, prompt: "", query: .constant(way.query), pick: { _ in }) { EmptyView() }
+                DashBar(pane: way.pane, counts: .sample, width: $0, prompt: "", query: .constant(way.query), pick: { _ in }) { EmptyView() }
             } page: {
                 Group {
                     if way.pane == .production {
                         ProductionBoard(state: way.production, range: $way.range, actions: .init(open: { _ in way.done.append("open") }, snooze: { way.done.append("snooze") }, unsnooze: { way.done.append("unsnooze") },
                                                                                                 setup: { way.done.append("setup") }, retry: { way.done.append("retry") }))
-                    } else if way.pane == .usage { UsageBoard(state: way.usage, span: $way.span) }
+                    } else if way.pane == .usage { UsageBoard(state: way.usage, span: $way.span, only: $way.only) }
                 }
                 .padding(.top, DK.bar)
             }
@@ -58,7 +71,7 @@ import SwiftUI
         app.finishLaunching()
         UsagePageFixture.seat()
         let shots = DashRender.option("--shots", arguments), way = Way()
-        if arguments.contains("usage") { way.pane = .usage; way.name = "normal" }
+        if arguments.contains("usage") { way.pane = .usage; way.name = DashRender.option("--state", arguments) ?? "normal"; way.prepare([way.name, "normal", "near"]) }
         let size = DashRender.option("--size", arguments).map { $0.split(separator: "x").compactMap { Double($0) } } ?? [1440, 900]
         let window = Pane(contentRect: NSRect(x: 0, y: 0, width: size[0], height: size[1]), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -123,9 +136,20 @@ import SwiftUI
         wait(1.5)
         print("pages-bench \(way.pane): \(window.screen.map { "\($0.maximumFramesPerSecond) Hz" } ?? "no screen"), \(Int(size[0]))x\(Int(size[1])) pt at \(window.backingScaleFactor)x, seen \(window.occlusionState.contains(.visible))")
         let w = size[0], k = size[1] / 900
+        if let film = DashRender.option("--film", arguments) {
+            // Usage opened from another page, three times, and back: what the screen showed of the window.
+            way.pane = .production; wait(1)
+            let p = Process(), f = window.frame, top = (NSScreen.screens.first?.frame.maxY ?? f.maxY) - f.maxY
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-v", "-V", "9", "-R\(Int(f.minX)),\(Int(top)),\(Int(f.width)),\(Int(f.height))", film]
+            try? p.run(); wait(2)
+            for _ in 0..<3 { way.pane = .usage; wait(1.2); way.pane = .production; wait(0.8) }
+            while p.isRunning { wait(0.1) }
+            print("filmed, exit \(p.terminationStatus)"); return p.terminationStatus
+        }
         // The bar has the focus first; the search field would keep it, so the keys come before anything else.
         let steps: [(String, [() -> Void])] = way.pane == .production ? [("the range", [right]), ("the bars", [left, left]), ("the floors", [down, down])]
-            : [("the range", [right]), ("the days", [left, right, up, up]), ("the chats", [down, down]), ("the repositories", [down, enter])]
+            : [("the tools", [right, left]), ("the range", [right]), ("the days", [left, right, up, up]), ("the chats", [down, down]), ("the repositories", [down, enter])]
         for (name, keys) in steps { go("keys on \(name)", 0.4, at: [0.8]) { window.selectNextKeyView(nil); wait(0.05); keys.forEach { $0() } } }
         window.makeFirstResponder(nil)
         way.range = .day; way.span = .fortnight; wait(1)
@@ -157,15 +181,19 @@ import SwiftUI
             go("back to normal") { way.name = "normal" }
             go("search") { way.query = "parcel" }
             go("search ends") { way.query = "" }
+            // Everything stands lower with more accounts.
+            let room = PageRoom(CGSize(width: size[0], height: size[1])), place = UsagePlace(room, way.usage), row = place.chips + UsagePlace.chip(room) / 2, lists = place.ground + room.pick(5, 6) + room.pick(19, 10) + room.pick(29, 21)
+            let column = UsageBoard.column(room), third = { (n: CGFloat) in room.pad + n * (column.width + column.gap) + 60 }
             go("the pointer moves along the days", 0.7, at: [0.1]) { for i in 0..<40 { mouse(.mouseMoved, w * 0.08 + Double(i) * w * 0.0215, 500 * k); wait(0.012) } }
             go("the pointer on a chat", 0.4, at: [0.3]) { mouse(.mouseMoved, w * 0.1, 670 * k) }
-            go("the pointer on the week", 0.4, at: [0.3]) { mouse(.mouseMoved, w * 0.5, 90) }
-            go("the pointer on the range", 0.4, at: [0.05, 0.3]) { mouse(.mouseMoved, 1350, 152) }
-            go("press thirty days", 0.8, at: [0.2, 0.8]) { click(1262, 152) }
+            go("the pointer on a limit", 0.4, at: [0.3]) { mouse(.mouseMoved, place.left + 200, place.bands + 8) }
+            go("the pointer on the range", 0.4, at: [0.05, 0.3]) { mouse(.mouseMoved, place.x1 - 30, row) }
+            go("press thirty days", 0.8, at: [0.2, 0.8]) { click(place.x1 - 180, row) }
             mouse(.mouseMoved, 700, 300); way.span = .fortnight; wait(0.8)
-            go("press a repository", 0.6, at: [0.5]) { click(557, 714 * k) }
+            go("press a repository", 0.6, at: [0.5]) { click(third(1), lists + 13) }
             mouse(.mouseMoved, 700, 300)
-            go("press the models", 0.6, at: [0.5]) { click(1071, 777) }
+            go("press Codex alone", 0.9, at: [0.2, 0.9]) { way.only = "Codex" }
+            go("press all tools", 0.9) { way.only = nil }
         }
         mouse(.mouseMoved, 2, 2)
         print("actions asked for: \(way.done.isEmpty ? "none" : way.done.joined(separator: ", ")), first responder \(window.firstResponder.map { "\(type(of: $0))" } ?? "none")")

@@ -3,13 +3,14 @@ import Darwin
 import Foundation
 import DashCore
 import NotchCore
+import os
 import SwiftUI
 
 /// The commands running in the background: what agents started (Claude Code's Bash and Monitor
 /// commands, a watched agent's shells) and what has been running a while in your terminals (dev
 /// servers, watch builds). Each with its folder, time, CPU, memory and the ports it listens on,
-/// and Stop (SIGTERM to it and everything under it, SIGKILL 4 s later for what is left).
-/// Scanned off the main thread every 3 s while the panel is open, every 10 s otherwise.
+/// and Stop (SIGTERM to it and what it runs, SIGKILL 4 s later for what is left).
+/// Scanned off the main thread every 3 s while the dashboard's page shows, every 10 s otherwise.
 @MainActor
 final class CommandsStore: ObservableObject {
     static let shared = CommandsStore()
@@ -30,6 +31,8 @@ final class CommandsStore: ObservableObject {
         var ports: [Int]
         /// One plain line for what it does (Claude's own description of the call, else a known tool); nil when unknown.
         var plain: String? = nil
+        /// Seen twice, so its processor share is known.
+        var hasCPU = true
     }
 
     /// One background task of a chat (a shell, a monitor or a background agent), as the transcript tells it.
@@ -47,7 +50,7 @@ final class CommandsStore: ObservableObject {
         var start: Double
         var end: BackgroundEnd?
         var endedAt: Double?
-        /// The process writing its output (shells and monitors), when one is found; Stop needs it.
+        /// The process writing its output (shells and monitors), when it is certain which one that is; Stop needs it.
         var pid: Int32?
         var pidStart: Double?
         var ports: [Int] = []
@@ -57,18 +60,36 @@ final class CommandsStore: ObservableObject {
         var isRunning: Bool { end == nil }
         /// Stop works on what has a process of its own.
         var canStop: Bool { isRunning && kind != .agent && pid != nil }
+        /// Why there is no Stop on a command or a monitor that runs.
+        static let noStop = "No Stop here: which process runs it is not certain. Ask its chat to end it."
     }
 
     @Published private(set) var commands: [Command] = []
     @Published private(set) var tasks: [TaskRow] = []
+    /// The chats whose log the last scan read: what it does not name there does not run.
+    @Published private(set) var scanned: Set<String> = []
+    /// The chats it was to read.
+    private var looked: Set<String> = []
     /// Stopping: SIGTERM sent, SIGKILL due.
     @Published private(set) var stopping: Set<String> = []
+    /// Not once it ended: a task's row stays three minutes after that.
+    func isStopping(_ task: TaskRow) -> Bool { task.isRunning && stopping.contains(task.id) }
 
-    private let scanner = CommandScanner()
+    private let scan: @Sendable ([CommandScanner.Agent]) -> CommandScanner.Scan
+    /// `scan`: only for a check.
+    init(scan: (@Sendable ([CommandScanner.Agent]) -> CommandScanner.Scan)? = nil) {
+        let scanner = CommandScanner()
+        self.scan = scan ?? { scanner.scan(agents: $0) }
+    }
     private var agents: [CommandScanner.Agent] = []
     private var timer: Timer?
-    private var panelOpen = false
+    private(set) var isLookedAt = false
     private var lastScan: Double = 0
+    private var isScanning = false
+    /// A scan has come in: until then nothing is known, and that is not the same as nothing running.
+    private(set) var hasScanned = false
+    /// What the tasks with a process use, in its own object: it changes with every scan, and only the dashboard's page shows it.
+    let use = TaskUseFeed()
 
     static let enabledKey = "commands.watch"
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
@@ -84,51 +105,70 @@ final class CommandsStore: ObservableObject {
     /// The agents whose children are theirs: their pid, row and chat title.
     func setAgents(_ list: [CommandScanner.Agent]) { agents = list }
 
-    func setPanelOpen(_ open: Bool) {
-        panelOpen = open
-        if open { lastScan = 0 }
+    /// The dashboard's page shows, or no longer: who comes to look gets a scan at once.
+    func look(_ isLooking: Bool) {
+        if isLooking, !isLookedAt { lastScan = 0 }
+        isLookedAt = isLooking
     }
+    /// Seconds between two scans.
+    var pace: Double { isLookedAt ? 3 : 10 }
 
-    private func tick() {
-        let now = Date().timeIntervalSince1970
-        guard now - lastScan >= (panelOpen ? 3 : 10) else { return }
+    func tick(now: Double = Date().timeIntervalSince1970, isLocked: @autoclosure () -> Bool = BuildPolling.isScreenLocked) {
+        // One at a time: the first reads the chats' logs whole, which on a busy Mac takes far longer than the pace, and each one
+        // after it would hold a thread to wait for it.
+        guard !isScanning, now - lastScan >= pace else { return }
         lastScan = now
         // Nothing here notifies: no scan while the screen is locked.
-        if BuildPolling.isScreenLocked { return }
+        if isLocked() { return }
         guard Self.isEnabled else {
             if !commands.isEmpty { commands = [] }
             if !tasks.isEmpty { tasks = [] }
+            if !scanned.isEmpty { scanned = [] }
+            looked = []
+            use.set([:])
             return
         }
         let agents = self.agents
-        let scanner = self.scanner
-        DispatchQueue.global(qos: .utility).async {
-            let result = scanner.scan(agents: agents)
+        let scan = self.scan
+        isScanning = true
+        // Somebody waits for the first one and for the page; the others are in no hurry.
+        DispatchQueue.global(qos: hasScanned && !isLookedAt ? .utility : .userInitiated).async {
+            let result = scan(agents)
             Task { @MainActor in
-                let found = result.commands
-                if found != self.commands { self.commands = found }
-                if result.tasks != self.tasks { self.tasks = result.tasks }
-                let live = Set(found.map(\.id) + result.tasks.map(\.id))
-                if !self.stopping.isSubset(of: live) { self.stopping = self.stopping.intersection(live) }
+                self.isScanning = false
+                self.apply(result)
             }
         }
     }
 
-    func stop(_ command: Command) { stop(id: command.id, pid: command.pid, start: command.start) }
+    /// What a scan found, on the main thread.
+    func apply(_ result: CommandScanner.Scan) {
+        // The processes could not be read: that says nothing about what runs, so what was found before stays.
+        guard result.isKnown else { return }
+        hasScanned = true
+        if result.commands != commands { commands = result.commands }
+        if result.tasks != tasks { tasks = result.tasks }
+        if result.scanned != scanned { scanned = result.scanned }
+        looked = result.looked
+        use.set(result.use)
+        let live = Set(result.commands.map(\.id) + result.tasks.map(\.id))
+        if !stopping.isSubset(of: live) { stopping = stopping.intersection(live) }
+    }
+
+    /// What an agent started ends whole. A command of your terminals leaves an agent or an editor under it alone.
+    func stop(_ command: Command) { stop(id: command.id, pid: command.pid, start: command.start, sparing: !command.fromAgent) }
 
     func stop(_ task: TaskRow) {
         guard let pid = task.pid, let start = task.pidStart else { return }
         stop(id: task.id, pid: pid, start: start)
     }
 
-    private func stop(id: String, pid: Int32, start: Double) {
+    private func stop(id: String, pid: Int32, start: Double, sparing: Bool = false) {
         stopping.insert(id)
         DispatchQueue.global(qos: .userInitiated).async {
-            let tree = CommandScanner.tree(of: pid, start: start)
-            for target in tree { kill(target, SIGTERM) }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 4) {
-                for target in tree where ProcessList.entry(target) != nil { kill(target, SIGKILL) }
-            }
+            let tree = CommandScanner.tree(of: pid, start: start, sparing: sparing)
+            CommandScanner.signal(tree, SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4) { CommandScanner.signal(tree, SIGKILL) }
         }
         lastScan = 0
     }
@@ -137,39 +177,71 @@ final class CommandsStore: ObservableObject {
         SafeLink.open(URL(string: "http://localhost:\(port)"), for: .localhost)
     }
 
-    /// The tasks of one chat that still run, by type; nil when the transcript showed it none at all
-    /// (then the Stop event's `backgroundTasks` is the count).
+    /// The tasks of one chat that still run, by type: none when its log was read and none of its tasks runs. Nil when that is not
+    /// known: the log, or a helper's, was not read, and what was read names none that runs (then the Stop event's
+    /// `backgroundTasks` is the count).
     func counts(for session: String) -> BackgroundTasks.Counts? {
-        let mine = tasks.filter { $0.sessionId == session }
-        guard !mine.isEmpty else { return nil }
         var c = BackgroundTasks.Counts()
-        for task in mine where task.isRunning {
+        for task in tasks where task.sessionId == session && task.isRunning {
             switch task.kind { case .shell: c.shells += 1; case .monitor: c.monitors += 1; case .agent: c.agents += 1 }
         }
-        return c
+        return c.total > 0 || scanned.contains(session) ? c : nil
     }
 
-    /// The running tasks' texts for a tooltip: Claude's line, else the masked command.
-    func texts(for session: String) -> [String] {
-        tasks.filter { $0.sessionId == session && $0.isRunning }.map { $0.plain ?? $0.command ?? "Background task" }
-    }
-
-    /// The tasks by session, for `AgentTree.attach`.
+    /// The tasks by session, for `AgentTree.attach`: an empty list for a chat that was read and has none, no list for one whose
+    /// count is not known.
     var agentTasks: [String: [AgentTask]] {
-        Dictionary(grouping: tasks, by: \.sessionId).mapValues { rows in
+        Dictionary(grouping: tasks, by: \.sessionId).filter { id, rows in scanned.contains(id) || rows.contains(where: \.isRunning) }.mapValues { rows in
             rows.map { AgentTask(id: $0.taskId, kind: $0.kind, title: $0.plain ?? $0.command ?? "Background task", start: $0.start, end: $0.end, endedAt: $0.endedAt, agent: $0.agent) }
-        }
+        }.merging(scanned.map { ($0, []) }) { rows, _ in rows }
     }
 
-    /// What the session row and the closed strip show: the typed count, else the Stop event's.
+    /// A chat's background tasks: the typed count, else the Stop event's.
     func runningCount(for session: SessionState) -> Int {
         counts(for: session.id)?.total ?? session.backgroundTasks
     }
 
-    /// Running tasks over all chats the app watches (the closed strip's chip), else the Stop events' counts.
+    /// Running tasks over all chats the app watches (the notch's reel), else the Stop events' counts.
     func runningTotal(sessions: [SessionState]) -> Int {
         sessions.reduce(0) { $0 + runningCount(for: $1) }
     }
+
+    /// The chats of Claude Code whose logs could not all be read, so that they may run more than is known, and how many tasks the
+    /// last Stop events named where none is known to run. `runningTotal` is the known ones and these. A chat that was not asked
+    /// anything yet has no log and runs nothing; at its first request the log comes a moment later.
+    func unread(sessions: [SessionState], now: Double = Date().timeIntervalSince1970) -> (chats: Int, said: Int) {
+        func hasLog(_ s: SessionState) -> Bool { s.lastTurnSeconds != nil || s.finishedAt != nil || s.turnStartedAt.map { now - $0 > 20 } ?? false }
+        let blind = sessions.filter { !scanned.contains($0.id) && ($0.backgroundTasks > 0 || $0.kind == .claude && looked.contains($0.id) && hasLog($0)) }
+        return (blind.count, blind.reduce(0) { $0 + (counts(for: $1.id) == nil ? $1.backgroundTasks : 0) })
+    }
+}
+
+/// What the Tasks page says at its top. The first number is the notch's own: background tasks.
+/// What agents run in the open for long is counted apart.
+struct CommandsCount: Equatable {
+    var running = 0, long = 0, terminals = 0
+    var all: Int { running + long + terminals }
+    init() {}
+    init(tasks: [CommandsStore.TaskRow], commands: [CommandsStore.Command]) {
+        running = tasks.filter(\.isRunning).count
+        terminals = commands.filter { !$0.fromAgent }.count
+        long = commands.count - terminals
+    }
+    var words: [String] {
+        [running > 0 ? "\(running) running" : nil, long > 0 ? "\(long) long \(long == 1 ? "command" : "commands")" : nil, terminals > 0 ? "\(terminals) in your terminals" : nil].compactMap { $0 }
+    }
+}
+
+/// The processor and memory of the tasks that have a process, by row, as the last scan found them.
+@MainActor
+final class TaskUseFeed: ObservableObject {
+    struct Use: Equatable, Sendable {
+        /// A share of one core; nil until the task has been seen twice.
+        var cpu: Double?
+        var memory: UInt64
+    }
+    @Published private(set) var tasks: [String: Use] = [:]
+    func set(_ next: [String: Use]) { if next != tasks { tasks = next } }
 }
 
 /// The scan itself, off the main thread. Arguments are read once per process.
@@ -201,15 +273,23 @@ final class CommandScanner: @unchecked Sendable {
     static let terminalAge: Double = 60
     /// An agent's command counts once it has run this long (short calls come and go).
     static let agentAge: Double = 5
+    /// So many processes under one are looked at, no more.
+    static let mostBelow = 300
 
     struct Scan: Sendable {
         var commands: [CommandsStore.Command] = []
         var tasks: [CommandsStore.TaskRow] = []
+        /// The chats whose log could be read.
+        var scanned: Set<String> = []
+        /// The chats it was asked about.
+        var looked: Set<String> = []
+        var use: [String: TaskUseFeed.Use] = [:]
+        /// Not so when macOS did not say what runs: then none of the rest means anything.
+        var isKnown = true
     }
 
-    func scan(agents: [Agent]) -> Scan {
-        guard let table = ProcessList.sharedTable(maxAge: 2.5) else { return Scan() }
-        let now = Date().timeIntervalSince1970
+    func scan(agents: [Agent], now: Double = Date().timeIntervalSince1970, processes: () -> [ProcEntry]? = { ProcessList.sharedTable(maxAge: 2.5) }) -> Scan {
+        guard let table = processes() else { return Scan(isKnown: false) }
         let me = getuid()
         let byPid = Dictionary(table.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         var children: [Int32: [Int32]] = [:]
@@ -230,7 +310,7 @@ final class CommandScanner: @unchecked Sendable {
         func below(_ pid: Int32) -> [Int32] {
             var out: [Int32] = []
             var stack = children[pid] ?? []
-            while let next = stack.popLast(), out.count < 300 {
+            while let next = stack.popLast(), out.count < Self.mostBelow {
                 out.append(next)
                 stack += children[next] ?? []
             }
@@ -239,7 +319,9 @@ final class CommandScanner: @unchecked Sendable {
 
         var found: [(entry: ProcEntry, text: String, owner: String, session: String?, fromAgent: Bool, plain: String?)] = []
         var transcripts: [String: TranscriptInfo] = [:]
-        for agent in agents where transcripts[agent.sessionId] == nil { transcripts[agent.sessionId] = transcriptInfo(agent.transcriptPath) }
+        // Two processes may have the same chat open: what either runs counts.
+        let began = Dictionary(agents.compactMap { a in byPid[a.pid].map { (a.sessionId, $0.start) } }, uniquingKeysWith: min)
+        for agent in agents where transcripts[agent.sessionId] == nil { transcripts[agent.sessionId] = transcriptInfo(agent.transcriptPath, since: began[agent.sessionId]) }
         logs = logs.filter { logsUsed.contains($0.key) }
         logsUsed = []
         let notesBySession = Dictionary(agents.map { ($0.sessionId, $0.notes + (transcripts[$0.sessionId]?.notes ?? [])) }, uniquingKeysWith: { first, _ in first })
@@ -292,6 +374,7 @@ final class CommandScanner: @unchecked Sendable {
             }
             if underAgent { continue }
             let argv = args(entry)
+            if Self.isSpared(entry, args: argv) { continue }
             // A bare REPL (node, python with nothing after) is yours to use, not a command.
             if argv.count <= 1, ["node", "python", "python3", "bun", "deno", "ruby", "irb"].contains(entry.comm) { continue }
             let text = argv.isEmpty ? entry.comm : argv.map(Self.shortArg).joined(separator: " ")
@@ -303,9 +386,25 @@ final class CommandScanner: @unchecked Sendable {
         // chat that holds the task's output file open. Those processes are the task's, not separate commands.
         var taskRows: [CommandsStore.TaskRow] = []
         var taskPids = Set<Int32>()
+        /// A task's process and the shells above it up to the chat: they are not in the list a second time, as a command.
+        func belongs(_ pid: Int32, under chat: Int32) {
+            var up = pid
+            for _ in 0..<12 where up > 1 && up != chat { taskPids.insert(up); up = byPid[up]?.ppid ?? 0 }
+        }
+        var use: [String: TaskUseFeed.Use] = [:]
+        var live = Set<String>()
+        /// The share since the last scan; nil the first time a process is seen.
+        func share(_ key: String, _ cpuNanos: UInt64) -> Double? {
+            live.insert(key)
+            defer { samples[key] = (cpuNanos, now) }
+            guard let previous = samples[key], now > previous.at, cpuNanos >= previous.cpu else { return nil }
+            return Double(cpuNanos - previous.cpu) / 1e9 / (now - previous.at)
+        }
         for agent in agents {
             let tasks = BackgroundTasks.visible(BackgroundTasks.resolved(transcripts[agent.sessionId]?.tasks ?? [], now: now), now: now)
             let descendants = below(agent.pid)
+            // A process found by its time alone may have been another's: what ended holds none.
+            for task in tasks where !task.isRunning { taskHolders[agent.sessionId + "|" + task.id] = nil }
             for task in tasks {
                 if task.isRunning, !BackgroundTasks.mayRun(task, chatStart: byPid[agent.pid]?.start, hasProcess: nil, now: now) { continue }
                 var row = CommandsStore.TaskRow(id: agent.sessionId + "|" + task.id, taskId: task.id, sessionId: agent.sessionId, owner: agent.title, kind: task.kind,
@@ -315,26 +414,38 @@ final class CommandScanner: @unchecked Sendable {
                     row.plain = CommandPlain.known(argv: command.split(separator: " ").map(String.init), folder: nil)
                 }
                 if task.kind != .agent, task.isRunning {
-                    let found = holder(of: task, in: descendants, byPid: byPid, children: children, now: now)
-                    if let entry = found {
+                    let holds = holder(of: task, in: descendants, isAll: descendants.count < Self.mostBelow, byPid: byPid)
+                    if case .one(let entry) = holds {
                         let key = "\(entry.pid)-\(entry.start)"
-                        taskHolders[agent.sessionId + "|" + task.id] = key
+                        taskHolders[row.id] = (key, true)
                         if task.isRunning {
                             row.pid = entry.pid; row.pidStart = entry.start
                             let tree = [entry.pid] + below(entry.pid)
-                            var ports = Set<Int>()
-                            for pid in tree { for socket in ProcessList.tcpSockets(of: pid) where socket.listening && socket.localPort > 0 { ports.insert(socket.localPort) } }
+                            var ports = Set<Int>(), cpuNanos: UInt64 = 0, memory: UInt64 = 0
+                            for pid in tree {
+                                if let used = ProcessList.usage(of: pid) { cpuNanos &+= used.cpuNanos; memory &+= used.footprint }
+                                for socket in ProcessList.tcpSockets(of: pid) where socket.listening && socket.localPort > 0 { ports.insert(socket.localPort) }
+                            }
                             row.ports = ports.sorted()
-                            // The process and the shells above it up to the chat.
-                            var up = entry.pid
-                            for _ in 0..<12 where up > 1 && up != agent.pid { taskPids.insert(up); up = byPid[up]?.ppid ?? 0 }
+                            use[row.id] = .init(cpu: share("task " + key, cpuNanos), memory: memory)
+                            belongs(entry.pid, under: agent.pid)
                         }
-                    } else if row.end == nil, let key = taskHolders[agent.sessionId + "|" + task.id], !isAlive(key, table) {
+                    } else if case .notCertain(let first, let writers) = holds {
+                        // It runs, and nobody can say in which of them: without a pid there is no Stop, here or in a row of theirs.
+                        taskHolders[row.id] = ("\(first.pid)-\(first.start)", true); goneAt[row.id] = nil
+                        for writer in writers { belongs(writer.pid, under: agent.pid) }
+                    } else if taskHolders[row.id]?.isSure != true,
+                              let entry = beganWith(task, under: children[agent.pid] ?? [], byPid: byPid, but: Set(taskHolders.filter { $0.key != row.id }.values.map(\.key))) {
+                        // Without its pid: the time alone is not enough to offer Stop.
+                        taskHolders[row.id] = ("\(entry.pid)-\(entry.start)", false); goneAt[row.id] = nil
+                        // Nor to take a command off the list: only one that is the task's own, word for word.
+                        if let command = task.command.map(CommandPlain.normalize), found.contains(where: { $0.entry.pid == entry.pid && $0.text == command }) { belongs(entry.pid, under: agent.pid) }
+                    } else if let key = taskHolders[row.id]?.key, !isAlive(key, table) {
                         // It had a process and the process is gone: it ended, as far as the transcript will say later.
-                        let first = goneAt[agent.sessionId + "|" + task.id] ?? now
-                        goneAt[agent.sessionId + "|" + task.id] = first
+                        let first = goneAt[row.id] ?? now
+                        goneAt[row.id] = first
                         row.end = .completed; row.endedAt = first
-                    } else if row.end == nil, !BackgroundTasks.mayRun(task, chatStart: nil, hasProcess: lookedAtAll ? false : nil, now: now) {
+                    } else if !BackgroundTasks.mayRun(task, chatStart: nil, hasProcess: lookedAtAll ? false : nil, now: now) {
                         // Nothing runs it and no record says how it ended.
                         continue
                     }
@@ -346,14 +457,13 @@ final class CommandScanner: @unchecked Sendable {
         let liveTaskIds = Set(taskRows.map(\.id))
         taskHolders = taskHolders.filter { liveTaskIds.contains($0.key) }
         goneAt = goneAt.filter { liveTaskIds.contains($0.key) }
+        if !contested.isEmpty { contested.formIntersection(taskRows.map(\.taskId)) }
         found.removeAll { taskPids.contains($0.entry.pid) }
 
         var out: [CommandsStore.Command] = []
-        var live = Set<String>()
         for item in found {
             let entry = item.entry
             let key = "\(entry.pid)-\(entry.start)"
-            live.insert(key)
             let tree = [entry.pid] + below(entry.pid)
             var cpuNanos: UInt64 = 0
             var memory: UInt64 = 0
@@ -365,27 +475,24 @@ final class CommandScanner: @unchecked Sendable {
                 }
                 for socket in ProcessList.tcpSockets(of: pid) where socket.listening && socket.localPort > 0 { ports.insert(socket.localPort) }
             }
-            var share = 0.0
-            if let previous = samples[key], now > previous.at, cpuNanos >= previous.cpu {
-                share = Double(cpuNanos - previous.cpu) / 1e9 / (now - previous.at)
-            }
-            samples[key] = (cpuNanos, now)
+            let cpu = share(key, cpuNanos)
             out.append(.init(id: key, pid: entry.pid, start: entry.start, text: String(Redact.mask(item.text).prefix(300)), owner: item.owner,
                              sessionId: item.session, fromAgent: item.fromAgent, cwd: ProcessList.cwd(of: entry.pid),
-                             cpu: share, memory: memory, ports: ports.sorted(), plain: item.plain))
+                             cpu: cpu ?? 0, memory: memory, ports: ports.sorted(), plain: item.plain, hasCPU: cpu != nil))
         }
         samples = samples.filter { live.contains($0.key) }
         argCache = argCache.filter { seen.contains($0.key) }
         // The agents' first, then by how long they have run.
         return Scan(commands: out.sorted { ($0.fromAgent ? 0 : 1, $0.start) < ($1.fromAgent ? 0 : 1, $1.start) },
-                    tasks: taskRows.sorted { $0.start < $1.start })
+                    tasks: taskRows.sorted { $0.start < $1.start }, scanned: Set(transcripts.filter(\.value.isRead).keys), looked: Set(transcripts.keys), use: use.filter { liveTaskIds.contains($0.key) })
     }
 
     /// A task's command as shown (row, tooltip, Stop label): normalized, masked, cut.
     static func maskedCommand(_ command: String) -> String { String(Redact.mask(CommandPlain.normalize(command)).prefix(300)) }
 
-    /// Task id (with its session) to the process it was last seen in, and when it was first found gone.
-    private var taskHolders: [String: String] = [:]
+    /// Task id (with its session) to the process it was last seen in, and when it was first found gone. Sure: it held the
+    /// task's file; the others are known by their time alone.
+    private var taskHolders: [String: (key: String, isSure: Bool)] = [:]
     private var goneAt: [String: Double] = [:]
     /// Processes already looked at for a task's output file, so a long-running one is read once.
     private var notHolders = Set<String>()
@@ -398,32 +505,67 @@ final class CommandScanner: @unchecked Sendable {
         table.contains { "\($0.pid)-\($0.start)" == key }
     }
 
-    /// The process under the chat holding the task's output file (`tasks/<id>.output`) open: the topmost
-    /// one when several do. The chat's own process is never one (only what runs under it is looked at).
-    private func holder(of task: ChatBackgroundTask, in descendants: [Int32], byPid: [Int32: ProcEntry], children: [Int32: [Int32]], now: Double) -> ProcEntry? {
+    /// Who writes a task's output file (`tasks/<id>.output`).
+    private enum Holder { case none, one(ProcEntry), notCertain(ProcEntry, writers: [ProcEntry]) }
+    /// Tasks whose file was written by several at once: one of them that is left alone later is still not certain.
+    private var contested = Set<String>()
+
+    /// The process under the chat that holds the task's output file open for writing, with everything it runs. Who only reads the
+    /// file (a `tail`, an editor, this app) is never one: Stop would end the wrong program. The chat's own process is none either
+    /// (only what runs under it is looked at). Not certain: several write it that have nothing to do with each other, or the only
+    /// one began after the chat was told that the task runs, or not all that runs under the chat was looked at (`isAll`).
+    private func holder(of task: ChatBackgroundTask, in descendants: [Int32], isAll: Bool, byPid: [Int32: ProcEntry]) -> Holder {
         let suffix = "/tasks/" + task.id + ".output"
-        if let cached = holderCache[task.id], let entry = byPid[cached.pid], entry.start == cached.start { return entry }
+        if let cached = holderCache[task.id], let entry = byPid[cached.pid], entry.start == cached.start { return .one(entry) }
         holderCache[task.id] = nil
-        var holders: [ProcEntry] = []
+        var writers: [ProcEntry] = []
         var looked = 0
-        lookedAtAll = true
+        lookedAtAll = isAll
         for pid in descendants {
-            guard let entry = byPid[pid], entry.uid == getuid(), entry.start >= task.startedAt - 5 else { continue }
+            // What began before its call is not the task's. Where the call was not found, only the move to the background is
+            // known, and its process is older than that.
+            guard let entry = byPid[pid], entry.uid == getuid(), task.startedAt == task.answeredAt || entry.start >= task.startedAt - 5 else { continue }
             let key = "\(entry.pid)-\(entry.start)-\(task.id)"
             if notHolders.contains(key) { continue }
             looked += 1
             if looked > 80 { lookedAtAll = false; break }
-            if ProcessList.openPaths(of: pid).contains(where: { $0.hasSuffix(suffix) }) { holders.append(entry) } else { notHolders.insert(key) }
+            if ProcessList.openFiles(of: pid).contains(where: { $0.isWritten && $0.path.hasSuffix(suffix) }) { writers.append(entry) } else { notHolders.insert(key) }
         }
-        let ids = Set(holders.map(\.pid))
-        guard let top = holders.filter({ !ids.contains($0.ppid) }).min(by: { $0.start < $1.start }) ?? holders.first else { return nil }
-        holderCache[task.id] = (top.pid, top.start)
         // Forget old negatives of processes that have gone.
         if notHolders.count > 2000 { notHolders.removeAll() }
-        return top
+        // What a writer runs writes too: the one on top has the others under it.
+        let ids = Set(writers.map(\.pid))
+        func isUnderAnother(_ e: ProcEntry) -> Bool {
+            var up = e.ppid
+            for _ in 0..<40 where up > 1 { if ids.contains(up) { return true }; up = byPid[up]?.ppid ?? 0 }
+            return false
+        }
+        let tops = writers.filter { !isUnderAnother($0) }
+        guard let first = tops.min(by: { $0.start < $1.start }) ?? writers.first else { return .none }
+        if tops.count != 1 { contested.insert(task.id) }
+        guard tops.count == 1, lookedAtAll, !contested.contains(task.id), task.answeredAt.map({ first.start <= $0 + 5 }) ?? true else { return .notCertain(first, writers: writers) }
+        holderCache[task.id] = (first.pid, first.start)
+        return .one(first)
+    }
+
+    /// A command whose output goes to a file of its own (`node server.js > server.log`) leaves the task's file to nobody: its
+    /// process is right under the chat and holds no other task's file. It began last before the chat was told of it, or, where
+    /// the chat first waited for it, first after the call. Each command leads a group of its own; what the chat runs for itself
+    /// (its servers) does not, and a hook of this app that waits for your answer is none. Looked for anew with every scan,
+    /// without those of other tasks, so a wrong one is not kept when it ends.
+    private func beganWith(_ task: ChatBackgroundTask, under children: [Int32], byPid: [Int32: ProcEntry], but others: Set<String>) -> ProcEntry? {
+        guard let told = task.answeredAt else { return nil }
+        let from = task.wasMoved ? min(task.startedAt, told) - 3 : told - 3
+        let can = children.compactMap { byPid[$0] }.filter { e in
+            e.uid == getuid() && e.pgid == e.pid && e.comm != "ai-notch-hook" && e.start > from && e.start <= told && !others.contains("\(e.pid)-\(e.start)")
+                && !ProcessList.openFiles(of: e.pid).contains { $0.path.contains("/tasks/") && $0.path.hasSuffix(".output") }
+        }
+        return task.wasMoved ? can.min { $0.start < $1.start } : can.max { $0.start < $1.start }
     }
 
     struct TranscriptInfo: Sendable {
+        /// The chat's own log is there, and it and its helpers' were read to the end: what they do not name does not run.
+        var isRead = false
         var notes: [CommandNote] = []
         var tasks: [ChatBackgroundTask] = []
     }
@@ -431,30 +573,54 @@ final class CommandScanner: @unchecked Sendable {
     private var logs: [String: (stamp: Double, log: BackgroundTaskLog)] = [:]
     private var logsUsed = Set<String>()
 
+    /// Whether what a helper started may still run, by when its log was last written. However quiet it is, a server may run all
+    /// day; only what an earlier process of the chat started is over.
+    static func mayRun(helperLog mtime: Double, since: Double?, now: Double) -> Bool { mtime >= (since.map { $0 - 5 } ?? now - 6 * 3600) }
+
     /// Notes and background tasks of a session: its own log and those of its helpers, each read on only when it changed.
-    /// Always from the scan's background queue.
-    private func transcriptInfo(_ path: String?) -> TranscriptInfo {
+    /// Always from the scan's background queue. `since`: when the chat's process began; a task does not outlive it.
+    private func transcriptInfo(_ path: String?, since: Double?) -> TranscriptInfo {
         guard let path else { return TranscriptInfo() }
         let folder = URL(fileURLWithPath: path).deletingPathExtension().appendingPathComponent("subagents").path
         var files = [path]
-        if let names = try? FileManager.default.contentsOfDirectory(atPath: folder) {
-            files += names.filter { $0.hasSuffix(".jsonl") }.map { folder + "/" + $0 }
-        }
-        var notes: [CommandNote] = []
-        var taskLists: [[ChatBackgroundTask]] = []
+        let names = try? FileManager.default.contentsOfDirectory(atPath: folder)
+        files += (names ?? []).filter { $0.hasSuffix(".jsonl") }.map { folder + "/" + $0 }
+        var notes: [CommandNote] = [], isRead = names != nil || !FileManager.default.fileExists(atPath: folder)
+        var taskLists: [[ChatBackgroundTask]] = [], written: [String: Double] = [:]
+        var found: [(file: String, mtime: Double, log: BackgroundTaskLog)] = [], due: [BackgroundTaskLog] = []
         for file in files {
             let mtime = (try? FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            // A helper quiet this long is over. The chat's own log counts however quiet: its server may run all day.
-            if mtime == 0 || file != path && logs[file] == nil && Date().timeIntervalSince1970 - mtime > 6 * 3600 { continue }
+            if mtime == 0 { if file == path { isRead = false }; continue }
+            if file != path, logs[file] == nil, !Self.mayRun(helperLog: mtime, since: since, now: Date().timeIntervalSince1970) { continue }
             let held = logs[file], log = held?.log ?? BackgroundTaskLog(path: file)
-            if held?.stamp != mtime { log.refresh() }
+            if held?.stamp != mtime || !log.isRead { due.append(log) }
+            found.append((file, mtime, log))
+        }
+        Self.refresh(due)
+        for (file, mtime, log) in found {
+            if !log.isRead { isRead = false }
             logs[file] = (mtime, log)
             logsUsed.insert(file)
             let agent = BackgroundTasks.agent(ofTranscript: file)
+            if let agent { written[agent] = mtime }
             notes += log.notes
             taskLists.append(log.tasks.map { var t = $0; t.agent = agent; return t })
         }
-        return TranscriptInfo(notes: notes, tasks: BackgroundTasks.merged(taskLists))
+        return TranscriptInfo(isRead: isRead, notes: notes, tasks: BackgroundTasks.woken(BackgroundTasks.merged(taskLists), written: written))
+    }
+
+    /// Reads on in each of them, four side by side: the first time there can be a GB in a chat's helpers. Each has a file and a
+    /// reader of its own.
+    static func refresh(_ logs: [BackgroundTaskLog]) {
+        nonisolated(unsafe) let logs = logs
+        let next = OSAllocatedUnfairLock(initialState: 0)
+        DispatchQueue.concurrentPerform(iterations: min(4, logs.count)) { _ in
+            while true {
+                let i = next.withLock { n in defer { n += 1 }; return n }
+                guard i < logs.count else { return }
+                logs[i].refresh()
+            }
+        }
     }
 
     /// The command a shell was given, without Claude Code's wrapper (`source <snapshot> && …
@@ -493,150 +659,43 @@ final class CommandScanner: @unchecked Sendable {
         return "Terminal"
     }
 
-    /// The process and everything under it, if it is still the one that was seen.
-    static func tree(of pid: Int32, start: Double) -> [Int32] {
+    /// An agent, an editor or another terminal: never listed as a command of your terminals, and never ended with one.
+    private static func isSpared(_ entry: ProcEntry, args: [String]?) -> Bool {
+        var entry = entry
+        entry.path = ProcessList.path(of: entry.pid)
+        entry.sessionLeader = MachineRules.isShell(entry.comm) && ProcessList.leadsSession(entry.pid)
+        return MachineRules.isProtected(entry, args: args, selfPid: getpid())
+    }
+
+    /// The process and everything under it, if it is still the one that was seen. `sparing`: without the agents and editors
+    /// among them, nor what those run.
+    static func tree(of pid: Int32, start: Double, sparing: Bool) -> [ProcEntry] {
         guard let entry = ProcessList.entry(pid), entry.uid == getuid(), abs(entry.start - start) < 1,
               let table = ProcessList.table() else { return [] }
-        var children: [Int32: [Int32]] = [:]
-        for item in table { children[item.ppid, default: []].append(item.pid) }
-        var out: [Int32] = []
-        var stack = [pid]
+        let children = Dictionary(grouping: table, by: \.ppid)
+        var out: [ProcEntry] = [], stack = [entry]
         while let next = stack.popLast(), out.count < 300 {
+            if sparing, isSpared(next, args: ProcessList.arguments(of: next.pid)) { continue }
             out.append(next)
-            stack += children[next] ?? []
+            stack += children[next.pid] ?? []
         }
         return out
     }
+
+    /// Only to what is still the process that was seen: one that has ended since may have left its number to another.
+    static func signal(_ targets: [ProcEntry], _ signal: Int32) {
+        for target in targets where ProcessList.entry(target.pid)?.start == target.start { kill(target.pid, signal) }
+    }
 }
 
-// MARK: Views
-
-/// The Commands panel: Shells, Monitors and Background agents of the chats (each task with Claude's own
-/// line, its command in grey, how long it runs, its ports, and Stop or Show), then your terminals' commands.
-/// A task that ended stays as a faint line for 3 minutes. A second click on Stop within 5 s confirms.
-struct CommandsPanel: View {
-    @ObservedObject var commands: CommandsStore
-    var now: Double
-    /// Brings a chat's window forward (a background agent's Show).
-    var show: (String) -> Void = { _ in }
-    @State private var confirming: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                if !summary.isEmpty { Text(summary).font(Typo.subtitle(digits: true)).foregroundStyle(Palette.ink2) }
-                InfoMark(text: Self.about)
-                Spacer(minLength: 0)
-            }
-            if commands.commands.isEmpty && commands.tasks.isEmpty {
-                Text("Nothing running in the background.").font(Typo.title()).foregroundStyle(Palette.ink2)
-            } else {
-                VStack(alignment: .leading, spacing: NotchSize.section) {
-                    ForEach(BackgroundKind.allCases, id: \.self) { kind in group(kind) }
-                    let yours = commands.commands.filter { !$0.fromAgent }
-                    if !yours.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            header("In your terminals", count: yours.count, tip: "What has run a minute in your own terminals, without editors, pagers, shells or agents")
-                            ForEach(yours) { command in row(command) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var summary: String {
-        let yours = commands.commands.filter { !$0.fromAgent }.count
-        let long = commands.commands.count - yours, running = commands.tasks.filter(\.isRunning).count
-        // The first number is the footer's: background tasks. What agents run in the open for long is counted apart.
-        return [running > 0 ? "\(running) running" : nil, long > 0 ? "\(long) long \(long == 1 ? "command" : "commands")" : nil, yours > 0 ? "\(yours) in your terminals" : nil].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    static func title(_ kind: BackgroundKind) -> (name: String, tip: String) {
-        switch kind {
-        case .shell: ("Commands", "Commands Claude started with run in background")
-        case .monitor: ("Monitors", "Watchers that report each new event to Claude")
-        case .agent: ("Helpers", "Helpers that work while the chat goes on")
-        }
-    }
-
-    @ViewBuilder private func group(_ kind: BackgroundKind) -> some View {
-        let tasks = commands.tasks.filter { $0.kind == kind }.sorted { ($0.isRunning ? 0 : 1, $0.start) < ($1.isRunning ? 0 : 1, $1.start) }
-        // An agent's command that no transcript task claimed (a long foreground call) is listed with the shells.
-        let loose = kind == .shell ? commands.commands.filter(\.fromAgent) : []
-        if !tasks.isEmpty || !loose.isEmpty {
-            let info = Self.title(kind)
-            VStack(alignment: .leading, spacing: 8) {
-                header(info.name, count: tasks.filter(\.isRunning).count + loose.count, tip: info.tip)
-                ForEach(tasks) { task in taskRow(task) }
-                ForEach(loose) { command in row(command) }
-            }
-        }
-    }
-
-    private func header(_ name: String, count: Int, tip: String) -> some View {
-        PanelTitle(text: name, count: count, info: tip)
-    }
-
-    private func taskRow(_ task: CommandsStore.TaskRow) -> some View {
-        let done = task.end != nil
-        let isStopping = commands.stopping.contains(task.id)
-        return HStack(alignment: .top, spacing: 8) {
-            Group {
-                switch task.end {
-                case nil: Circle().fill(Palette.runningHue).frame(width: 8, height: 8).padding(.top, 4)
-                case .completed: Image(systemName: "checkmark.circle").foregroundStyle(Palette.done)
-                case .failed: Image(systemName: "xmark.circle").foregroundStyle(Palette.failed)
-                case .killed, .stopped: Image(systemName: "stop.circle").foregroundStyle(Palette.ink3)
-                }
-            }
-            .font(Typo.subtitle()).frame(width: NotchSize.mark).padding(.top, 1).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(task.plain ?? task.command ?? "Background task")
-                    .font(task.plain == nil && task.command != nil ? Typo.subtitle(mono: true) : Typo.title())
-                    .foregroundStyle(done ? Palette.ink3 : Palette.ink).lineLimit(1).truncationMode(.tail)
-                if !done, task.plain != nil, let command = task.command {
-                    Text(command).font(Typo.body(mono: true)).foregroundStyle(Palette.ink3)
-                        .lineLimit(1).truncationMode(.tail).help(command)
-                }
-                HStack(spacing: 6) {
-                    Text(status(task)).foregroundStyle(Palette.ink3)
-                    if !done {
-                        ForEach(task.ports.prefix(2), id: \.self) { port in
-                            Button { commands.open(port: port) } label: {
-                                Text(verbatim: ":" + String(port)).foregroundStyle(Palette.ink2).underline()
-                            }.buttonStyle(.plain).help("Open http://localhost:\(port)").accessibilityLabel("Open localhost port \(port)")
-                        }
-                    }
-                    if task.kind == .agent, !done { Text("no process \u{00B7} ends on its own").foregroundStyle(Palette.ink3) }
-                }
-                .font(Typo.subtitle(digits: true)).lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            if task.kind == .agent, !done {
-                PanelButton("Show", spoken: "Show the chat of " + (task.plain ?? "this agent")) { show(task.sessionId) }
-            } else if isStopping {
-                Text("Stopping\u{2026}").font(Typo.subtitle()).foregroundStyle(Palette.ink3).padding(.top, 3)
-            } else if task.canStop {
-                PanelButton(confirming == task.id ? "Confirm stop" : "Stop", urgent: true, spoken: (confirming == task.id ? "Confirm stop " : "Stop ") + (task.plain ?? task.command ?? "task")) {
-                    if confirming == task.id {
-                        confirming = nil
-                        commands.stop(task)
-                    } else {
-                        confirming = task.id
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if confirming == task.id { confirming = nil } }
-                    }
-                }
-            }
-        }
-    }
-
+/// What the Tasks page and Setup say about what runs.
+enum CommandWords {
     /// "Running 12 m", or how it ended and how long ago.
-    private func status(_ task: CommandsStore.TaskRow) -> String {
-        guard let end = task.end else { return "Running " + Self.age(now - task.start) }
+    static func status(_ task: CommandsStore.TaskRow, now: Double) -> String {
+        guard let end = task.end else { return "Running " + age(now - task.start) }
         let word: String
         switch end { case .completed: word = "Finished"; case .failed: word = "Failed"; case .killed: word = "Killed"; case .stopped: word = "Stopped" }
-        return word + " " + Self.age(now - (task.endedAt ?? now)) + " ago"
+        return word + " " + age(now - (task.endedAt ?? now)) + " ago"
     }
 
     /// "40 s", "12 m", "2 h 5 m": coarse on purpose, as pictured.
@@ -647,51 +706,5 @@ struct CommandsPanel: View {
         return "\(s / 3600) h \(s % 3600 / 60) m"
     }
 
-    private func row(_ command: CommandsStore.Command) -> some View {
-        let isStopping = commands.stopping.contains(command.id)
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return HStack(alignment: .top, spacing: 8) {
-            Image(systemName: command.fromAgent ? "sparkles" : "terminal")
-                .font(Typo.subtitle()).frame(width: NotchSize.mark).padding(.top, 1)
-                .foregroundStyle(command.fromAgent ? Palette.claude : Palette.ink3)
-                .accessibilityLabel(command.fromAgent ? "Started by an agent" : "Terminal command")
-            VStack(alignment: .leading, spacing: 2) {
-                if let plain = command.plain {
-                    Text(plain).font(Typo.title()).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
-                }
-                Text(command.text).font(command.plain == nil ? Typo.subtitle(mono: true) : Typo.body(mono: true)).foregroundStyle(command.plain == nil ? Palette.ink : Palette.ink3)
-                    .lineLimit(1).truncationMode(.tail)
-                    .help(command.text)
-                Text(meta(command, home: home)).font(Typo.subtitle(digits: true)).foregroundStyle(Palette.ink3)
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            Spacer(minLength: 6)
-            ForEach(command.ports.prefix(2), id: \.self) { port in
-                PanelButton(":\(port)", spoken: "Open localhost port \(port)") { commands.open(port: port) }.help("Open http://localhost:\(port)")
-            }
-            if isStopping {
-                Text("Stopping…").font(Typo.subtitle()).foregroundStyle(Palette.ink3).padding(.top, 3)
-            } else {
-                PanelButton(confirming == command.id ? "Confirm stop" : "Stop", urgent: true, spoken: (confirming == command.id ? "Confirm stop " : "Stop ") + command.text) {
-                    if confirming == command.id {
-                        confirming = nil
-                        commands.stop(command)
-                    } else {
-                        confirming = command.id
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if confirming == command.id { confirming = nil } }
-                    }
-                }
-            }
-        }
-    }
-
-    private func meta(_ command: CommandsStore.Command, home: String) -> String {
-        var parts = [command.owner, elapsed(now - command.start)]
-        if command.cpu >= 0.01 { parts.append("\(Int((command.cpu * 100).rounded()))% CPU") }
-        if command.memory > 0 { parts.append(ByteCountFormatter.string(fromByteCount: Int64(command.memory), countStyle: .memory)) }
-        if let cwd = command.cwd { parts.append(cwd.replacingOccurrences(of: home, with: "~")) }
-        return parts.joined(separator: " · ")
-    }
-
-    static let about = "What each chat runs in the background, read from its transcript: commands (Bash run in background), monitors and helpers, each with Claude's own line for it. A task that ended stays 3 minutes as a faint line. Also the other commands an agent runs once they have run 5 seconds, and what has run a minute in your terminals, without editors, pagers, shells or agents. Ports count everything under the command. Stop sends SIGTERM to it and everything under it, then SIGKILL 4 s later to what is left; Claude Code sees its command end. A background agent has no process: Show brings its chat forward. Setup → Machine turns the list off."
+    static let about = "What each chat runs in the background, read from its transcript: commands (Bash run in background), monitors and helpers, each with Claude's own line for it. A task that ended stays 3 minutes as a faint line. Also the other commands an agent runs once they have run 5 seconds, and what has run a minute in your terminals, without editors, pagers, shells or agents. Ports count everything under the command. Stop sends SIGTERM to a command and what it runs, then SIGKILL 4 s later to what is left; Claude Code sees its command end. An agent or an editor under a command of your terminals is left running. A background agent has no process: Show brings its chat forward. Setup → Machine turns the list off."
 }

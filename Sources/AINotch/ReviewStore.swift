@@ -2,8 +2,7 @@ import Combine
 import Foundation
 import ReviewCore
 
-/// Pull requests for the panel, on the main thread: mine and the ones waiting for my review,
-/// split into the rows that need something (shown inline) and a count of the quiet ones. Fed by
+/// Pull requests, on the main thread: mine and the ones waiting for my review. Fed by
 /// PullRequestSource, which runs only while builds.json has a `bitbucket` part with
 /// `pullRequests` not false; a failure there never touches Pipelines.
 @MainActor
@@ -14,15 +13,6 @@ final class ReviewStore: ObservableObject {
     @Published private(set) var mine: [PullRequest] = []
     /// Every open one I review, newest update first.
     @Published private(set) var toReview: [PullRequest] = []
-    /// The rows to show: what needs something (PRNeed), most urgent first, then newest.
-    @Published private(set) var attention: [PullRequest] = []
-    /// Pull requests whose review is done and wait for my call (approve, request changes or post).
-    @Published private(set) var waitingCount = 0
-    /// Where each pull request I review stands (by key), from my decision and the review ledger.
-    @Published private(set) var stages: [String: PRStage] = [:]
-    private var waitingSink: AnyCancellable?
-    /// The quiet ones, only counted.
-    @Published private(set) var quietCount = 0
     /// Why nothing new shows (nil while all is well). `isSetup` ones are quiet: "needs
     /// read:pullrequest", "not connected", "who am I?".
     @Published private(set) var status: SourceStatus?
@@ -43,10 +33,7 @@ final class ReviewStore: ObservableObject {
     /// The uuid of a pipeline run Pipelines already holds, for the steps and logs of a failed build.
     var pipelineUUID: ((PipelineRef) -> String?)?
 
-    /// Attention rows with news I have not looked at yet.
-    @Published private(set) var unseenCount = 0
-    /// Pull requests muted from their row's menu (by key): no row, no notification,
-    /// until they close.
+    /// Pull requests muted from their page's menu (by key): no notification until they close.
     @Published private(set) var muted: Set<String>
     @Published private(set) var notify = NotifyPrefs.load()
     /// Which session belongs to which of my pull requests, for the line under its row.
@@ -62,16 +49,10 @@ final class ReviewStore: ObservableObject {
 
     private var source: PullRequestSource?
     private var timer: Timer?
-    /// The last snapshot's pull requests, before muting.
+    /// The last snapshot's pull requests.
     private var all: [PullRequest] = []
-    /// News already looked at, as "key|part" (a review request, an approval count, the newest
-    /// comment, a build failure): a part not in here is unseen.
-    private var seenNews: Set<String>
-    /// The pointer is over the open notch: news counts as seen as it arrives.
-    private var looking = false
-    /// The rows on show while looking: their comments stop counting as new once the notch closes
-    /// (not at once, so a row does not vanish under the pointer).
-    private var shownWhileLooking: [String: PullRequest] = [:]
+    /// What the Pull requests page has on show.
+    private(set) var look = ReviewLook()
 
     /// Which pull-request news notifies (only while the screen is locked); Setup's checkboxes.
     struct NotifyPrefs: Equatable {
@@ -121,18 +102,14 @@ final class ReviewStore: ObservableObject {
         }
     }
 
-    /// Against a stub, the mute and seen lists live under keys of their own, so a test never
-    /// touches the real ones.
+    /// Against a stub, the mute list lives under a key of its own, so a test never touches the real one.
     private static var suffix: String { BitbucketConfig.isStubbed ? ".stub" : "" }
     private static var mutedKey: String { "prs.muted" + suffix }
-    private static var seenKey: String { "prs.seenNews" + suffix }
 
     init() {
         muted = Set(UserDefaults.standard.stringArray(forKey: Self.mutedKey) ?? [])
-        seenNews = Set(UserDefaults.standard.stringArray(forKey: Self.seenKey) ?? [])
         sessionLinks.onWatched = { [weak self] keys in self?.setWatched(keys) }
         autoReview.meUUID = { [weak self] in self?.me?.uuid }
-        waitingSink = autoReview.$ledger.sink { [weak self] ledger in self?.refreshAttention(ledger: ledger) }
         autoReview.onFinished = { [weak self] in self?.reviewFinished($0, $1, isNews: $2) }
         sessionLinks.feedback = { [weak self] pr, build, comments in
             await self?.feedback(for: pr, build: build, comments: comments) ?? PRFeedbackData()
@@ -159,7 +136,6 @@ final class ReviewStore: ObservableObject {
         toReview = BoardFixtures.toReview + more
         all = mine + toReview
         autoReview.injectLedgerForCheck(BoardFixtures.ledger)
-        refreshAttention()
         updatedAt = Date().timeIntervalSince1970 - 130
         refresh.updatedAt = updatedAt
     }
@@ -199,17 +175,12 @@ final class ReviewStore: ObservableObject {
         return await source.feedback(for: pr.id, wantBuild: build, comments: comments, runUUID: uuid)
     }
 
-    /// The notch opened: mine is read if older than a minute.
+    /// The notch opened: mine is read if older than a minute (its board tells of a failed build on one of them).
     func panelOpened() {
         if let source { Task { await source.refreshSoon() } }
-        // The review lists last read more than 5 minutes ago: one manual-style read (same cooldown and budget rule).
-        let now = Date().timeIntervalSince1970
-        if isOn, PRRefresh.readsOnOpen(now: now, oldestReview: reviewOldestAt, lastManual: refresh.lastRunAt) {
-            refreshNow(repoKey: nil)
-        }
     }
 
-    /// The Refresh button (and the notch opening): reads Mine and To review now, bypassing the
+    /// The Refresh button (and opening the page): reads Mine and To review now, bypassing the
     /// intervals; the lane budget decides whether that is every repository or Mine plus `repoKey`.
     func refreshNow(repoKey: String?) {
         guard let source, !refresh.refreshing, !refresh.coolingDown() else { return }
@@ -224,13 +195,6 @@ final class ReviewStore: ObservableObject {
     /// One of my pipelines is running (BuildStore knows): the review lists slow to every 20 min.
     func setMyPipelineRunning(_ running: Bool) {
         if let source { Task { await source.setMyPipelineRunning(running) } }
-    }
-
-    /// The rows were on screen: their comments so far stop counting as new.
-    func markSeen(_ prs: [PullRequest]) {
-        let keys = prs.filter { $0.newComments > 0 }.map(\.id)
-        guard !keys.isEmpty, let source else { return }
-        Task { await source.markSeen(keys) }
     }
 
     /// Setup's "Check Again".
@@ -266,7 +230,7 @@ final class ReviewStore: ObservableObject {
             let open = Set(prs.map(\.id))
             if !muted.isSubset(of: open) { setMuted(muted.intersection(open)) }
         }
-        refreshAttention()
+        look.note(all)
         if snapshot.status != status { status = snapshot.status }
         if snapshot.me != me { me = snapshot.me }
         if snapshot.mineFetchedAt != updatedAt { updatedAt = snapshot.mineFetchedAt }
@@ -295,70 +259,28 @@ final class ReviewStore: ObservableObject {
 
     // MARK: On screen
 
-    /// The rows to show (muted ones left out), the quiet count and the unseen news, from the last
-    /// snapshot. News that arrives while I look is seen there and then.
-    private func refreshAttention(ledger: ReviewLedger? = nil) {
-        let ledger = ledger ?? autoReview.ledger
-        let stages = ReviewStore.stages(all, ledger: ledger)
-        if stages != self.stages { self.stages = stages }
-        let attention = ReviewStore.attention(all, ledger: ledger).filter { !muted.contains($0.id) }
-        if attention != self.attention { self.attention = attention }
-        let ready = all.filter { $0.role == .reviewing && !muted.contains($0.id) && stages[$0.id]?.isReady == true }.count
-        if ready != waitingCount { waitingCount = ready }
-        let quiet = all.count - attention.count
-        if quiet != quietCount { quietCount = quiet }
-        if looking {
-            for pr in attention { shownWhileLooking[pr.id] = pr }
-            let parts = attention.flatMap(Self.newsParts)
-            if !Set(parts).isSubset(of: seenNews) { rememberSeen(parts) }
-        }
-        let unseen = attention.filter { !Set(Self.newsParts($0)).isSubset(of: seenNews) }.count
-        if unseen != unseenCount { unseenCount = unseen }
-    }
-
-    /// What counts as news on a row, each part once: a review request, who asked for changes, an
-    /// approval count, the newest comment by someone else, a failed build.
-    nonisolated static func newsParts(_ pr: PullRequest) -> [String] {
-        var parts: [String] = []
-        for need in pr.needs {
-            switch need {
-            case .reviewRequested: parts.append("review")
-            case .changesRequested: parts.append("changes:" + pr.changesRequestedBy.sorted().joined(separator: ","))
-            case .approved: parts.append("approved:\(pr.approvals)")
-            case .buildFailed: parts.append("build:" + (pr.build?.key ?? ""))
-            case .newComments: parts.append("comments:\(Int(pr.recentComments.map(\.createdAt).max() ?? 0))")
-            }
-        }
-        return parts.map { "\(pr.id)|\($0)" }
-    }
-
-    private func rememberSeen(_ parts: [String]) {
-        seenNews.formUnion(parts)
-        // Only what belongs to an open pull request is kept.
-        let open = Set(all.map(\.id))
-        if !open.isEmpty { seenNews = seenNews.filter { open.contains(String($0.split(separator: "|", maxSplits: 1).first ?? "")) } }
-        UserDefaults.standard.set(Array(seenNews).sorted(), forKey: Self.seenKey)
-    }
-
-    /// The pointer is over the open notch (true), or it closed or the pointer left a pinned one
-    /// (false). Looking makes the rows' news seen; when it ends, the comments they showed stop
-    /// counting as new.
+    /// The Pull requests page came on show (true) or went: the comments it showed then stop counting as new.
     func setLooking(_ looking: Bool) {
-        guard looking != self.looking else { return }
-        self.looking = looking
-        if looking {
-            refreshAttention()
-        } else if !shownWhileLooking.isEmpty {
-            markSeen(Array(shownWhileLooking.values))
-            shownWhileLooking = [:]
-        }
+        let seen = look.turn(looking)
+        look.note(all)
+        if !seen.isEmpty, let source { Task { await source.markSeen(seen) } }
     }
 
-    /// A row's "Mark seen": its news is seen and its comments are no longer new.
-    func markRowSeen(_ pr: PullRequest) {
-        rememberSeen(Self.newsParts(pr))
-        markSeen([pr])
-        refreshAttention()
+    /// The page shows its list, one pull request, or nothing any more (`ReviewLook`).
+    func shows(_ page: ReviewLook.Page?, by seat: UUID) {
+        look.shows(page, by: seat)
+        look.note(all)
+    }
+
+    /// A row of the page's list came on screen, or left it.
+    func sees(_ id: String, _ on: Bool) {
+        look.sees(id, on)
+        if on { look.note(all) }
+    }
+
+    /// A page with the review lists came on show: lists last read more than 5 minutes ago are read now.
+    func readIfOld() {
+        if isOn, PRRefresh.readsOnOpen(now: Date().timeIntervalSince1970, oldestReview: reviewOldestAt, lastManual: refresh.lastRunAt) { refreshNow(repoKey: nil) }
     }
 
     func isMuted(_ pr: PullRequest) -> Bool { muted.contains(pr.id) }
@@ -367,7 +289,6 @@ final class ReviewStore: ObservableObject {
         var next = muted
         if next.contains(pr.id) { next.remove(pr.id) } else { next.insert(pr.id) }
         setMuted(next)
-        refreshAttention()
     }
 
     private func setMuted(_ next: Set<String>) {
@@ -375,10 +296,9 @@ final class ReviewStore: ObservableObject {
         UserDefaults.standard.set(Array(next).sorted(), forKey: Self.mutedKey)
     }
 
-    /// A review or follow-up finished: the notch shows it, and the alert comes, locked or not, when it says something new
+    /// A review or follow-up finished: the alert comes, locked or not, when it says something new
     /// (muted pull requests and the Setup tick respected).
     private func reviewFinished(_ ref: PullRequestRef, _ record: ReviewRecord, isNews: Bool) {
-        refreshAttention()
         guard notify.reviewDone, !muted.contains(ref.key) else { return }
         guard isNews else { return Notifier.shared.note("review done \(ref.key): same result as before, not told") }
         let body = ReviewWaiting.notificationText(id: ref.id, repo: ref.repo, record: record, newReplies: autoReview.unseenReplies[ref.key] ?? 0)
@@ -403,46 +323,6 @@ final class ReviewStore: ObservableObject {
     }
 
     // MARK: Pure parts
-
-    /// Where each pull request I review stands (by key).
-    nonisolated static func stages(_ prs: [PullRequest], ledger: ReviewLedger) -> [String: PRStage] {
-        var out: [String: PRStage] = [:]
-        for pr in prs where pr.role == .reviewing {
-            out[pr.id] = PRStage.of(key: pr.ref.key, head: pr.head, decision: pr.decision, isDraft: pr.isDraft, ledger: ledger)
-        }
-        return out
-    }
-
-    /// Sort rank, lower first: ready for my decision, then mine that need something, then new
-    /// commits after my decision, reviewing or not started, posted, waiting on the author, approved by me.
-    nonisolated static func rank(_ pr: PullRequest, stage: PRStage?) -> Int {
-        if let stage {
-            switch stage {
-            case .ready: return 0
-            case .newCommits: return 20
-            case .reviewing: return 30
-            case .asked: return 31
-            default: return 40 + stage.order
-            }
-        }
-        return 10 + (pr.needs.first.flatMap { PRNeed.allCases.firstIndex(of: $0) } ?? PRNeed.allCases.count)
-    }
-
-    /// The pull requests in the order of action (rank, then newest update).
-    nonisolated static func sorted(_ prs: [PullRequest], stages: [String: PRStage]) -> [PullRequest] {
-        prs.sorted { (rank($0, stage: stages[$0.id]), -$0.updatedAt) < (rank($1, stage: stages[$1.id]), -$1.updatedAt) }
-    }
-
-    /// The rows that wait on me, in the order of action. Mine: what PRNeed says. One I review: only
-    /// when its stage waits on me (a review to give or decide, or new commits after my decision).
-    nonisolated static func attention(_ prs: [PullRequest], ledger: ReviewLedger) -> [PullRequest] {
-        let stages = stages(prs, ledger: ledger)
-        let waiting = prs.filter { pr in stages[pr.id].map(\.needsMe) ?? pr.needsSomething }
-        return sorted(waiting, stages: stages)
-    }
-
-    /// Everything I review, in the order of action (the PRs panel's To review list).
-    var toReviewSorted: [PullRequest] { Self.sorted(toReview, stages: stages) }
 
     /// A failed build on my pull request whose Pipelines run was already notified is dropped.
     nonisolated static func dropAlreadyNotified(_ events: [PREvent], pipelineNotified: ((PipelineRef) -> Bool)?) -> [PREvent] {
@@ -522,5 +402,39 @@ final class PRRefreshState: ObservableObject {
         if refreshing { return "Reading pull requests…" }
         if cooldown { return "Refreshed just now" }
         return "Read Mine and To review now"
+    }
+}
+
+/// Which new comments the Pull requests page has shown: on its list, those of the rows on screen; on one pull request's own
+/// page, that one's. They stop counting as new once the page is left, not at once, so nothing changes under the pointer.
+struct ReviewLook: Equatable {
+    enum Page: Equatable { case list, one(String) }
+    /// The Pull requests tab is in front, in a window that can be seen.
+    private(set) var isLooking = false
+    /// Nil until the page itself has said what it shows: a notification opens it on one pull request.
+    private(set) var page: Page?
+    /// Who said so: a page on its way out takes nothing from the one that came after it.
+    private var seat: UUID?
+    /// The list's rows on screen now: one in a folded list, or scrolled out of sight, is not.
+    private var rows: Set<String> = []
+    private(set) var shown: Set<String> = []
+
+    mutating func sees(_ id: String, _ on: Bool) { if on { rows.insert(id) } else { rows.remove(id) } }
+
+    mutating func shows(_ next: Page?, by who: UUID) {
+        if let next { page = next; seat = who } else if seat == who { page = nil; seat = nil }
+    }
+
+    mutating func note(_ prs: [PullRequest]) {
+        guard isLooking, let page else { return }
+        for pr in prs where pr.newComments > 0 && (page == .one(pr.id) || page == .list && rows.contains(pr.id)) { shown.insert(pr.id) }
+    }
+
+    /// The ones to count as seen, when the page is left.
+    mutating func turn(_ on: Bool) -> [String] {
+        guard on != isLooking else { return [] }
+        isLooking = on
+        defer { shown = [] }
+        return shown.sorted()
     }
 }

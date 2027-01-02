@@ -5,9 +5,9 @@ import NotchCore
 // what it hands out. A chat over midnight, chats begun days ago, their subagents, removed worktrees, deleted transcripts.
 @MainActor
 enum UsageScanCheck {
-    /// The folder is outside /tmp, which is never taken for a repository.
+    /// The folder is outside every temporary one, which are never taken for a repository.
     static func run(_ expect: (Bool, String) -> Void) {
-        let fm = FileManager.default, base = "/private/var/tmp/ai-notch-usage-\(getpid())", home = base + "/home", code = base + "/code"
+        let fm = FileManager.default, base = "/Users/Shared/ai-notch-usage-\(getpid())", home = base + "/home", code = base + "/code"
         defer { try? fm.removeItem(atPath: base) }
         let now = Date().timeIntervalSince1970, midnight = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         let yesterday = UsageScanner.day(of: midnight - 300)
@@ -47,7 +47,7 @@ enum UsageScanCheck {
         let ledger = URL(fileURLWithPath: base + "/ledger.json")
         /// Each scan is by a scanner of its own, so it starts from the ledger as written.
         func scan() -> (usage: UsageSnapshot, page: UsagePageState, tokens: UsagePageState) {
-            let usage = UsageScanner(ledger: ledger, home: URL(fileURLWithPath: home), prices: PriceBook(rates: ["m": .init(prices: ["output": 0.001])])) { _ in }.scanForCheck()
+            let usage = UsageScanner(ledger: ledger, home: URL(fileURLWithPath: home), folders: [], prices: PriceBook(rates: ["m": .init(prices: ["output": 0.001])])) { _ in }.scanForCheck()
             return (usage, .make(.init(usage: usage, names: ["codex-th1": "A Codex chat"], now: now)), .make(.init(usage: usage, measure: .tokens, now: now)))
         }
         func adds(_ s: UsagePageState, _ what: String) {
@@ -62,7 +62,7 @@ enum UsageScanCheck {
         func counts(_ s: UsagePageState, _ what: String) {
             let sum = { (rows: [UsagePageState.Row]) in rows.reduce(0) { $0 + ($1.amount ?? 0) } }
             expect(same(s.today, 26_000) && same(sum(s.chats), 26_000), "\(what): the chats' tokens add up to today, \(s.today)")
-            expect(same(s.chart.total, 70_000) && same(sum(s.tools), 70_000) && same(sum(s.models), 70_000) && same(s.ever, 70_000), "\(what): the tokens by tool and by model add up to the total, \(s.chart.total)")
+            expect(same(s.chart.total, 70_000) && same(sum(s.tools), 70_000) && same(sum(s.models) + sum(s.tools.filter(\.parts.isEmpty)), 70_000) && same(s.ever, 70_000), "\(what): the tokens by tool and by model, with the deleted chats', add up to the total, \(s.chart.total)")
             expect(same(s.repositories.rows.reduce(0) { $0 + $1.amount }, 69_000) && same(s.repositories.rows.first?.amount, 66_000) && s.repositories.rows.allSatisfy { r in same(r.copies.reduce(0) { $0 + $1.amount }, r.amount) }, "\(what): and by repository and working copy")
         }
         func row(_ s: UsagePageState, _ id: String) -> Double? { s.chats.first { $0.id == id }?.amount }

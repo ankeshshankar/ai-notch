@@ -46,6 +46,8 @@ enum LidAwakePlan {
         case managedElsewhere
         /// The helper was asked and could not hold the flag.
         case helperFailed
+        /// It should hold the Mac awake and cannot.
+        var isTrouble: Bool { switch self { case .batteryLow, .hot, .managedElsewhere, .helperFailed: true; default: false } }
     }
 
     /// What the plan remembers between calls, for the hysteresis.
@@ -201,7 +203,7 @@ final class LidAwake: ObservableObject {
         evaluate(now: now)
     }
 
-    /// The setting changed (Setup or the Machine panel).
+    /// The setting changed (Setup or the Machine page).
     func settingChanged() { evaluate(now: Date().timeIntervalSince1970) }
 
     /// Someone is working now: seen within the last 15 s (the grace covers longer gaps).

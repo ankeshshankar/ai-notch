@@ -89,7 +89,7 @@ private struct BranchMapFace: View {
     var body: some View {
         let run = model.run ?? BranchRun([])
         let t = model.at, scale = BranchLayout.Scale(start: model.start, now: max(t, model.start + 60), left: left, edge: max(left + 200, size.width - names))
-        let layout = BranchLayout(run, scale: scale, sides: model.sides, all: model.all, selected: model.selected, top: 34, bottom: 30, room: room, tightest: size.height < 340 && !model.all ? BranchLayout.tightestShort : BranchLayout.tightest, words: BranchMap.words)
+        let layout = BranchLayout(run, scale: scale, sides: model.sides, all: model.all, selected: model.selected, top: 34, bottom: 30, room: room, tightest: size.height < 340 && !model.all ? BranchLayout.tightestShort : BranchLayout.tightest, last: ease.words, words: BranchMap.words)
         let rows = rows(layout, run, t), end = model.isLive && model.isGoing ? "Now" : BranchRun.clock(model.at)
         let draw = BranchDrawing(run: run, layout: layout, scale: scale, at: t, y: heights(layout, run), lit: lit(run, t), sides: model.sides, telling: Set(model.pills.filter { $0.said != nil }.map(\.agent)), cut: cut)
         VStack(spacing: 0) {
@@ -134,6 +134,7 @@ private struct BranchMapFace: View {
         .onChange(of: model.filter) { if model.filter != nil { focused = true }; if let kind = model.filter { bring(counted(kind, run, t), layout, run) } }
         .onChange(of: model.selected) { if let id = model.selected { focused = true; bring([id], layout, run) } }
         .onChange(of: layout.y, initial: true) { ease.go(layout.y, parent: { run.agents[$0]?.parent }, still: reduce) }
+        .onChange(of: layout.labels, initial: true) { ease.stand(layout.labels, still: reduce) }
         .focusable().focused($focused).focusEffectDisabled()
         .modifier(KeyRing(isOn: focused, shape: RoundedRectangle(cornerRadius: 9, style: .continuous).inset(by: 1), width: 2))
         .onMoveCommand { move($0, draw) }
@@ -254,14 +255,13 @@ private struct BranchMapFace: View {
     /// One that is over, on a line of its own: its name and what it brought back, along the line.
     @ViewBuilder private func over(_ id: String, _ draw: BranchDrawing) -> some View {
         if let a = draw.run.agents[id], let y = draw.y[id], let place = draw.layout.labels[id], draw.scale.x(a.to ?? 0) + 40 > draw.scale.left {
-            // A helper's line that goes through the words leaves only the name.
-            let isCrossed = draw.run.kids(of: id, at: draw.at).contains { kid in draw.layout.y[kid].map { ($0 < draw.layout.y[id] ?? 0) == draw.isUp(id) } ?? false && draw.path(kid).from < place.x + place.width - 6 }
-            let room = isCrossed ? 0 : place.width - Double(DKFit.width(a.name, .cardName)) - 8
+            // Where a line goes through the words all the same, only the name stands over it.
+            let room = place.isFree ? place.width - Double(DKFit.width(a.name, .cardName)) - 8 : 0, x = place.home + (ease.along[id] ?? place.along)
             Button { pick(id) } label: {
                 HStack(spacing: 8) {
                     Text(AgentsText.fit(a.name, place.width, DKType.cardName.size, .medium)).font(.dk(.cardName)).foregroundStyle(PageInk.strong).lineLimit(1).layoutPriority(1)
                     // All of it, or room for a word or two at least; else the name alone.
-                    if room > 62 || !isCrossed && room >= Double(DKFit.width(a.resultWords, .laneTime)) { Text(a.resultWords).font(.dk(.laneTime)).foregroundStyle(a.outcome == .failed ? PageInk.bad : PageInk.quiet).lineLimit(1).truncationMode(.tail) }
+                    if room > 62 || place.isFree && room >= Double(DKFit.width(a.resultWords, .laneTime)) { Text(a.resultWords).font(.dk(.laneTime)).foregroundStyle(a.outcome == .failed ? PageInk.bad : PageInk.quiet).lineLimit(1).truncationMode(.tail) }
                 }
                 // Lines that pass behind the words do not cross them out.
                 .background(BranchInk.ground.opacity(0.78), in: .rect(cornerRadius: 5, style: .continuous).inset(by: -2))
@@ -270,7 +270,7 @@ private struct BranchMapFace: View {
             .buttonStyle(.plain).help("\(a.name)\n\(a.resultWords)")
             .accessibilityLabel("\(a.name), \(BranchMap.spoken(draw.run.state(of: id, at: draw.at)))")
             .accessibilityAddTraits(model.selected == id ? .isSelected : [])
-            .opacity(draw.dim(id)).modifier(BranchRowFade(half: 9)).position(x: place.x + place.width / 2, y: draw.isUp(id) ? y - 27 : y + 14)
+            .opacity(draw.dim(id)).modifier(BranchRowFade(half: 9)).position(x: x + place.width / 2, y: BranchLayout.words(y, isUp: draw.isUp(id)))
         }
     }
 
@@ -582,17 +582,8 @@ struct BranchDrawing: Equatable {
         return Array(stride(from: first, through: scale.now, by: step))
     }
 
-    /// A line's own part: where it leaves its parent, runs flat, and, once over, is back.
-    struct Reach { var from: Double, flat: Double, end: Double, back: Double }
-    func path(_ id: String) -> Reach {
-        guard let a = run.agents[id] else { return .init(from: 0, flat: 0, end: 0, back: 0) }
-        var from = scale.x(a.from)
-        // One begun right after its starter leaves where that line is flat, not beside its curve.
-        if let p = parent(id), p != BranchRun.chat { from = max(from, min(path(p).flat, scale.edge - 24)) }
-        if run.isLive(id, at: at) { let flat = min(from + look.curve, scale.edge); return .init(from: from, flat: flat, end: scale.edge, back: scale.edge) }
-        let back = min(max(scale.x(a.to ?? at), from + 30) + 36, scale.edge - 22), end = max(back - 36, from + (back - from) * 0.5)
-        return .init(from: from, flat: min(from + 46, end), end: end, back: back)
-    }
+    /// A line's own part: the layout keeps the words out of its way by the same numbers.
+    func path(_ id: String) -> BranchLayout.Reach { layout.reach(id, run, scale: scale, at: at, curve: look.curve) }
 
     static func color(_ kind: BranchState.Kind) -> Color {
         switch kind {

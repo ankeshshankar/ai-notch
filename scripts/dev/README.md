@@ -7,7 +7,7 @@
   (`screencapture -x -R x,y,w,h out.png`); kill it afterwards. With the panel 470 wide, its window
   top is at `screen.midY + 300` (AppKit), i.e. y ≈ 284 on a 1169-tall screen.
 - `AINotch --preview --collapsed` — the closed notch in the same place.
-- `AINotch --preview --notch-state <name>` with `open-agents`, `open-agents-heavy-reviewing`, `open-agents-heavy-reviewing-folded`, `open-agents-heavy-expanded`, `open-agents-idle`, `open-agents-idle-open` (running sessions with live subagent lines, the "Idle · N" line): the Agents page on made-up sessions.
+- `AINotch --preview --sky 14:00` — the open notch with the window as at that time.
 - `AINotch --preview --studio-scene <agents>[,<name>…]` — the notch's room on made-up data, with 0 to 11 agents and these
   things that need you, in order: `approval`, `question`, `several`, `many`, `form`, `edit`, `plan`, `long`, `long-edit`,
   `long-plan`, `chat`, `failure`, `handed`, `copied`, `stopped`, `deploy`, `production`, `stuck`, `stucks`, `reminder`, `merge`. For example
@@ -18,19 +18,18 @@
   second of a 960x540 desktop with nothing behind it, and `marks.json` with the time and place of every click. Made-up data, no window on screen.
 - `AINotch --studio-bench` — opens, closes, turns back half way, answers and lets the next one come, with 8 made-up agents (about a minute, on
   screen, silent): the frames that came late, the graphics chip's and the main thread's time per frame. `--closed` counts frames and CPU
-  while it is closed and quiet, then closed and working. `--answers` clicks and types through every kind of answer; `--ways` walks every other way in
-  and out: the pages, the menu, the things of the room, the keys. The last two exit 1 when something is wrong.
-- `AINotch --notch-selfcheck` — the notch's rules: what counts as "needs you", paging, Hide, a tap acting on the item on screen, the allow and deny shortcuts, what an agent is said to do; and one made-up day on which the closed notch, the opened notch, its Agents page and Today must say the same number.
+  while it is closed and quiet, then closed and working. `--answers [folder]` clicks and types through every kind of answer; `--ways [folder]` walks every other way in
+  and out: the menu, the VPN page, the keys, and each thing in the room with the dashboard page it opens (the folder gets a picture of the menu and of
+  the VPN page). The last two exit 1 when something is wrong.
+- `AINotch --notch-selfcheck` — the notch's rules: what counts as "needs you", paging, Hide, a tap acting on the item on screen, the allow and deny shortcuts, what an agent is said to do; and one made-up day on which the closed notch, the opened notch and Today must say the same number.
 - `AINotch --studio-selfcheck` — the notch's room, by hand-stepped clock and off screen: each kind of thing with its buttons, the same character for the same chat, the closed notch in every state and that it asks for no frames while it rests, the plan limit, opening turned back half way without a jump, no text cut and no button moved at texts from 1 to 3000 letters.
-- `cat ~/.claude/notch/opens.json` — how often each notch panel and dashboard page was opened, per day (180 days kept, numbers and fixed names only, never sent anywhere). Totals: `jq '[.[] | to_entries[]] | group_by(.key) | map({(.[0].key): (map(.value) | add)}) | add' ~/.claude/notch/opens.json`. A dev run counts only in its own `CLAUDE_NOTCH_SESSIONS` folder.
+- `cat ~/.claude/notch/opens.json` — how often the notch's VPN page and each dashboard page was opened, per day (180 days kept, numbers and fixed names only, never sent anywhere). Totals: `jq '[.[] | to_entries[]] | group_by(.key) | map({(.[0].key): (map(.value) | add)}) | add' ~/.claude/notch/opens.json`. A dev run counts only in its own `CLAUDE_NOTCH_SESSIONS` folder.
 - `AINotch --reminders-check` — Remind me, on a made-up store: set, change, remove, due, after sleep, a restart, a pull request merged first, no answer from Bitbucket, and a click on Done that must not open the row. It never writes the app's own reminders.
 - `AINotch --stop-watch-check` — the alerts for agents that stand still, on made-up logs: told once per stop, together within a minute, Not now, a restart, a question's time, the Mac asleep, off in Setup. `--stop-watch-bench` prints what watching costs with this Mac's chats (times and counts only).
 - A live prompt test must run in one shell: a fake session gets this chat's process id, and a new shell of the same chat reads as "the approved command started", which withdraws the prompt.
-- `AINotch --preview --hover` — the closed notch in the same place that opens on hover, closes when the
-  pointer leaves and stays open when pinned, like the real notch: for testing the pin and
-  click-through without touching the real one. Its pin is the bare binary's own default
-  (`defaults read AINotch notch.pinned`), not the installed app's. With `--debug`, each pointer
-  tick prints `expanded`, `pinned`, `looking`, `fullScreen` and `key`.
+- `AINotch --preview --hover` — the closed notch in the same place that opens on hover and closes when the
+  pointer leaves, like the real notch: for testing hover and click-through without touching the real one.
+  With `--debug`, each pointer tick prints `expanded`, `looking` and `key`.
 - `<sessions>/preview-builds.json` (with `--preview`) — fixture EAS builds and Bitbucket runs in
   the sources' own JSON shapes (see `BuildFixtures.swift`); a key ending in `Ago` is seconds before
   now. Each source the file leaves out runs for real (when `builds.json` sets it up).
@@ -77,9 +76,9 @@
   listing the stub's repositories>`. Against a stub the muted and seen lists use keys of their
   own (`prs.muted.stub`, `prs.seenNews.stub`).
 - `AINotch --release-board-selfcheck` — the release board: key save and read back through a throwaway Keychain item (a key with a space or quote is refused), re-run and roll back as dry runs (what would be sent, and the confirm text), the config defaults.
-- `AINotch --release-board-preview` — the release board alone on the mockup's sample data, opened at once (`--theme light|dark`, `--ask rollback|rerun` opens a confirm sheet, `--query text` searches); the window number and frame go to stderr as `board-window`. Actions are dry runs and the Keychain is refused.
+- `AINotch --release-board-preview` — the release board alone on the mockup's sample data, opened at once (`--theme light|dark`, `--ask rollback|rerun` opens a confirm sheet, `--query text` searches); the window number and frame go to stderr as `board-window`. `--behind` keeps it under every window and never takes the focus; `screencapture -x -o -l<number>` takes its picture there. Actions are dry runs and the Keychain is refused.
 - `AINotch --keychain-selfcheck` — the keychain gate: every accessor refuses and none reaches the Keychain when blocked. Dev copies never touch the Keychain: only the signed, installed app (identifier + Apple team signature, run from a `.app`) is allowed (`KeychainGate`); `CLAUDE_NOTCH_NO_KEYCHAIN=1` forces it off. Self-checks with a throwaway Keychain item print "skipped: dev build".
-- `AINotch --preview --panel <Agents|Usage|Code|Board|"Pull requests"|Production|"Background tasks"|Machine|VPN>` opens a panel for a look.
+- `AINotch --preview --panel VPN` opens the notch on its VPN page for a look.
 - `AINotch --perf-selfcheck` — the speed work: the shared process table, the usage ledger's write gap, `notch.log` rotation (1 MB, one previous file `notch.log.1`).
 - `CLAUDE_NOTCH_LATENCY_LOG=1` (stderr line per change of the session list, in ms) and `CLAUDE_NOTCH_POLL_ONLY=1` (no folder watch, 0.5 s tick: the old behaviour) time a hook event against the list; see `--preview` with `CLAUDE_NOTCH_SESSIONS`.
 - `AINotch --day-history-selfcheck` — each chat's day on made-up logs and transcripts: requests, steps, waits, refused
@@ -87,9 +86,19 @@
   title. `AINotch --day-history-bench [days back]` reads this Mac's own transcripts and prints counts and times only.
 - `AINotch --commands-bench <chat.jsonl> | --recent [hours]` — reads whole chat logs for their background tasks, as the app
   does once after a start, and prints sizes, times, memory and counts only.
+- `AINotch --commands-tasks --times 20` — what one scan for background tasks costs with this Mac's chats: counts and times only.
 - `python3 scripts/dev/test-question.py [hook] [older hook]` — a question answered by a stand-in app on its own socket: what the hook tells the app about each option, and that Claude Code gets its own input back plus the label picked; with an older hook too, both must print the same bytes.
 - `python3 scripts/dev/test-day-history.py` — the same log written by the built hook for Claude Code, Cursor and Codex
   events, 24 at once included, in a temp folder.
+- `python3 scripts/dev/test-own-chats.py [debug|release]` — who started a chat, and runs whose process is gone: stand-ins at
+  the paths the real agents have (VS Code, a terminal, the Cursor app, `claude -p`, the Agent SDK, Cursor's and Codex's
+  command lines) run the built hook in a temp home; `AINotch --own-chats-selfcheck` then says what the store, Today and
+  Agents make of them. A permission asked by a run, a killed process, a reused pid and an old file are in it; so are Codex's
+  long-lived service, also when it has a chat again that you went on with elsewhere, a run that is resumed by hand, a closed chat in the day's log and a Cursor that quits in mid-turn. Agent
+  Factory's service runs Claude Code, Codex and Cursor in an app, out of a build and installed, with its word, without and with an unknown one.
+  Also runs in tmux, in a group of their own and out of the Cursor app's chats, each beside one that was typed (in a zsh and a fish there, also in a window that a chat opened), and runs gone on with in
+  Claude Code's background.
+  An absolute folder instead of `release` tests the build in there.
 
 - `AINotch --awake-selfcheck` — when the Mac is kept awake (grace, battery, setting) on made-up
   inputs, then a real power assertion made, found in the system's list by name and released
@@ -99,31 +108,42 @@
   events (full and compact rows, not-charged and free-credit kinds, a repeated request, a page
   that is not the documented shape), then the ledger: totals per day and model, no double count
   on a re-read or a catch-up, a request that grew replacing its earlier reading, and the sign-in
-  cookie's shape; no network, exits 1 on any failure. The app polls the real dashboard only from
+  cookie's shape; then reading by API key, with 400 made-up histories that break off at random places in every known way: each
+  must end complete with nothing counted twice; no network, exits 1 on any failure. The app polls the real dashboard only from
   the running app (`UsageScanner`); `--scan-usage` reads the ledger's saved Cursor totals only.
-- `AINotch --board-selfcheck` — the Board's sorting on made-up sessions and pull requests: which
-  group each lands in (a waiting session whose PR is ready, a PR with no session, a session with
-  no PR, a draft, two sessions on one PR), and the status line; exits 1 on any failure.
-  `AINotch --preview --board` opens the preview with the Board open; add `--board-fixtures` to
-  show sample pull requests linked to sessions named `alpha` to `epsilon` (make them with the hook
-  as `scripts/dev/ci-screenshots.sh` does) instead of the real ones. Set
+- `python3 test-cursor-usage.py [<AINotch>] [<copy of a ledger>]` — Cursor's usage by API key against `cursor-stub.py`, in a made-up home whose saved sign-in cannot be read: only requests after the newest one in the ledger are added and nothing before it changes, also with another account's key; a reading that breaks off at any page in any way (no connection, an error, a limit, a page that is empty, short or repeated, the app killed, the key changed) goes on later and ends complete; a bad key adds nothing; the wait after errors grows; one copy of the ledger is kept. About two minutes; exits 1 on any failure. It works on copies only.
+- `AINotch --cursor-usage-run <copy of a ledger> [--polls <n>] [--minute <seconds>] [--key-changed] [--key-changes-in <seconds>]` — reads Cursor's usage into that copy as the app does, and prints what changed in it; it refuses the app's own ledger. `--minute` makes the waits shorter, `--key-changed` starts as after a new key in Setup, `--key-changes-in` changes it while a page is read. `AINotch --cursor-events-check <copy of a ledger> <yyyy-MM-dd> <yyyy-MM-dd>` — reads those days again with the API key and prints, by day and model, whether tokens, cost and requests are those of the ledger; numbers only, and it writes nothing. The app itself does not make this comparison. With the real key both work only from the installed app, which alone may read the Keychain.
+- `AINotch --limits-check [claude|codex|cursor][=<folder>] …` — asks each account once, exactly as the app does, and prints its plan and limits; no e-mail and no id. `wait` between two of them holds until a line comes in. It writes nothing. `CLAUDE_NOTCH_NO_PROBE=1` keeps an app, a preview or a check from asking anyone.
+- `AINotch --limit-alerts-check` — the limit alerts through the real account store, on made-up accounts in a folder and settings of its own: the first start after an update, the status line, each tool's answer, a chat's log, the next start, the switch and a try that failed; then the app's own store, connected as the app connects it. What would be sent is collected, never sent, and nobody is asked; exits 1 on any failure. What is told when is unit-tested (`LimitMarksTests`).
+- `AINotch --codex-hooks-check` — what Codex says about AI Notch's hooks: connected, waiting for approval, not connected, could not ask.
+- `python3 test-codex-limits.py [<AINotch>]` — Codex's limits and sign-in against a made-up `codex` in a made-up home: its two answers in both orders, signed in, signed out, refused, with an API key, never answering, and too slow to say its version; and that no process is left. About a minute and a half; exits 1 on any failure.
+- `python3 test-cursor-limits.py [<AINotch>]` — Cursor's limits by API key against `cursor-stub.py` (a made-up key, a bad key, a redirect, an error, a slow answer, a token that ran out, a plan without a percentage), and that no key or token is in any output; exits 1 on any failure. `CLAUDE_NOTCH_CURSOR_API=http://127.0.0.1:<port>` is the stub's address, `CLAUDE_NOTCH_CURSOR_KEY=<made-up>` (or the path of a file with one) its key, read only with the stub's address set.
+- Accounts beside `limits.json`: `accounts.json` (the folders added in Setup) and `account-limits.json` (the last reading of each). Both follow `CLAUDE_NOTCH_SESSIONS` (they are in its parent folder), so a preview with made-up accounts needs only that variable.
+- `AINotch --board-selfcheck` — the counts every list of pull requests shares, on made-up sessions and pull requests; exits 1 on
+  any failure. `AINotch --preview --board-fixtures` shows its sample pull requests, linked to sessions named `alpha` to `epsilon`
+  (make them with the hook as `scripts/dev/ci-screenshots.sh` does), instead of the real ones. Set
   `CLAUDE_NOTCH_BUILDS_CONFIG` to a file holding `{}` to keep the preview off Datadog's Keychain item.
 - `AINotch --dashboard-kit-check` — the dashboard kit's rules: words drawn whole or not at all, source states, text contrast in every appearance.
 - `AINotch --dashboard-render kit <out.png> [--light] [--contrast] [--size 1320x860]` — every part of the kit in one picture, drawn in a window that never comes on the screen. `--contrast` draws the Increase Contrast colours. Pages add their own names (`DashRender.pages`).
   `production [--state healthy|alert|sudden|look|quiet|missing|reading|failed|empty|many] [--range 7d|30d] [--query words] [--aimed m118] [--over 47|release|Servers]` is the Production page on made-up answers (`--over`: the hover card of a bar, the release or a floor).
-  `usage [--state normal|now|close|near|gone|early|old|missing|reading|counting|empty|many] [--range 30d|year] [--query words] [--over week|five|spending|3|chat:c1] [--measure tokens] [--more]` is the Usage page on made-up usage (`--over`: the hover card of a band, a house or a chat; `--measure tokens`: the switch on Tokens; `--more`: its card with hours and totals).
+  `usage [--state normal|now|close|near|gone|early|old|missing|reading|counting|empty|many|live|key|two|five|six|stale|failed|model|real|out|side|signedout|aged|first] [--range 30d|year] [--query words] [--over week|five|spending|3|chat:c1|bar:<row>.<bar>] [--measure tokens] [--tool Codex] [--open chats,runs,repositories,models:Codex] [--more]` is the Usage page on made-up usage (`key` to `first`: made-up accounts — Cursor without a key, Codex too, five, six, old readings, failures, a model's own limit that is low, three accounts of which Cursor's use is not read, one running out, one limit beside the longest that is low, one signed out, one old reading, one read for the first time; `--over`: the hover card of a bar (`bar:1.0` is the second row's wide one), a house or a chat; `--measure tokens`: the switch on Tokens; `--tool`: one tool alone; `--open`: lists and rows that were opened; `--more`: its card with hours and totals).
   `--real` draws it on this Mac's own transcripts instead and prints the totals: give it `CLAUDE_NOTCH_LEDGER=<file>` and a
-  `CFFIXED_USER_HOME=<folder>` that holds links to `.claude/projects`, `.claude/notch/limits.json` and `.codex` only, so Cursor is not asked.
+  `CFFIXED_USER_HOME=<folder>` that holds links to `.claude/projects` and `.codex`, and copies of `.claude/notch/limits.json` and of the last days of
+  `.claude/notch/history` (which chats no person started), so Cursor is not asked. In a copied ledger the files must be named under that folder, as macOS spells it (`/tmp/…`, not `/private/tmp/…`), or all of them count as deleted chats.
   `prs [--state normal|empty|many|twelve|sixty|calm|long|one|reading|failed|unread|old|off|files] [--query words] [--over id]` is the Pull requests page on made-up data; `--over` is the pull request under the pointer.
   `pull-request [--state failed|passed|running|reviewing|long|not-reviewed|new-commits|out-of-date|elsewhere|stopped|no-pipeline|unread|files|commits|reviewers|branch|report|menu|confirm|mine-…]` is a pull request's own page.
   `issues [--state normal|empty|many|long|one|reading|failed|unread|old|ended|endedempty|refused|off|changed|waiting|notes|crowd|taken|clear] [--query words] [--picked id] [--over id]` is the Issues page: `--picked` is the letter that was clicked, `--over` the one under the pointer.
+  `tasks [--state normal|one|many|long|first|empty|ended|off] [--filter all|running|failed|ended] [--sort active|longest|memory] [--query words] [--over chat|row:id] [--ask id]` is the Tasks page (`many`: forty chats with ten tasks each; `--ask`: a Stop that waits for its second click).
+  `code [--state normal|reading|empty|first|nogit|quiet] [--query words] [--over days back]` is the Code page.
+  `machine [--state normal|warning|full|idle|empty|first|small|long|reading|failed|off] [--query words] [--over time:0.4|part:used|row:id] [--armed id]` is the Machine page (`--over`: a time on the water, a part of the house or a process; `--armed`: a button that waits for its second click).
+- `AINotch --tasks-page-check`, `--code-page-check`, `--machine-page-check` — those three pages: groups, filters, orders, search and sums on made-up data, each number the same as its store's, every state laid out at several sizes, and a window used with clicks, the pointer, the keys and VoiceOver's names. Nothing real is stopped or closed. Under a minute each; exits 1 on any failure.
 - `AINotch --agents-page-check` — the Agents page: its three times, helpers, counts, whole words, changed files from a made-up transcript, and a click that reaches a hook through the approval centre (own socket, no window).
 - `AINotch --dashboard-render agents <out.png>` — that page with made-up agents: `[--count 0|8|15] [--ask bash|long|edit|question|form|plan|window|three|none] [--long] [--open] [--picked a7] [--hover a3] [--filter finished] [--query text] [--source reading|failed|off]`; `agents-changes` draws its two popovers.
-- `AINotch --pages-bench production|usage [--shots <folder>] [--drawn] [--size 980x620] [--light]` — one of the two picture pages with made-up data in a real window for about 25 seconds, over what is on the screen: it changes range, state and search, points, presses and uses the keys, and prints the main thread's time in each frame (own processor time and by the clock). `--shots` takes pictures of its own window half way instead. `--drawn` names the layers that are drawn again and again. The real pointer and the front app are left alone. Measure with a release build.
+- `AINotch --pages-bench production|usage [--shots <folder> | --film <file.mov>] [--state <name>] [--drawn] [--size 980x620] [--light]` — one of the two picture pages with made-up data in a real window for about 25 seconds, over what is on the screen: it changes range, state and search, points, presses and uses the keys, and prints the main thread's time in each frame (own processor time and by the clock). `--shots` takes pictures of its own window half way instead. `--film` records Usage opening from Production three times, and nothing else. `--state` picks the Usage page's made-up state (`real`, `six`, …). `--drawn` names the layers that are drawn again and again. The real pointer and the front app are left alone. Measure with a release build.
 - `AINotch --pages-live-check [--size 980x620] [--tree]` — Agents, Branches, Pull requests and a pull request's own page in the whole window frame on made-up data, used as a person does: clicks on houses, parcels, rows, counts and buttons, double clicks, arrows, Return, Escape and ⌘[, and what VoiceOver is told (`--tree` prints it all). About two minutes. The window is on the screen but not to be seen, lets every click through and never takes the focus.
-- `AINotch --pages-live-bench [agents|branches|chats|pull-requests|own-page] [--size 980x620] [--light] [--drawn]` — the same pages in such a window, for each thing pointed at, opened, scrolled, searched and played: how long the main thread worked in each turn and on what (`Kit/DashTurns.swift`), and the processor at rest. Measure with a release build.
+- `AINotch --pages-live-bench [agents|branches|chats|pull-requests|own-page|tasks] [--size 980x620] [--light] [--drawn]` — the same pages in such a window, for each thing pointed at, opened, scrolled, searched and played: how long the main thread worked in each turn and on what (`Kit/DashTurns.swift`), and the processor at rest. Measure with a release build.
 - `AINotch --band-live` — the street picture of those pages (`Dashboard/Band/`): the time for one picture while everything moves, and how many are drawn at rest, after a change, with two agents at work and with the window away. Shows a small window for half a minute.
-- `AINotch --branches-page-check` — the Agents page's Branches view: 0, 1, 17 and 40 agents at every width with no overlap, the replay, the reader on logs written for it (only new parts are read), questions rebuilt from the hook's day log, costs that agree with the Usage page, 2, 4 and 6 chats in lanes, and the live view (a step within a second, nothing read while hidden, only the chat that changed is read, an answer through the approval centre). Own socket, no window.
+- `AINotch --branches-page-check` — the Agents page's Branches view: 0, 1, 17 and 40 agents at every width with no overlap, the names along the lines at 1658x935 and 980x620 with many agents and long names, the replay, the reader on logs written for it (only new parts are read), questions rebuilt from the hook's day log, costs that agree with the Usage page, 2, 4 and 6 chats in lanes, and the live view (a step within a second, nothing read while hidden, only the chat that changed is read, an answer through the approval centre). The names move only when a line comes in their way, and glide there. Own socket; its windows are on the screen but not to be seen. About a minute.
 - `AINotch --dashboard-render branches <out.png>` — that view with a made-up run: `[--count 0|1|17|40] [--at <minutes from its start>] [--selected screen] [--filter you|stuck|working|done] [--all] [--near] [--play <seconds of a replay>] [--tip pay] [--marks] [--no-cost|--part-cost] [--long] [--no-prompt] [--none]`, `[--chats 2...6 [--open s-two]]` for several chats together, or `[--real <chat id>]` for a chat of this Mac; `branches-answer` draws its Answer card.
 - `AINotch --branches-live <chat id>[,<chat id>...] [--seconds 60] [--size WxH] [--light] [--frames <folder>] [--screen] [--time]` — that view on one of this Mac's chats, or several together, while they work, read only, with its share of a core, then hidden. `--frames` saves a picture 12 times a second for a video; `--screen` shows the window without taking the keyboard; `--time` tells how long each step took from its line in the log to the screen.
 - `branches-replay.py <empty folder> <chat log>.jsonl@<UTC time> [more ...]` — plays recorded chats again as if they were at work now, for `CLAUDE_NOTCH_SESSIONS=<folder>/sessions AINotch --branches-live t-replay-1,t-replay-2`. The folder then holds chat text: delete it.
@@ -132,8 +152,9 @@
 - `AINotch --dashboard-render releases <out.png>` — that page with a made-up release: `[--state next|sending|arriving|sent|old|waiting|failed|outage|long|none|reading|broken|off] [--query text]`; `outage` has the line with Expo's and Bitbucket's trouble. `--pick` is what is opened and `--over` what is under the pointer: `change:3`, `step:builds|uploads|deploy-dev|deploy-stage|deploy-production`, or `dev:0`, `stage:1`, `production:2` (backend, iPhone app, Android app).
 - `AINotch --releases-bench [--small] [--each] [--drawn]` — the Releases page on made-up data in a window in front for about fifteen seconds (no click, no focus): prints how long the main thread took for each thing pointed at, opened and read anew, and the processor at rest; `--each` names every opening, `--drawn` the layers that were drawn most (both benches; how to read them: `Kit/DashTurns.swift`).
 - `AINotch --production-check` — the Production page: healthy only when the monitors were read, one monitor number, the alert line only from a monitor's own limit, releases and past alerts of the range, sign-in steps that never grow, and each state laid out at three sizes; exits 1 on any failure.
-- `AINotch --usage-check` — the Usage page: the limit's forecast and when it makes none, bars, tools, models, repositories, working copies and chats that add up to their totals in money and in tokens, the real scanner on made-up transcripts (a chat over midnight, subagents of older chats, a removed worktree, deleted transcripts, a rebuild; a reply copied into other transcripts, counted once), nothing unknown shown as $0, and each state laid out at three sizes in both; exits 1 on any failure.
+- `AINotch --usage-check` — the Usage page: each account's forecast and when it makes none, the rows and bars of 14 kinds of accounts, their words and places for one to six at five window sizes, Cursor's three limits, tools with their models (every one reachable, none merged between tools), automatic runs in one line, one tool alone, repositories, working copies and chats that add up to their totals in money and in tokens, the real scanner on made-up transcripts (a chat over midnight, subagents of older chats, a removed worktree, deleted transcripts, a rebuild; a reply copied into other transcripts, counted once; added accounts: the same folder twice, a copied folder, a folder that is away, one removed and added again, the cost of each), nothing unknown shown as $0, and each state laid out at three sizes in both; exits 1 on any failure.
 - `AINotch --dashboard-today-check` — Today's words, counts, time ranges and source states, and the street (`StreetCheck`): every agent, need, release and task has its place, no words cut or covered in any case at six widths and with a house open, real clicks and keys in a window far off the screen, the Linear offer, and what VoiceOver is told; exits 1 on any failure.
+- `AINotch --dashboard-render agents-details <out.png> --size 1080x680` and `production-numbers <out.png> --size 620x560` — the cards behind "All details" on the Agents page and "All numbers" on the Production page, on made-up data (a card that opens over a page is not in the page's own picture).
 - `AINotch --dashboard-render reminders <out.png> --size 1240x480` — the reminder button and menu in every state. `--remind "<reminder id>"` on `prs` and `agents` draws those pages with made-up reminders and keeps that row's button showing.
 - `AINotch --dashboard-render today <out.png>` — Today from a fixture, the picture and its words together. `--case today|failure|quiet|question|longQuestion|questions|plan|long|sources|reading|crowded|two|manyTasks|stuck|stuckMany|reminder|one|many|row|names`, `--span four|day`, `--open <lane>`, `--hover "<lane>" | "<lane>:<request or step>" | light | pile | parcel:<id> | release:<id>`, `--query <text>`, `--offer` (the one-time Linear offer), `--issues kept|none` (Linear not readable, with or without a kept list), `--again reading|done` (Read again was pressed), `--light`, `--contrast`, `--size WxH`.
   `--real` draws your own day instead (state files, history log and transcripts, read only; no network, Keychain
@@ -147,7 +168,7 @@
 - `AINotch --pull-request-page-check` — the single pull request page: its suggestion, pipeline words, reasons and buttons in every state, the red card of my own failed one, on made-up data; exits 1 on a failure. It also starts "agents" the way the page does: a stub stands in for Claude Code and the terminal, on a repository in a temporary folder, and writes down its folder, options and text. No run of the app with an option can start a real one.
 - `AINotch --pull-request-page-cpu` — that page's CPU in a window off the screen (about 75 s), still and with every store changing each second. Set `CLAUDE_NOTCH_REVIEWS`,
   `CLAUDE_NOTCH_REVIEW_LEDGER` and `CLAUDE_NOTCH_SESSIONS` to a scratch folder and `AI_NOTCH_REVIEW_DRYRUN=1`; exits 1 at 5% of a core or when no steps were read.
-- `AINotch --dashboard-window-check` — the dashboard window keeps `.fullScreenPrimary` (a real full-screen window), never shown.
+- `AINotch --dashboard-window-check` — the dashboard window keeps `.fullScreenPrimary` (a real full-screen window); the ten tabs with their keys; the bar without overlap on every page at five widths, search open and closed; the pin: its level, its desktops, in full screen, the place it keeps; and every page drawn at two sizes with no thin line right under the tabs. Never shown.
 - `AINotch --review-selfcheck` — the review window's posting and cards on a dry run (nothing is
   sent): inline and general comment requests, the card defaults, a duplicate on the same line,
   blocked wording, one post per card, the approve request; exits 1 on any failure.
@@ -227,9 +248,9 @@
   monitors with no tag, incidents, Watchdog stories and pushes), notes kept per kind, polling only
   inside the 20 minutes after a push, the hourly budget (a three-service simulation stays under the
   allowance, 144 of 150 worst case with two numbers), the request bodies and the "Sign in again"
-  notes; exits 1 on any failure. The verdicts stand in the
-  Production panel: with datadog-stub.py's `apm` and `watchdog` keys, a `services` entry for a session's
-  folder name and a `git push` fed through the hook (so `shippedAt` is set), `AINotch --preview --panel Production` shows them.
+  notes; exits 1 on any failure. The verdicts stand under **All numbers** on the
+  dashboard's Production page: with datadog-stub.py's `apm` and `watchdog` keys, a `services` entry for a session's
+  folder name and a `git push` fed through the hook (so `shippedAt` is set), `AINotch --preview` shows them there (a click on the room's window).
 - `AINotch --prod-alerts-selfcheck` — Production's alerts on made-up snapshots: the first answer as
   history, each transition, No Data silent, partial pages, grouping per poll, flapping and its
   quiet, incidents, the numbers' 2-poll hysteresis, the reminder, snooze, full screen, the
@@ -293,9 +314,9 @@
 - `AINotch --setup-preview --cycle` — closes Setup after 15 s and reopens it after 30 s, to check that closing releases its memory.
 - `scripts/dev/fetch-sounds.sh` — downloads, converts and levels the nine sounds into `Resources/Sounds`.
 
-- `datadog-stub.py` also answers the Production panel: `alerts` (monitor alert events, `source:alert`), `series`
+- `datadog-stub.py` also answers the Production page: `alerts` (monitor alert events, `source:alert`), `series`
   (a health number's timeseries, by a word in its query), and `triggeredMinutesAgo` / `createdMinutesAgo` /
-  `resolvedMinutesAgo` on monitors and incidents. `AINotch --preview --panel Production` with it shows the panel.
+  `resolvedMinutesAgo` on monitors and incidents. `AINotch --preview` with it shows the page (a click on the room's window).
 
 ## Dictation
 
@@ -320,8 +341,8 @@
 - `AINotch --review-run <repo> <number> <head12>` — one real headless review (read only, nothing is
   approved or posted) through the app's runner; prints phase, verdict, findings, cost, seconds and
   the report folder. `CLAUDE_NOTCH_REVIEWS` (reports) and `CLAUDE_NOTCH_REVIEW_LEDGER` move the
-  files; `CLAUDE_NOTCH_REVIEW_TIMEOUT=<s>` shortens the 30 minute limit. For a preview of the row
-  actions: `--preview --board-fixtures --panel "Pull requests"` with a ledger for the fixture heads
+  files; `CLAUDE_NOTCH_REVIEW_TIMEOUT=<s>` shortens the 30 minute limit. For a preview of the
+  actions: `--preview --board-fixtures` and the dashboard's Pull requests page, with a ledger for the fixture heads
   (`aaaaaaaaaaaa`, `bbbbbbbbbbbb`, `cccccccccccc`). Unit tests: `swift test --filter ReviewCoreTests`.
 
 - `python3 scripts/dev/dictation-accuracy.py` — before/after jargon recall and word error rate of the speech

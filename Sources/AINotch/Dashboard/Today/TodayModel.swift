@@ -133,8 +133,7 @@ final class TodayModel: ObservableObject {
         clock = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.rebuild() } }
         clock?.tolerance = 3
         var changes: [AnyPublisher<Void, Never>] = [sessions.dashChanges, sessions.dayHistory.changes.$revision.dropFirst().map { _ in () }.eraseToAnyPublisher(), board.board.objectWillChange.map { _ in () }.eraseToAnyPublisher(), CommandsStore.shared.$tasks.dropFirst().map { _ in () }.eraseToAnyPublisher(),
-                                                    board.launch.checks.$last.dropFirst().map { LaunchCheck.server($0.checks) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-                                                    sessions.$claudeLimits.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher()]
+                                                    board.launch.checks.$last.dropFirst().map { LaunchCheck.server($0.checks) }.removeDuplicates().map { _ in () }.eraseToAnyPublisher()]
         if let r = board.reviews {
             changes.append(r.objectWillChange.map { _ in () }.eraseToAnyPublisher())
             changes.append(r.sessionLinks.objectWillChange.map { _ in () }.eraseToAnyPublisher())
@@ -161,7 +160,7 @@ final class TodayModel: ObservableObject {
         var next = Self.read(board, sessions, chats, time)
         let pending = sessions.approvals.pending, still = StopWatcher.shared.stuck
         func marked(_ l: TodayLane) -> TodayLane { l.with(asking: Set(pending.filter { $0.request.session == l.id }.map(\.request.agent)), stuck: still.filter { $0.session == l.id }) }
-        next.lanes = snapshot.lanes.map(marked); next.hasLanes = snapshot.hasLanes; next.firstChat = snapshot.firstChat; next.releases = snapshot.releases
+        next.lanes = snapshot.lanes.map(marked); next.automatic = snapshot.automatic; next.hasLanes = snapshot.hasLanes; next.firstChat = snapshot.firstChat; next.releases = snapshot.releases
         if next != snapshot { snapshot = next }
         now = time
         checkAgain(board, time)
@@ -169,13 +168,13 @@ final class TodayModel: ObservableObject {
         // Folding a long day into lanes: off the main thread, and only the last request for it counts.
         let store = sessions.dayHistory
         let span = isSearching ? .day : span, midnight = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: time)).timeIntervalSince1970
-        let rows = board.builds?.rowsAnyScope ?? []
+        let rows = board.builds?.rowsAnyScope ?? [], folded = sessions.automatic
         reading?.cancel()
         reading = Task { [weak self] in
-            let day = await Task.detached(priority: .userInitiated) { TodayDay.read(store, chats: chats, rows: rows, span: span, midnight: midnight, now: time) }.value
+            let day = await Task.detached(priority: .userInitiated) { TodayDay.read(store, chats: chats, folded: folded, rows: rows, span: span, midnight: midnight, now: time) }.value
             guard !Task.isCancelled, let self else { return }
             var done = self.snapshot
-            done.lanes = day.lanes.map(marked); done.releases = day.releases; done.firstChat = day.first
+            done.lanes = day.lanes.map(marked); done.automatic = day.automatic; done.releases = day.releases; done.firstChat = day.first
             // Until the day was read once, an empty list is not an empty day.
             done.hasLanes = store.isLoaded || !day.lanes.isEmpty
             if done != self.snapshot { self.snapshot = done }
@@ -246,7 +245,6 @@ final class TodayModel: ObservableObject {
             s.tasks = tasks.filter(\.isRunning).map(row).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
             s.stopped = tasks.filter { $0.end == .failed && now - ($0.endedAt ?? 0) < 3600 }.map(row).sorted { ($1.end ?? 0, $0.id) < ($0.end ?? 0, $1.id) }
         }
-        s.limit = TodayLimit.live(sessions, now: now)
         return s
     }
 }
@@ -255,13 +253,18 @@ final class TodayModel: ObservableObject {
 struct TodayDay {
     var lanes: [TodayLane] = []
     var releases: [TodayRelease] = []
-    /// The day's first request.
+    /// The first request of the day in one of your own chats.
     var first: Double?
+    /// The automatic runs since midnight that no chat of yours is known to have started.
+    var automatic = 0
 
-    static func read(_ store: any DayHistoryReading, chats: [(state: SessionState, title: String)], rows: [BuildRow], span: TodaySpan, midnight: Double, now: Double) -> TodayDay {
-        let day = store.lanes(from: midnight, to: now)
-        let first = day.compactMap { $0.requests.first?.start }.filter { $0 >= midnight }.min(), from = span.start(now: now, first: first)
-        return TodayDay(lanes: TodayLane.make(history: day, sessions: chats, from: from, now: now), releases: TodayRelease.make(rows, from: from, now: now), first: first)
+    /// `folded`: the live runs that stand for nobody but the chat or the script that started them.
+    static func read(_ store: any DayHistoryReading, chats: [(state: SessionState, title: String)], folded: [SessionState] = [], rows: [BuildRow], span: TodaySpan, midnight: Double, now: Double) -> TodayDay {
+        let day = store.lanes(from: midnight, to: now), out = Set(folded.map(\.id)), runs = AutomaticRuns(day: day, folded: folded, shown: chats.map(\.state))
+        let first = day.filter { !$0.isAutomatic && !out.contains($0.id) }.compactMap { $0.requests.first?.start }.filter { $0 >= midnight }.min(), from = span.start(now: now, first: first)
+        var lanes = TodayLane.make(history: day, sessions: chats, folded: out, from: from, now: now)
+        for i in lanes.indices { lanes[i].runs = runs.under[lanes[i].id]?.count ?? 0 }
+        return TodayDay(lanes: lanes, releases: TodayRelease.make(rows, from: from, now: now), first: first, automatic: runs.others.count)
     }
 }
 

@@ -23,8 +23,10 @@ import SwiftUI
         override var canBecomeKey: Bool { true }
         override var isKeyWindow: Bool { true }
         override var isMainWindow: Bool { true }
-        /// Where a made-up pointer stands: SwiftUI asks for it again when something under it changes. Nil: the real one.
-        var pointer: NSPoint?
+        /// Also wider than the screen it is on.
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+        /// Where the made-up pointer stands: SwiftUI asks for it again when something under it changes. Outside the window until it is moved. Nil: the real one.
+        var pointer: NSPoint? = NSPoint(x: -40, y: -40)
         override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
     }
 
@@ -36,7 +38,7 @@ import SwiftUI
         @ViewBuilder let page: (AgentsLook, String) -> Page
         var body: some View {
             DashShell {
-                DashBar(pane: pane, counts: .sample, week: .sample, isBig: $0, prompt: DashBarWords.prompt(pane), query: $query, pick: { _ in }) {
+                DashBar(pane: pane, counts: .sample, width: $0, prompt: DashBarWords.prompt(pane), query: $query, pick: { _ in }) {
                     if pane == .agents { AgentsLookSwitch(look: $look) }
                 }
             } page: { page(look, query).padding(.top, DK.bar) }
@@ -44,6 +46,14 @@ import SwiftUI
     }
 
     struct Item { var role: String, label: String, value: String, help: String, isOn: Bool, frame: CGRect, item: NSObject }
+
+    /// The page hears the made-up pointer only. AppKit tells it where the user's own one is, in this window too, which would take the made-up one away.
+    private final class Page<Root: View>: NSHostingView<Root> {
+        override func mouseEntered(with e: NSEvent) { if PagesLiveCheck.isPointing { super.mouseEntered(with: e) } }
+        override func mouseMoved(with e: NSEvent) { if PagesLiveCheck.isPointing { super.mouseMoved(with: e) } }
+        override func mouseExited(with e: NSEvent) { if PagesLiveCheck.isPointing { super.mouseExited(with: e) } }
+    }
+    private static var isPointing = false
 
     /// One page in its window.
     @MainActor final class Stage {
@@ -55,31 +65,70 @@ import SwiftUI
             window = Window(contentRect: place, styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             DashboardController.configure(window)
-            let host = NSHostingController(rootView: view)
+            let host = Page(rootView: view)
             host.sizingOptions = []; host.safeAreaRegions = []
-            window.contentViewController = host
+            window.contentView = host
             window.setFrame(place, display: true)
             // Seen by nobody and in nobody's way, but on the screen: gestures and movements only go on in a window that is.
             window.alphaValue = 0.004; window.ignoresMouseEvents = true; window.hasShadow = false
+            // Over the user's windows and on every desktop: one they bring to the front would cover it, and a covered page hears nothing.
+            window.level = .statusBar; window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             window.orderFrontRegardless()
             settle(12)
         }
         func settle(_ n: Int = 8) { for _ in 0..<n { window.contentView?.layoutSubtreeIfNeeded(); Self.spin(0.04) } }
         static func spin(_ seconds: Double) {
             let end = Date().addingTimeInterval(seconds)
-            while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
+            while Date() < end {
+                guard let e = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) else { continue }
+                // Where the user's own pointer is, is not for the page: SwiftUI would follow that one.
+                if ![.mouseMoved, .mouseEntered, .mouseExited, .cursorUpdate].contains(e.type) { NSApp.sendEvent(e) }
+            }
         }
         func close() { window.orderOut(nil); window.close() }
 
+        /// By way of the queue, so that it is the app's current event, as a real one is: SwiftUI looks at that one too, and it would be whatever the user did last.
+        private static func current(_ e: NSEvent) -> NSEvent {
+            NSApp.postEvent(e, atStart: true)
+            // The user's own moves may stand in the queue too; those are for nobody here.
+            for _ in 0..<50 { if let next = NSApp.nextEvent(matching: NSEvent.EventTypeMask(type: e.type), until: nil, inMode: .default, dequeue: true), next.windowNumber == e.windowNumber, next.locationInWindow == e.locationInWindow { return next } }
+            return e
+        }
         /// From the window's top left corner, as the pages count.
         private func send(_ type: NSEvent.EventType, _ p: CGPoint, _ clicks: Int) {
-            if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseDown ? 1 : 0) { window.sendEvent(e) }
+            if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: p.x, y: size.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: type == .leftMouseDown ? 1 : 0) { window.sendEvent(Self.current(e)) }
         }
         func click(_ p: CGPoint, _ times: Int = 1) {
             for n in 1...times { send(.leftMouseDown, p, n); Self.spin(0.03); send(.leftMouseUp, p, n); Self.spin(0.03) }
             // Longer than the double click's time: the next click is a new one.
             settle(Int(NSEvent.doubleClickInterval / 0.04) + 4)
         }
+        /// `heard`: out of the window and in again until the page shows it. A page that lays itself out anew at the wrong moment forgets that a pointer is in it.
+        func move(_ p: CGPoint, until heard: () -> Bool) { for _ in 0..<4 { move(p); if heard() { return }; point(NSPoint(x: -40, y: -40)) } }
+        /// A made-up pointer on the page.
+        func move(_ p: CGPoint) {
+            // A few small steps, as a hand makes.
+            for step in [3.0, 2, 1, 0] { point(NSPoint(x: p.x - step, y: size.height - p.y)); Self.spin(0.03) }
+            settle()
+        }
+        /// Told to the views that watch the pointer. AppKit would tell them only once the real pointer has come into the window.
+        /// The event is a move each time: SwiftUI asks one that says "entered" for a tracking area, which cannot be given to a made-up one.
+        private func point(_ p: NSPoint) {
+            window.pointer = p
+            guard let e = NSEvent.mouseEvent(with: .mouseMoved, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0).map(Self.current) else { return }
+            func tell(_ v: NSView) {
+                v.subviews.forEach(tell)
+                for a in v.trackingAreas where a.owner === v && a.options.contains(.mouseEnteredAndExited) {
+                    let isIn = (a.options.contains(.inVisibleRect) ? v.visibleRect : a.rect).contains(v.convert(p, from: nil)), was = under.contains(ObjectIdentifier(v))
+                    if isIn, !was { under.insert(ObjectIdentifier(v)); v.mouseEntered(with: e) }
+                    if isIn, a.options.contains(.mouseMoved) { v.mouseMoved(with: e) }
+                    if !isIn, was { under.remove(ObjectIdentifier(v)); v.mouseExited(with: e) }
+                }
+            }
+            PagesLiveCheck.isPointing = true; defer { PagesLiveCheck.isPointing = false }
+            if let view = window.contentView { tell(view) }
+        }
+        private var under = Set<ObjectIdentifier>()
         /// A click that comes through the app's own queue, so that it is the app's current event, as a real one is.
         func realClick(_ p: CGPoint) {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -96,6 +145,19 @@ import SwiftUI
             guard let c = rep.colorAt(x: Int(p.x * k), y: Int(p.y * k))?.usingColorSpace(.sRGB) else { return -1 }
             return (c.redComponent + c.greenComponent + c.blueComponent) / 3
         }
+        /// A key that stays down: the press and the repeats the keyboard sends, each the app's current event.
+        func hold(_ code: UInt16, _ characters: String, repeats: Int = 6) {
+            func send(_ type: NSEvent.EventType, _ isRepeat: Bool) {
+                guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: code) else { return }
+                let now = Self.current(e)
+                if type == .keyUp || !window.performKeyEquivalent(with: now) { window.sendEvent(now) }
+                Self.spin(0.04)
+            }
+            send(.keyDown, false)
+            for _ in 0..<repeats { send(.keyDown, true) }
+            send(.keyUp, false)
+            settle()
+        }
         func press(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { continue }
@@ -104,6 +166,8 @@ import SwiftUI
             }
             settle()
         }
+        /// To the next part of the page. The key itself goes by way of the application, which is not in front here.
+        func tab() { window.selectNextKeyView(nil); settle() }
         func up() { press(126, "\u{F700}", [.numericPad, .function]) }
         func down() { press(125, "\u{F701}", [.numericPad, .function]) }
         func right() { press(124, "\u{F703}", [.numericPad, .function]) }
@@ -163,20 +227,31 @@ import SwiftUI
                 var frame = (item as? any NSAccessibilityElementProtocol)?.accessibilityFrame() ?? .zero
                 frame = CGRect(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
                 let picked = NSSelectorFromString("isAccessibilitySelected"), isOn = item.responds(to: picked) && unsafeBitCast(item.method(for: picked), to: (@convention(c) (NSObject, Selector) -> Bool).self)(item, picked)
-                out.append(Item(role: role, label: label.isEmpty ? title : label, value: words(item, "accessibilityValue"), help: words(item, "accessibilityHelp"), isOn: isOn, frame: frame, item: item))
+                out.append(Item(role: role, label: label.isEmpty ? title : label, value: [words(item, "accessibilityValue"), words(item, "accessibilityValueDescription")].first { !$0.isEmpty } ?? "", help: words(item, "accessibilityHelp"), isOn: isOn, frame: frame, item: item))
                 for child in get(item, "accessibilityChildren") as? [NSObject] ?? [] { walk(child, depth + 1) }
             }
             if let view = window.contentView { walk(view, 0) }
             return out
         }
-        func find(_ role: String, _ words: String) -> Item? { tree().first { $0.role == role && ($0.label.contains(words) || $0.value.contains(words)) } }
+        /// `under`: further down than this; the bar over a page has counts of its own.
+        func find(_ role: String, _ words: String, under y: CGFloat = -1) -> Item? { tree().first { $0.role == role && $0.frame.minY > y && ($0.label.contains(words) || $0.value.contains(words)) } }
     }
 
     /// Never the front app: in this process it only believes it is, else a page waits forever for a second click.
     static func begin() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         if let asked = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isActive)) { method_setImplementation(asked, imp_implementationWithBlock({ _ in true } as @convention(block) (AnyObject) -> Bool)) }
+        // Nor does the user's pointer count, wherever it is asked for, while a window has a made-up one.
+        guard !isBegun, let real = class_getClassMethod(NSEvent.self, #selector(getter: NSEvent.mouseLocation)) else { return }
+        isBegun = true
+        typealias Where = @convention(c) (AnyObject, Selector) -> NSPoint
+        let name = #selector(getter: NSEvent.mouseLocation), old = unsafeBitCast(method_getImplementation(real), to: Where.self)
+        let made: @convention(block) (AnyObject) -> NSPoint = { from in
+            MainActor.assumeIsolated { NSApp.windows.lazy.compactMap { w in (w as? Window)?.pointer.map { w.convertPoint(toScreen: $0) } }.first } ?? old(from, name)
+        }
+        method_setImplementation(real, imp_implementationWithBlock(made))
     }
+    private static var isBegun = false
 
     static func run(tree isPrinted: Bool) -> Int32 {
         begin()
@@ -207,7 +282,7 @@ import SwiftUI
         final class Picked: ObservableObject { @Published var tab = DashTab.agents }
         struct Host: View {
             @ObservedObject var picked: Picked
-            var body: some View { DashNav(tab: picked.tab, counts: .sample, isBig: DashShellSize.isBig(PagesLiveCheck.size.width), pick: { picked.tab = $0 }).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(.black) }
+            var body: some View { DashNav(tab: picked.tab, counts: .sample, width: PagesLiveCheck.size.width, pick: { picked.tab = $0 }).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(.black) }
         }
         let picked = Picked(), stage = Stage(Host(picked: picked))
         func at(_ t: DashTab, _ y: CGFloat) -> CGPoint { CGPoint(x: DashShellSize.middle(t, size.width), y: y) }
@@ -265,10 +340,10 @@ import SwiftUI
         func shown() -> [String] { let names = stage.tree().filter { $0.role == "AXButton" && $0.label.contains(", whole chat") }.map(\.label); return rows.filter { r in names.contains { $0.hasPrefix(r.name + ", ") } }.map(\.id) }
         let running = rows.filter { $0.tone == .working }
         for _ in 0..<12 { stage.up() }
-        if let chip = stage.find("AXButton", "\(running.count) running") {
+        if let chip = stage.find("AXButton", "\(running.count) running", under: DashShellSize.bar) {
             stage.click(CGPoint(x: chip.frame.midX, y: chip.frame.midY))
             expect(shown() == running.map(\.id), "Agents: a count shows only those (\(shown().count) of \(running.count))")
-            expect(stage.find("AXButton", "\(running.count) running")?.isOn == true, "Agents: VoiceOver says which count is chosen")
+            expect(stage.find("AXButton", "\(running.count) running", under: DashShellSize.bar)?.isOn == true, "Agents: VoiceOver says which count is chosen")
             stage.click(CGPoint(x: chip.frame.midX, y: chip.frame.midY))
             expect(shown().count == rows.count, "Agents: again shows all (\(shown().count))")
         } else { expect(false, "Agents: the counts are there") }
@@ -354,12 +429,14 @@ import SwiftUI
     private static func chats(_ expect: Say, _ show: (String, Stage) -> Void) {
         let lanes = BranchesSample.lanes(17, chats: 6, isMany: true), now = BranchesSample.zero + 900
         let page = AgentsPageModel(BranchesSample.page(BranchesSample.run(17), now: now, withPrompt: true, chats: 6))
-        let stage = Stage(Frame(pane: .agents, look: .branches) { look, _ in AgentsContent(page: page, branches: lanes, look: look) })
+        // A window a little lower than the others: in the lowest one the way to the last chat then also hides the first.
+        let stage = Stage(Frame(pane: .agents, look: .branches) { look, _ in AgentsContent(page: page, branches: lanes, look: look) }, CGSize(width: size.width, height: size.height - 14))
         show("Six chats", stage)
         guard let map = stage.lists.max(by: { $0.frame.height * $0.frame.width < $1.frame.height * $1.frame.width })?.frame else { return expect(false, "Six chats: the lanes are there") }
         func names() -> [Item] { stage.tree().filter { $0.role == "AXButton" && $0.help == "Opens this chat full size" }.sorted { $0.frame.midY < $1.frame.midY } }
         /// Folded ones: their middle is 8 under the middle of the name.
         func under() -> [Item] { names().dropFirst().filter { BranchRows.shown($0.frame.midY + 8 - map.minY, from: 0, room: map.height) < 0.5 && $0.frame.midY > map.midY } }
+        func over() -> [Item] { names().filter { BranchRows.shown($0.frame.midY + 8 - map.minY, from: 0, room: map.height) < 0.5 && $0.frame.midY < map.midY } }
         let first = under(), below = stage.find("AXButton", "more below")
         expect(names().count == 6 && below?.label == (first.isEmpty ? nil : "\(first.count) more below"), "Six chats: what is hidden is said (\(first.count) below; \(below?.label ?? "-"))")
         expect(stage.find("AXButton", " above") == nil, "Six chats: nothing is above on opening")
@@ -367,7 +444,9 @@ import SwiftUI
             stage.click(CGPoint(x: below.frame.midX, y: below.frame.midY)); stage.settle(12)
             expect(under().isEmpty && stage.find("AXButton", "more below") == nil, "Six chats: a click on it brings them into view (\(under().count), \(stage.find("AXButton", "more below")?.label ?? "-"))")
             let above = stage.find("AXButton", " above")
-            expect(above != nil, "Six chats: and says what is hidden above then (\(above?.label ?? "-"))")
+            // "1 more above", or "1 needs you above".
+            expect(above.map { $0.label.hasPrefix("\(over().count) ") && $0.label.hasSuffix(" above") } ?? over().isEmpty, "Six chats: and says what is hidden above then (\(over().count) above; \(above?.label ?? "-"))")
+            expect(size.height > 700 || above != nil, "Six chats: in the lowest window there is a way back up to check")
             if let above {
                 stage.click(CGPoint(x: above.frame.midX, y: above.frame.midY)); stage.settle(12)
                 expect(stage.find("AXButton", " above") == nil && stage.find("AXButton", "more below")?.label == below.label, "Six chats: and back (\(above.label), then \(stage.find("AXButton", " above")?.label ?? "-"), \(stage.find("AXButton", "more below")?.label ?? "-"))")
@@ -381,8 +460,8 @@ import SwiftUI
     }
 
     private static func pullRequests(_ expect: Say, _ show: (String, Stage) -> Void) {
-        var opened: [String] = [], links: [URL] = [], acts = PullRequestsActions()
-        acts.open = { opened.append($0) }; acts.log = { links.append($0) }
+        var opened: [String] = [], muted: [String] = [], links: [URL] = [], acts = PullRequestsActions()
+        acts.open = { opened.append($0) }; acts.mute = { muted.append($0) }; acts.log = { links.append($0) }
         let state = PullRequestsFixture.state("normal"), d = state.data
         let stage = Stage(Frame(pane: .pullRequests) { _, query in PullRequestsBoard(state: PullRequestsFixture.state("normal", query: query), actions: acts) })
         show("Pull requests", stage)
@@ -398,6 +477,22 @@ import SwiftUI
             opened = []
             expect(click("AXButton", first.pr.title + ", ") && opened == [first.id], "Pull requests: a click on a row opens it")
         } else { expect(false, "Pull requests: the parcels are there") }
+        // Each row can be muted by VoiceOver too, and the row that is asked is the one that is muted.
+        func mute(_ words: String) -> Bool {
+            // Asked by its name: a SwiftUI element answers this without being an `NSAccessibilityProtocol`.
+            let ask = NSSelectorFromString("accessibilityCustomActions")
+            guard let item = stage.find("AXButton", words)?.item, item.responds(to: ask),
+                  let act = (item.perform(ask)?.takeUnretainedValue() as? [NSAccessibilityCustomAction])?.first(where: { $0.name == "Mute notifications" }) else { return false }
+            if let handler = act.handler { return handler() }
+            guard let target = act.target as? NSObject, let what = act.selector else { return false }
+            _ = target.perform(what, with: act)
+            return true
+        }
+        for (id, title) in [(d.failed.first?.id, d.failed.first?.title), (d.review.first?.id, d.review.first?.pr.title), (d.inReview.first?.id, d.inReview.first?.title)] {
+            guard let id, let title else { expect(false, "Pull requests: a row of each kind"); continue }
+            muted = []
+            expect(mute(title + ", ") && muted == [id], "Pull requests: \u{201C}\(title)\u{201D} can be muted from its row (\(muted))")
+        }
         // Each one to review says so, and nothing else does.
         let offers = stage.tree().filter { $0.role == "AXButton" && $0.label.hasPrefix("Review: ") }.map(\.label)
         expect(offers == d.review.map { "Review: " + $0.pr.title }, "Pull requests: a Review button on each to review and on no other (\(offers.count))")

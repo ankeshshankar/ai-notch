@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// The machine guard's scanner: reads the process table and the memory off the main thread,
-/// every 10 seconds (every 2 while the Machine panel is open, at once on a memory-pressure
+/// every 10 seconds (every 2 while the Machine page is open, at once on a memory-pressure
 /// event), and hands each scan to `publish` as a Sendable snapshot. It also closes rows: the
 /// signals, `adb emu kill` and `simctl shutdown` all happen here.
 actor MachineSource {
@@ -60,14 +60,14 @@ actor MachineSource {
         lastScanAt = 0
     }
 
-    /// 2 seconds while the Machine panel is open, else 10. A shorter pace starts at once.
+    /// 2 seconds while the Machine page is open, else 10. A shorter pace starts at once.
     func setInterval(_ seconds: Double) {
         let shorter = seconds < interval
         interval = seconds
         if shorter { wake() }
     }
 
-    /// Scan now (a pressure event, the panel opening, a close finishing).
+    /// Scan now (a pressure event, the page opening, a close finishing).
     func wake() {
         sleeper?.cancel()
     }

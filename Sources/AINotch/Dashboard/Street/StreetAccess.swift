@@ -60,6 +60,7 @@ import SwiftUI
             if isOpen { agents += host.spokenHouse }
         }
         if let a = turns.after { agents.append(a) }
+        if let r = host.spokenRuns { agents.append(r) }
         group("Agents", agents)
 
         group("Background tasks", e.reels.compactMap { r in

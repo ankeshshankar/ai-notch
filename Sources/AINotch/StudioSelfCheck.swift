@@ -309,7 +309,7 @@ enum StudioSelfCheck {
         expect(StudioAbout.window(.healthy, now: now).lines.map(\.text) == ["All good"] && StudioAbout.window(.alert(2), since: now - 540, now: now).lines.map(\.text) == ["2 alerts, open 9 min"] && StudioAbout.window(.alert(1), now: now).lines.first?.tone == .red, "the window says how production is")
         expect(StudioAbout.window(.snoozed(1), until: now + 60, now: now).lines.first?.text.hasPrefix("1 alert, snoozed until ") == true && StudioAbout.window(.unknown, grey: "Needs access", now: now).lines.map(\.text) == ["Needs access"], "and that it is snoozed, or not checked")
         let limits = ToolLimits(fiveHour: LimitWindow(usedPercent: 41, resetsAt: now + 600, minutes: 300), weekly: LimitWindow(usedPercent: 86, resetsAt: now + 90_000, minutes: 10080), plan: nil, at: now, source: "usage")
-        expect(StudioAbout.rail(limits, now: now)?.title == "Weekly limit 86%" && StudioAbout.rail(limits, now: now)?.lines.last?.text == "5-hour limit 41%" && StudioAbout.rail(nil, now: now) == nil, "the rail says both limits, the week first")
+        expect(StudioAbout.rail(limits, now: now)?.title == "Weekly limit 14% left" && StudioAbout.rail(limits, now: now)?.lines.last?.text == "5-hour limit 59% left" && StudioAbout.rail(nil, now: now) == nil, "the rail says both limits, the week first")
         expect(StudioAbout.reel(0, names: []) == nil && StudioAbout.reel(5, names: ["a", "b", "c", "d"])?.lines.map(\.text) == ["a", "b", "c", "2 more"], "the reel names three background tasks")
         func host(_ needs: Int, _ working: Int, _ alert: Bool = false) -> String? { StudioAbout.host(needs: needs, working: working, hasAlert: alert, quiet: "No agent is running.").lines.first?.text }
         expect(host(0, 0) == "No agent is running." && host(0, 2) == "2 agents working" && host(1, 2) == "1 needs you" && host(3, 0) == "3 need you" && host(1, 0, true) == "Watching production", "the notch's own character says the day")
@@ -318,9 +318,15 @@ enum StudioSelfCheck {
         expect(StudioAbout.closed(F.scene(8, "approval", "question", "failure")) == "Booking payment fix wants to run, 2 more", "and how many more there are")
         expect(StudioAbout.closed(F.scene(0), isLidAwake: true) == "Nothing needs you, staying awake with the lid closed", "and that the Mac stays awake with the lid closed")
         // The menu.
-        let all = StudioAbout.menu(off: [], isPinned: false), less = StudioAbout.menu(off: [NotchController.vpnPanel, NotchController.prodPanel], isPinned: true)
-        expect(all.map(\.title) == ["Agents", "Pull requests", "Board", "Usage", "Code", "Background tasks", "Machine", "VPN", "Production", "Pin open", "Setup", "Quit AI Notch"], "every page is in the menu, then pin, Setup and Quit")
-        expect(!less.contains { ["VPN", "Production"].contains($0.title) } && less.contains { $0.title == "Unpin" }, "a page that is off in Setup is not")
+        expect(StudioAbout.menu(hasVPN: true).map(\.title) == ["VPN", "Setup", "Quit AI Notch"], "the menu has only what has no dashboard page")
+        expect(StudioAbout.menu(hasVPN: false).map(\.title) == ["Setup", "Quit AI Notch"], "VPN is not offered while it is off in Setup")
+        expect([StudioSpot.window, .rail, .reel, .host].map(StudioStage.pane) == [.production, .usage, .tasks, .today] && StudioStage.pane(.agent("a")) == nil, "each thing in the room has its dashboard page; an agent has its chat")
+        // The notch could be pinned once: what an older version saved is dropped.
+        let old = UserDefaults(suiteName: "AINotch.check.pin")
+        old?.set(true, forKey: "notch.pinned")
+        if let old { NotchController.forgetPin(old) }
+        expect(old != nil && old?.object(forKey: "notch.pinned") == nil, "a notch pinned in an older version is not pinned any more")
+        old?.removePersistentDomain(forName: "AINotch.check.pin")
         // An agent under the pointer.
         var agent = StudioScene.Agent(id: "a", name: "Parcel search", status: .working, step: "Writing the index", minutes: 26)
         expect(StudioOver.about(agent, item: nil) == StudioTag(title: "Parcel search", lines: [.init(text: "Writing the index, 26 min")]), "a character says its chat, its step and for how long")

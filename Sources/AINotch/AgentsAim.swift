@@ -13,6 +13,8 @@ final class AgentsAim: ObservableObject {
         var agent: String?
     }
     @Published private(set) var wish: Wish?
+    /// "28 automatic runs" on Today: the list with those runs open.
+    @Published private(set) var wantsRuns = false
 
     static func wish(for stops: [AgentStop]) -> Wish? {
         stops.first.map { Wish(session: $0.session, agent: stops.count == 1 ? $0.agent ?? BranchRun.chat : nil) }
@@ -22,6 +24,8 @@ final class AgentsAim: ObservableObject {
         shared.wish = wish
         DashboardController.shared.show(pane: .agents)
     }
+    static func showRuns() { shared.wantsRuns = true }
+    func takeRuns() -> Bool { defer { if wantsRuns { wantsRuns = false } }; return wantsRuns }
     /// The wish, once.
     func take() -> Wish? { defer { if wish != nil { wish = nil } }; return wish }
 }

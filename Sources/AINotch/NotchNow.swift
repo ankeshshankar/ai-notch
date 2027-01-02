@@ -3,23 +3,14 @@ import Foundation
 import NotchCore
 
 // Plain words for the opened notch beside the things that need you: a few quiet notices, who works, who finished, and
-// the footer under a page.
-
-/// Where a click on a notice or a footer part leads.
-enum NotchGo: Equatable {
-    case panel(String), alert(String?), chat(String), dashboard
-    /// From a panel back to the page.
-    case page
-}
+// how production, the background tasks and the limits are.
 
 /// Something worth knowing that is not in the "needs you" number.
 struct NotchNotice: Equatable, Identifiable {
-    enum Tone: Equatable { case red, amber, quiet }
     var id: String
-    var symbol: String
     var text: String
-    var tone: Tone
-    var go: NotchGo
+    /// Only good to know: nothing is wrong.
+    var isCalm = false
 }
 
 struct NotchFooter: Equatable {
@@ -33,8 +24,14 @@ struct NotchFooter: Equatable {
     /// Nil when Production is off in Setup.
     var prod: Prod?
     var background = 0
-    /// "Weekly limit 86%", with the part used for the ring; `hot` near the end of it.
-    struct Limit: Equatable { var name: String; var percent: Double; var text: String { "\(name) \(Int(percent.rounded()))%" } }
+    /// "Weekly limit 14% left", and `percent` used.
+    struct Limit: Equatable {
+        var name: String
+        var percent: Double
+        var left: Double { max(0, 100 - percent.rounded()) }
+        var short: String { left > 0 ? "\(Int(left))% left" : "nothing left" }
+        var text: String { name + (left > 0 ? " " : ", ") + short }
+    }
     var limit: Limit?
 
     /// The weekly limit; the 5-hour one takes its place when it is nearly used up and further along.
@@ -54,10 +51,9 @@ struct NotchFooter: Equatable {
     }
 }
 
-/// "2 background tasks", or "2 in background" where that does not fit. The one name for them on every surface.
+/// "2 background tasks": the one name for them on every surface.
 enum BackgroundWords {
     static func full(_ n: Int) -> String { n == 1 ? "1 background task" : "\(n) background tasks" }
-    static func short(_ n: Int) -> String { "\(n) in background" }
 }
 
 enum NotchNow {
@@ -97,14 +93,14 @@ final class NotchHistory: ObservableObject {
 
 @MainActor
 extension NotchFooter {
-    /// The one footer, under the page and under every panel.
+    /// What the room shows of production, the background and the limits, in words.
     static func make(store: SessionStore, prod: ProdStore) -> NotchFooter {
         var out = NotchFooter()
         let now = store.now
         if prod.isOn {
             out.prod = prod.snapshot.access != .ok ? .unknown : prod.snoozedCount.map { .snoozed($0) } ?? (prod.level == .alert ? .alert(prod.askingCount) : prod.level == .warn ? .warning : prod.level == .ok ? .healthy : .unknown)
         }
-        out.background = CommandsStore.shared.runningTotal(sessions: store.listed)
+        out.background = store.runningTasks
         let limits = shownLimits(store.claudeLimits)
         out.limit = limit(fiveHour: current(limits?.fiveHour, now: now)?.usedPercent, weekly: current(limits?.weekly, now: now)?.usedPercent)
         return out
@@ -115,12 +111,10 @@ extension NotchFooter {
 extension NotchNow {
     static func notices(builds: BuildStore, machine: MachineStore, vpn: VPNStore) -> [NotchNotice] {
         var out: [NotchNotice] = []
-        if vpn.showsSlot { out.append(.init(id: "vpn", symbol: "lock.shield.fill", text: "VPN is off", tone: .amber, go: .panel(NotchController.vpnPanel))) }
-        if machine.showsSlot { out.append(.init(id: "memory", symbol: "memorychip.fill", text: "Memory nearly full", tone: .amber, go: .panel(NotchController.machinePanel))) }
-        if let review = NotchReviewRuns.shared.chip { out.append(.init(id: "review", symbol: "text.magnifyingglass", text: review, tone: .quiet, go: .panel(NotchController.agentsPanel))) }
-        if builds.activeCount > 0 {
-            out.append(.init(id: "builds", symbol: "shippingbox", text: builds.activeCount == 1 ? "1 build running" : "\(builds.activeCount) builds running", tone: .quiet, go: .dashboard))
-        }
+        if vpn.showsSlot { out.append(.init(id: "vpn", text: "VPN is off")) }
+        if machine.showsSlot { out.append(.init(id: "memory", text: "Memory nearly full")) }
+        if let review = NotchReviewRuns.shared.chip { out.append(.init(id: "review", text: review, isCalm: true)) }
+        if builds.activeCount > 0 { out.append(.init(id: "builds", text: builds.activeCount == 1 ? "1 build running" : "\(builds.activeCount) builds running", isCalm: true)) }
         return out
     }
 }

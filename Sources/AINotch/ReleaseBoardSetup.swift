@@ -7,19 +7,24 @@ struct BoardKeyField: View {
     var label: String
     /// One service can hold more than one item (PostHog: the pasted key and the sign-in).
     var account: String? = nil
+    /// Known from elsewhere to be there.
+    var isThere = false
+    /// Off where a badge beside it already says how the key does.
+    var saysSaved = true
+    var changed: () -> Void = {}
     @State private var text = ""
     @State private var saved = false
     @State private var failed = false
 
     var body: some View {
         HStack(spacing: 6) {
-            if saved {
-                Text("Key saved").font(.dk(.rowSub)).foregroundStyle(DK.green)
-                Button("Remove") { ReleaseBoardStore.deleteKey(service: service, account: account); saved = false }
+            if saved || isThere {
+                if saysSaved { Text("Key saved").font(.dk(.rowSub)).foregroundStyle(DK.green) }
+                Button("Remove") { ReleaseBoardStore.deleteKey(service: service, account: account); saved = false; changed() }
             } else {
                 SecureField("Paste \(label) key", text: $text).setupField(190)
                 Button("Save") {
-                    if ReleaseBoardStore.saveKey(service: service, secret: text, account: account ?? "api-key") { saved = true; failed = false; text = "" } else { failed = true }
+                    if ReleaseBoardStore.saveKey(service: service, secret: text, account: account ?? "api-key") { saved = true; failed = false; text = ""; changed() } else { failed = true }
                 }.disabled(text.isEmpty)
                 if failed { Text("Not saved").font(.dk(.rowSub)).foregroundStyle(DK.red) }
             }

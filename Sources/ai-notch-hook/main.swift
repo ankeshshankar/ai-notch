@@ -29,29 +29,6 @@ let isGemini = mode == "gemini"
 /// Claude Code itself (any other first argument is an older setup's and means Claude Code too).
 let isClaude = !isCursor && !isCodex && !isGemini
 
-/// The shells a hook command runs under, skipped when looking for the agent above it.
-let shells: Set<String> = ["sh", "bash", "zsh", "dash", "fish", "env"]
-
-/// The agent process above this hook: the first ancestor whose executable path names `needle`,
-/// else the first one that is not a shell (Gemini CLI runs under node).
-func agentPid(named needle: String) -> Int32? {
-    var pid = getppid()
-    var firstOther: Int32?
-    for _ in 0..<8 where pid > 1 {
-        var path = [CChar](repeating: 0, count: 4096)
-        let length = proc_pidpath(pid, &path, UInt32(path.count))
-        let full = length > 0 ? String(cString: path) : ""
-        if full.lowercased().contains(needle) { return pid }
-        if firstOther == nil, !full.isEmpty, !shells.contains((full as NSString).lastPathComponent) { firstOther = pid }
-        var info = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { break }
-        pid = info.kp_eproc.e_ppid
-    }
-    return firstOther
-}
-
 /// `ai-notch-hook report <start|working|waiting|idle|end> --agent <name> [--id <id>]
 /// [--title <text>] [--detail <text>] [--cwd <folder>] [--pid <pid>]`: any agent, wrapper or
 /// script reports itself, and shows as a row of its own. Without --id the row is the caller's
@@ -127,10 +104,11 @@ func runReport() -> Never {
 /// limits and the prompt cache from the status line's input, then becomes your own command with
 /// the same input, so what it prints, its exit code, its environment and folder are untouched.
 /// Nothing of its own is ever printed, and with no command given it prints nothing.
+/// The limits are noted for Claude Code's own folder alone: another one is another account's.
 func runStatusLine() -> Never {
     let input = (try? FileHandle.standardInput.readToEnd()) ?? Data()
     if let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] {
-        if let rates = json["rate_limits"] as? [String: Any], var limits = LimitsFile.fromStatusLine(rates, at: now) {
+        if isMainFolder(), let rates = json["rate_limits"] as? [String: Any], var limits = LimitsFile.fromStatusLine(rates, at: now) {
             // The status line names no plan; keep the one Claude Code's usage request named.
             let saved = LimitsFile.load()
             limits.plan = saved?.plan
@@ -161,6 +139,14 @@ func runStatusLine() -> Never {
     let args: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
     execv("/bin/sh", args)
     exit(0)
+}
+
+/// Whether this Claude Code works in its own folder: `CLAUDE_CONFIG_DIR` is not set, or names that one, however it is written.
+func isMainFolder() -> Bool {
+    guard let folder = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"], !folder.isEmpty else { return true }
+    var mine = stat(), main = stat()
+    guard stat(folder, &mine) == 0, stat(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude").path, &main) == 0 else { return false }
+    return mine.st_dev == main.st_dev && mine.st_ino == main.st_ino
 }
 
 /// The prompt cache's end in the session's state, if the session is known and its lock is free.
@@ -208,6 +194,12 @@ let rawId = (isCursor ? event["conversation_id"] : event["session_id"]) as? Stri
 guard !rawId.isEmpty else { exit(0) }
 let sessionId = (isCursor ? "cursor-" : isCodex ? "codex-" : isGemini ? "gemini-" : "") + rawId
 
+// Cursor runs Claude Code's hooks too. Where it also runs this one as its own, the chat is told of there: a second row of the
+// same chat would stand with its caller's process, and never end.
+if isClaude, event["cursor_version"] != nil,
+   let hooks = try? String(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cursor/hooks.json"), encoding: .utf8),
+   hooks.contains("ai-notch-hook") { exit(0) }
+
 /// Cursor's beforeSubmitPrompt reads a `continue` answer; say yes explicitly rather than nothing.
 if isCursor, name == "beforeSubmitPrompt" { print("{\"continue\":true}") }
 
@@ -236,24 +228,6 @@ func terminal(of pid: Int32) -> String? {
     guard device != -1, let name = devname(device, S_IFCHR) else { return nil }
     let text = String(cString: name)
     return text.isEmpty || text == "??" ? nil : "/dev/" + text
-}
-
-/// The Claude Code process above this hook: the first ancestor whose executable path says claude.
-func claudePid() -> Int32? {
-    var pid = getppid()
-    for _ in 0..<8 where pid > 1 {
-        var path = [CChar](repeating: 0, count: 4096)
-        if proc_pidpath(pid, &path, UInt32(path.count)) > 0,
-           String(cString: path).lowercased().contains("claude") {
-            return pid
-        }
-        var info = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        pid = info.kp_eproc.e_ppid
-    }
-    return nil
 }
 
 func oneLine(_ text: String, max: Int) -> String {
@@ -286,8 +260,8 @@ let file = NotchPaths.state(sessionId)
 let env = ProcessInfo.processInfo.environment
 let cursorRoots = (event["workspace_roots"] as? [String]) ?? []
 let cursorRoot = cursorRoots.first ?? env["CURSOR_PROJECT_DIR"]
-var state = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder.notch.decode(SessionState.self, from: $0) }
-    ?? SessionState(id: sessionId, cwd: (isCursor ? cursorRoot : string("cwd")) ?? FileManager.default.currentDirectoryPath, now: now)
+let known = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder.notch.decode(SessionState.self, from: $0) }
+var state = known ?? SessionState(id: sessionId, cwd: (isCursor ? cursorRoot : string("cwd")) ?? FileManager.default.currentDirectoryPath, now: now)
 let before = state
 
 state.updatedAt = now
@@ -301,15 +275,72 @@ if isCursor {
 } else if isCodex || isGemini {
     state.entrypoint = isCodex ? AgentKind.codexEntrypoint : AgentKind.geminiEntrypoint
     if let model = string("model") { state.model = model }
-    if state.pid == nil { state.pid = agentPid(named: isCodex ? "codex" : "gemini") }
     if state.appBundleId == nil { state.appBundleId = env["__CFBundleIdentifier"] }
 } else {
-    if state.pid == nil { state.pid = claudePid() }
     if state.appBundleId == nil { state.appBundleId = env["__CFBundleIdentifier"] }
     if state.entrypoint == nil { state.entrypoint = env["CLAUDE_CODE_ENTRYPOINT"] }
     // How this process compacts (the app cannot read another process's environment).
     if (event["agent_id"] as? String) == nil, let compact = AutoCompactEnv.read(env), compact != state.autoCompact { state.autoCompact = compact }
 }
+noteProcess()
+
+/// Which process the chat runs in, and who started it. Looked up with its first event, and again when it is another one (the
+/// chat was opened anew). A chat in the Cursor app has none.
+func noteProcess() {
+    if let pid = state.pid, let found = ProcessTree.process(pid), !RunLife.isGone(found: found.start, began: state.pidStartedAt, lastReport: before.updatedAt) {
+        state.pidStartedAt = found.start
+        // Codex may begin its thread's file, which names who asked for it, after its first event.
+        guard isCodex, state.startedBy == nil, name == "UserPromptSubmit" else { return }
+    }
+    let program: RunStart.Program = isCursor ? .cursor : isCodex ? .codex : isGemini ? .gemini : .claude
+    let chain = RunStart.chain(from: getppid(), read: ProcessTree.process)
+    guard let own = RunStart.own(program, in: chain) else {
+        // In the Cursor app, whatever app Cursor itself was opened from: its chats are never ended with a process.
+        if isCursor, chain.contains(where: \.isCursorApp) { state.appBundleId = "com.todesktop.230313mzl4w4u92" }
+        return
+    }
+    state.pid = chain[own].pid
+    state.pidStartedAt = chain[own].start
+    // Cursor's command line may name its own notes on the folder instead of the folder.
+    if isCursor, known == nil, let folder = CursorFolder.real(state.cwd) {
+        let at = ProcessTree.folder(chain[own].pid)
+        state.cwd = at.flatMap { CursorFolder.isSame($0, (state.cwd as NSString).lastPathComponent) ? $0 : nil } ?? folder
+    }
+    noteStarter(program, chain, own)
+}
+
+/// Who started the chat in this process. Yours stays yours; a run that you go on with by hand becomes yours.
+func noteStarter(_ program: RunStart.Program, _ chain: [RunProcess], _ own: Int) {
+    guard state.startedBy != Starter.person.rawValue else { return }
+    let entrypoint = isClaude ? env["CLAUDE_CODE_ENTRYPOINT"] : nil
+    let thread = isCodex ? string("transcript_path").flatMap { CodexThread.firstLine($0) } : nil
+    let arguments = ProcessTree.arguments(chain[own].pid) ?? []
+    let start = RunStart.origin(of: program, chain: chain, own: own, chat: sessionId, environment: env, arguments: arguments, entrypoint: entrypoint, thread: thread)
+    // An automatic run in a process of its own again: where it runs and how it was started are the new one's.
+    let isAnother = known != nil && before.pid != state.pid
+    if isAnother, state.isAutomatic {
+        if isClaude { state.entrypoint = entrypoint }
+        state.appBundleId = env["__CFBundleIdentifier"] ?? state.appBundleId
+        state.tty = nil; state.tmuxPane = nil
+    }
+    let isConversation = RunStart.isConversation(program, arguments: arguments, entrypoint: entrypoint, thread: thread)
+    // A word that comes late (a Codex thread's) is not about what the chat did in this same process until now.
+    let since = start.starter == nil ? now : chain[own].start
+    guard let starter = RunStart.settled(start.starter, isConversation: isConversation, wasAutomatic: isAnother && before.isAutomatic ? true
+        : DayLog.wasAutomatic(sessionId, before: since, now: now)) else { return }
+    state.startedBy = starter.rawValue
+    if starter == .person || isAnother { state.parentId = nil }
+    guard starter == .chat, state.parentId == nil else { return }
+    state.parentId = start.parent ?? start.caller.flatMap { RunStart.chat(running: $0, in: chats(), own: sessionId) }
+}
+
+/// Every chat the notch knows now.
+func chats() -> [SessionState] {
+    ((try? FileManager.default.contentsOfDirectory(at: NotchPaths.sessions, includingPropertiesForKeys: nil)) ?? [])
+        .filter { $0.pathExtension == "json" }
+        .compactMap { (try? Data(contentsOf: $0)).flatMap { try? JSONDecoder.notch.decode(SessionState.self, from: $0) } }
+}
+
 // The session that launched this one, when its launcher said so (`AI_NOTCH_PARENT_SESSION`): an id only.
 if let parent = ParentLinks.explicit(env["AI_NOTCH_PARENT_SESSION"], own: state.id) { state.parentId = parent }
 // The terminal it runs in, once: the agent's controlling terminal, and tmux's pane.

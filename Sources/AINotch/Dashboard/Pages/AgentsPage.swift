@@ -12,19 +12,22 @@ struct AgentsPage: View {
     @StateObject private var branches: BranchesLanes
     @ObservedObject private var aim = AgentsAim.shared
     @AppStorage(AgentsLook.key) private var look = AgentsLook.list
+    /// The list goes to its automatic runs, once.
+    @State private var goesToRuns = false
 
     init(model: ReleaseBoardModel, state: DashboardState) {
         self.model = model; self.state = state
         _branches = StateObject(wrappedValue: model.sessions.map { BranchesLanes($0) } ?? BranchesSample.lanes(model.fixture ? BranchesSample.clicks ?? 17 : 0))
-        _page = StateObject(wrappedValue: model.sessions.map { AgentsPageModel($0) } ?? (model.fixture ? BranchesSample.clicks.map(BranchesSample.toClick) : nil) ?? AgentsPageModel(model.fixture ? AgentsSample.make(8) : nil))
+        _page = StateObject(wrappedValue: model.sessions.map { AgentsPageModel($0, details: ChatDetails.card(model)) } ?? (model.fixture ? BranchesSample.clicks.map(BranchesSample.toClick) : nil) ?? AgentsPageModel(model.fixture ? AgentsSample.make(8) : nil))
     }
 
     var body: some View {
-        AgentsContent(page: page, branches: branches, look: look, query: model.query, opened: state.expandedSessions, toggle: state.toggleExpanded)
+        AgentsContent(page: page, branches: branches, look: look, query: model.query, opened: state.expandedSessions, toggle: state.toggleExpanded, goesToRuns: $goesToRuns)
             .onAppear { take(); see(state.visible); follow() }
             .onChange(of: state.chatToShow) { take() }
             .onChange(of: state.visible) { see(state.visible); follow() }
             .onChange(of: aim.wish) { follow() }
+            .onChange(of: aim.wantsRuns) { follow() }
             .onChange(of: look) { see(state.visible) }
             .onDisappear { see(false) }
     }
@@ -34,6 +37,11 @@ struct AgentsPage: View {
     private func see(_ on: Bool) { page.setVisible(on); branches.setOn(on && look == .branches, picked: page.picked) }
     /// "See why" from the notch, Today or a notification.
     private func follow() {
+        if state.visible, aim.takeRuns() {
+            look = .list
+            if !state.expandedSessions.contains(AgentsLine.othersKey) { state.toggleExpanded(AgentsLine.othersKey) }
+            goesToRuns = true
+        }
         guard state.visible, aim.wish != nil, let wish = aim.take() else { return }
         page.picked = wish.session
         look = .branches
@@ -53,6 +61,7 @@ struct AgentsContent: View {
     var query = ""
     var opened: Set<String> = []
     var toggle: (String) -> Void = { _ in }
+    var goesToRuns: Binding<Bool> = .constant(false)
     @State var filter: AgentsFilter?
     /// What the pointer is on, in the picture or in the list: both show it.
     @State var hovered: String?
@@ -69,7 +78,7 @@ struct AgentsContent: View {
     }
 
     @ViewBuilder private func street(_ room: PageRoom) -> some View {
-        let s = page.snapshot, map = AgentsStreet(s, room: room, filter: filter, query: query), ground = map.ground, side: CGFloat = s.rows.isEmpty || !s.source.hasData ? 0 : room.pick(404, 300), gap: CGFloat = side == 0 ? 0 : room.pick(48, 28)
+        let s = page.snapshot, map = AgentsStreet(s, room: room, filter: filter, query: query), ground = map.ground, side: CGFloat = page.selected == nil || !s.source.hasData ? 0 : room.pick(404, 300), gap: CGFloat = side == 0 ? 0 : room.pick(48, 28)
         let left = room.w - 2 * room.pad - side - gap, top = ground + room.pick(18, 11), foot = room.pick(38, 28)
         BandPicture(scene: map.scene, size: map.size, hovered: hovered, picked: page.selected?.id, words: AgentsStreet.spoken(s),
                     hands: BandHands(over: { id in isOnPicture = id != nil; if hovered != id { hovered = id } }, pick: { page.picked = $0; onList = true }, open: { page.picked = $0; page.actions.open($0) }))
@@ -77,8 +86,8 @@ struct AgentsContent: View {
         PageGround().frame(width: room.w, height: max(room.h - ground, 1)).placed(0, ground)
         if let row = page.selected, let house = map.scene.houses.first(where: { $0.id == row.id }) { AgentsUnderline(width: CGFloat(house.width)).placed(CGFloat(house.x - house.width / 2), map.quay + room.pick(9.5, 7.5)) }
         ForEach(map.heads) { h in AgentsHeadChip(head: h, on: filter == h.id, isBig: room.isBig) { filter = filter == h.id ? nil : h.id }.placed(h.x, map.quay + room.pick(14, 9.5)) }
-        AgentsHeadline(page: page, room: room).placed(room.pad, room.pick(90, 73))
-        AgentsTable(page: page, query: query, opened: opened, toggle: toggle, filter: $filter, hovered: Binding { hovered } set: { hovered = $0; isOnPicture = false }, focused: $onList, width: left, foot: foot, isBig: room.isBig)
+        AgentsHeadline(page: page, room: room).placed(room.pad, room.pick(76, 59))
+        AgentsTable(page: page, query: query, opened: opened, toggle: toggle, filter: $filter, hovered: Binding { hovered } set: { hovered = $0; isOnPicture = false }, goesToRuns: goesToRuns, focused: $onList, width: left, foot: foot, isBig: room.isBig)
             .frame(width: left, height: max(room.h - top, 60 + foot), alignment: .topLeading).placed(room.pad, top)
         if side > 0, let row = page.selected {
             AgentsSide(row: row, detail: page.detail?.id == row.id ? page.detail : nil, files: page.files, now: page.now, actions: page.actions, isMain: page.asks.isEmpty, isBig: room.isBig, width: side)
@@ -175,6 +184,7 @@ private struct AgentsTable: View {
     let toggle: (String) -> Void
     @Binding var filter: AgentsFilter?
     @Binding var hovered: String?
+    @Binding var goesToRuns: Bool
     @FocusState.Binding var focused: Bool
     /// The keyboard is here, and not because of a click.
     @State private var hasRing = false
@@ -183,36 +193,45 @@ private struct AgentsTable: View {
     @State private var bottom: CGFloat = .infinity
     @State private var tall: CGFloat = .infinity
 
-    private var rows: [AgentsRow] { page.snapshot.rows.filter { (filter == nil || $0.tone == filter?.tone) && (query.isEmpty || $0.matches(query)) } }
-
     var body: some View {
-        let s = page.snapshot, rows = rows, c = AgentsColumns(width, big: isBig)
+        let s = page.snapshot, lines = AgentsLine.list(s, filter: filter, query: query, opened: opened), c = AgentsColumns(width, big: isBig)
         VStack(alignment: .leading, spacing: 0) {
-            if s.source.hasData, !s.rows.isEmpty {
-                HStack(spacing: 0) {
+            if s.source.hasData, !s.isEmpty {
+                // Over the closed row of the runs alone they would name nothing.
+                if lines.isEmpty || lines.contains(where: { $0.row != nil }) { HStack(spacing: 0) {
                     head("Agent").frame(width: c.name, alignment: .leading)
                     head("Doing now"); Spacer(minLength: 0)
                     head("This step").frame(width: c.step, alignment: .trailing)
                     head("This request").frame(width: c.request, alignment: .trailing)
                     head("Whole chat").frame(width: c.chat, alignment: .trailing)
-                }.frame(height: isBig ? 26 : 20).accessibilityHidden(true)
-                if rows.isEmpty { empty("No agent matches", filter == nil ? "Nothing here matches \u{201C}\(query)\u{201D}." : "Choose the count again to see all agents.") } else { list(rows, c) }
+                }.frame(height: isBig ? 26 : 20).accessibilityHidden(true) }
+                if lines.isEmpty { empty("No agent matches", filter == nil ? "Nothing here matches \u{201C}\(query)\u{201D}." : "Choose the count again to see all agents.") } else { list(lines, c) }
             }
         }
     }
 
-    private func list(_ rows: [AgentsRow], _ c: AgentsColumns) -> some View {
-        let doing = c.doing(width), tops = tops(rows, doing), overflows = (tops.last ?? 0) > tall + 0.5
-        let picked = rows.firstIndex { $0.id == page.selected?.id }
-        let below = overflows ? rows.indices.filter { tops[$0] + AgentsRow.mainHeight(isBig) > bottom + 0.5 }.map { rows[$0] } : []
+    private func list(_ rows: [AgentsLine], _ c: AgentsColumns) -> some View {
+        let doing = c.doing(width), tops = tops(rows, doing), overflows = (tops.last ?? 0) > tall + 0.5, lead: CGFloat = isBig ? 60 : 50
+        let picked = page.selected?.id, columns = (name: c.name, doing: doing, step: c.step, request: c.request, chat: c.chat)
+        let below = overflows ? rows.indices.filter { tops[$0] + rows[$0].least(isBig) > bottom + 0.5 }.map { rows[$0] } : []
         return ScrollViewReader { scroll in
             VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                            AgentsRowView(row: row, now: page.now, columns: (c.name, doing, c.step, c.request, c.chat), isBig: isBig, selected: i == picked, over: hovered == row.id, open: opened.contains(row.id), focused: focused && hasRing,
-                                          room: overflows ? bottom - tops[i] + 0.5 : .infinity,
-                                          toggle: { toggle(row.id) }, point: { on in if on { hovered = row.id } else if hovered == row.id { hovered = nil } }, pick: { page.picked = row.id }, go: { page.picked = row.id; page.actions.open(row.id) })
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, line in
+                            let room = overflows ? bottom - tops[i] + 0.5 : .infinity
+                            switch line {
+                            case .chat(let row):
+                                AgentsRowView(row: row, now: page.now, columns: columns, isBig: isBig, selected: row.id == picked, over: hovered == row.id, open: opened.contains(row.id), focused: focused && hasRing, room: room,
+                                              toggle: { toggle(row.id) }, point: { on in if on { hovered = row.id } else if hovered == row.id { hovered = nil } }, pick: { page.picked = row.id }, go: { page.picked = row.id; page.actions.open(row.id) })
+                            case .started(let row):
+                                AgentsStartedRow(row: row, isOpen: opened.contains(line.id) || !query.isEmpty, isBig: isBig, lead: lead) { toggle(line.id) }.opacity(room < line.least(isBig) ? 0 : 1)
+                            case .run(let row):
+                                AgentsRunRow(row: row, now: page.now, columns: columns, isBig: isBig, selected: row.id == picked, focused: focused && hasRing, lead: lead, pick: { page.picked = row.id }, go: { page.picked = row.id })
+                                    .opacity(room < line.least(isBig) ? 0 : 1)
+                            case .others:
+                                AgentsOthersRow(runs: page.snapshot.automatic, ofEnded: page.snapshot.ofEnded, isOpen: opened.contains(line.id) || !query.isEmpty, isBig: isBig, lead: lead) { toggle(line.id) }.opacity(room < line.least(isBig) ? 0 : 1)
+                            }
                         }
                     }
                     .padding(.horizontal, 10)
@@ -223,7 +242,7 @@ private struct AgentsTable: View {
                 // What is below is said in the page's last line, so it never covers a row.
                 ZStack(alignment: .trailing) {
                     Color.clear
-                    if !below.isEmpty { DKMorePill(text: Self.more(below)) { withAnimation(.dashSmooth) { scroll.scrollTo(below[min(below.count, 4) - 1].id, anchor: .bottom) } } }
+                    if !below.isEmpty { DKMorePill(text: AgentsLine.more(below, runs: page.snapshot.automatic.count)) { withAnimation(.dashSmooth) { scroll.scrollTo(below[min(below.count, 4) - 1].id, anchor: .bottom) } } }
                 }.frame(height: foot)
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { tall = $0 - foot }
@@ -231,22 +250,25 @@ private struct AgentsTable: View {
             .onChange(of: focused) { hasRing = focused && !PageFocus.isByMouse }
             .onMoveCommand { d in
                 hasRing = true
-                guard let i = rows.firstIndex(where: { $0.id == page.selected?.id }), d == .up || d == .down else { return }
-                let next = rows[min(rows.count - 1, max(0, i + (d == .up ? -1 : 1)))].id
+                // Chats and open runs; the lines that open something take a click.
+                let ids = rows.compactMap(\.row?.id)
+                guard !ids.isEmpty, d == .up || d == .down else { return }
+                let next = ids.firstIndex { $0 == page.selected?.id }.map { ids[min(ids.count - 1, max(0, $0 + (d == .up ? -1 : 1)))] } ?? ids[0]
                 page.picked = next; scroll.scrollTo(next)
             }
-            .onKeyPress(.return) { if let id = page.selected?.id { page.actions.open(id) }; return .handled }
+            .onKeyPress(.return) { if let row = page.selected, !row.isRun { page.actions.open(row.id) }; return .handled }
+            .onChange(of: goesToRuns, initial: true) {
+                guard goesToRuns else { return }
+                goesToRuns = false
+                // Once the opened rows are laid out.
+                Task { @MainActor in scroll.scrollTo(AgentsLine.othersKey, anchor: .top) }
+            }
             .accessibilityElement(children: .contain).accessibilityLabel("Agents")
         }
     }
 
     /// Where each row begins, and at the end the height of all.
-    private func tops(_ rows: [AgentsRow], _ doing: CGFloat) -> [CGFloat] { rows.reduce(into: [0]) { $0.append($0[$0.count - 1] + $1.height(open: opened.contains($1.id), doing: doing, big: isBig)) } }
-    /// "3 more below, all finished".
-    static func more(_ rows: [AgentsRow]) -> String {
-        let n = rows.count, finished = rows.allSatisfy { $0.tone == .done || $0.tone == .idle }
-        return "\(n) more below" + (finished ? n == 1 ? ", finished" : n == 2 ? ", both finished" : ", all finished" : "")
-    }
+    private func tops(_ rows: [AgentsLine], _ doing: CGFloat) -> [CGFloat] { rows.reduce(into: [0]) { $0.append($0[$0.count - 1] + $1.height(open: opened.contains($1.id), doing: doing, big: isBig)) } }
 
     private func head(_ t: String) -> some View { Text(t).font(.page(11.5)).foregroundStyle(PageInk.quiet).lineLimit(1).fixedSize() }
 

@@ -52,6 +52,7 @@ struct PullRequestDetailActions {
     var copyCommit: () -> Void = {}
     var reveal: () -> Void = {}
     var openReport: () -> Void = {}
+    var mute: () -> Void = {}
     var reviewBranch: () -> Void = {}
     var lessons: () -> Void = {}
     var refresh: () -> Void = {}
@@ -90,12 +91,12 @@ struct PullRequestDetailBoard: View, @MainActor Equatable {
         PRDetailAnswer(state: state, width: map.answer.width, isBig: isBig, tall: ui.tall, actions: actions).placed(map.answer.x, PullRequestDetailStreet.top(room))
         lists(map, room)
         PRDetailTabs(details: state.details, url: state.url, mode: $ui.mode, actions: actions, isBig: isBig).frame(width: room.w - 2 * room.pad + 20, height: room.pick(30, 26)).placed(room.pad - 10, room.h - room.pick(40, 31))
-        more.placed(room.w - room.pad - 32, room.pick(85, 68))
+        more.placed(room.w - room.pad - 32, room.pick(71, 54))
         PageTagLayer(tag: tag(map), width: room.w)
         if ui.menu {
             Color.clear.contentShape(Rectangle()).onTapGesture { ui.menu = false }.accessibilityHidden(true)
             PRDetailMenu(menu: state.menu, commit: state.details.commit, close: { ui.menu = false }, actions: actions, models: slots.models)
-                .placed(room.w - room.pad - 268, room.pick(120, 101))
+                .placed(room.w - room.pad - 268, room.pick(106, 87))
         }
     }
 
@@ -391,6 +392,7 @@ struct PRDetailMenu: View {
             if !commit.isEmpty { item("Copy commit", "number", commit, on: true, actions.copyCommit) }
             if menu.clone { item("Show in Finder", "folder", on: true, actions.reveal) }
             if menu.canPin { item(menu.pinned ? "Unpin" : "Pin", menu.pinned ? "pin.slash" : "pin", "P", on: true) { actions.togglePin("") } }
+            if let muted = menu.muted { item(muted ? "Unmute notifications" : "Mute notifications", muted ? "bell" : "bell.slash", on: true, actions.mute).help("No notifications about this pull request until it closes.") }
             rule
             item("Switch pull request", "arrow.left.arrow.right", "\u{2318}K", on: true, actions.switchTo)
             item("Review a branch", "arrow.triangle.branch", "\u{21E7}\u{2318}B", on: true, actions.reviewBranch)

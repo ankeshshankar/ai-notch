@@ -2,13 +2,13 @@ import Foundation
 
 /// Lines committed to each repository per day, from `git log --numstat`, for comparing with
 /// what Claude Code wrote. Lockfiles and binary files are left out: they are not written code.
-/// Half a year of history in every repository takes seconds of work, and only the notch's Code panel shows it: it is
-/// read when that panel opens, never on a timer.
+/// Half a year of history in every repository takes seconds of work, and only the Code page shows it: it is
+/// read when that page opens, never on a timer.
 final class GitStats: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ai-notch.git", qos: .utility)
     private let onUpdate: @Sendable ([String: [String: LineTally]]) -> Void
     private static let skipped = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "Podfile.lock", "Cargo.lock", "Gemfile.lock", "composer.lock"]
-    /// Opening the panel again sooner than this shows the last reading as it is.
+    /// Opening the page again sooner than this shows the last reading as it is.
     static let minGap: Double = 300
     /// The last good reading of each repository; used only on `queue`.
     private var last: [String: [String: LineTally]] = [:]

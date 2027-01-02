@@ -4,7 +4,7 @@ import Foundation
 // The Prod page's data and the rules on it, all pure so `--prodpage-selfcheck` can check them on
 // made-up answers: the range, the health numbers' series (min, max, change, level), the timeline
 // ("what happened before": merged, ordered, bounded) and the small local history of what this app
-// itself saw. Fetching is ProdPageSource.swift; the views are ProdPageViews.swift.
+// itself saw. Fetching is ProdPageSource.swift; the views are the dashboard's (Dashboard/Pages/ProductionPage.swift, ProductionNumbers.swift).
 
 /// How far back the page looks. Remembered.
 enum ProdRange: String, CaseIterable, Sendable {
@@ -174,9 +174,6 @@ enum ProdTimeline {
         if let entry, !all.contains(where: { $0.sameThing == entry.sameThing && abs($0.at - entry.at) <= samePlaceWindow }) { all.append(entry) }
         return Array(all.filter { $0.at >= now - keepFor }.sorted(by: order).prefix(keepMost))
     }
-
-    /// "12:41 PM" today, "Tue 12:41 PM" within a week.
-    static func timeText(_ at: Double, now: Double, calendar: Calendar = .current) -> String { ClockTime.day(at, now: now, calendar: calendar) }
 }
 
 // MARK: Reading Datadog's answers

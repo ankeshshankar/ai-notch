@@ -110,9 +110,9 @@ final class Hotkeys {
         case .toggle:
             controller.toggleFromKeyboard()
         case .jump:
-            let target = store.sessions.first { $0.phase == .waiting }
-                ?? store.sessions.filter { $0.phase == .idle && $0.finishedAt != nil }.max { ($0.finishedAt ?? 0) < ($1.finishedAt ?? 0) }
-                ?? store.sessions.first
+            let target = store.listed.first { $0.phase == .waiting }
+                ?? store.listed.filter { $0.phase == .idle && $0.finishedAt != nil }.max { ($0.finishedAt ?? 0) < ($1.finishedAt ?? 0) }
+                ?? store.listed.first
             if let target {
                 controller.collapse()
                 Jump.to(target)
@@ -122,7 +122,7 @@ final class Hotkeys {
         case .board:
             ReleaseBoardController.shared.toggle()
         case .allow, .deny:
-            let onPage = controller.isExpanded && controller.openPanel == nil, pager = controller.pager
+            let onPage = controller.isExpanded && !controller.isVPNOpen, pager = controller.pager
             guard let target = AnswerKeys.target(onPage: onPage, shown: pager.pages.shown, pending: store.approvals.pending.map(\.request)) else { return }
             let answer = { controller.answer(target.id, key == .allow ? .allow : .deny) }
             if onPage { pager.tap("ask:\(target.id)", answer) } else { answer() }

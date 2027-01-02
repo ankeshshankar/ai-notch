@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 /// The menu bar while the dashboard is in front. Everything in the top bar is also a command here:
-/// the tabs (1-7), the time range, refresh and search. An accessory app has no menu of its own,
+/// the tabs (1-9 and 0), the time range, refresh, search, the pin and Setup. An accessory app has no menu of its own,
 /// so this adds the minimum a window needs: the app menu, Edit (the search field), Dashboard.
 @MainActor
 enum DashboardMenu {
@@ -17,6 +17,10 @@ enum DashboardMenu {
             let menu = NSMenu()
             menu.addItem(withTitle: "Quit AI Notch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             app.submenu = menu
+            let setup = NSMenuItem(title: "Setup\u{2026}", action: #selector(Handler.setup), keyEquivalent: ",")
+            setup.target = handler
+            menu.insertItem(setup, at: 0)
+            menu.insertItem(.separator(), at: 1)
             let edit = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""); main.addItem(edit)
             let editMenu = NSMenu(title: "Edit")
             editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -31,8 +35,8 @@ enum DashboardMenu {
         let item = NSMenuItem(title: "Dashboard", action: nil, keyEquivalent: "")
         let menu = NSMenu(title: "Dashboard")
         menu.autoenablesItems = true
-        for (index, tab) in DashTab.allCases.enumerated() {
-            let entry = NSMenuItem(title: tab.title, action: #selector(Handler.pickTab(_:)), keyEquivalent: "\(index + 1)")
+        for tab in DashTab.allCases {
+            let entry = NSMenuItem(title: tab.title, action: #selector(Handler.pickTab(_:)), keyEquivalent: tab.key)
             entry.target = handler
             entry.representedObject = tab.rawValue
             menu.addItem(entry)
@@ -80,6 +84,9 @@ enum DashboardMenu {
             menu.addItem(entry)
         }
         menu.addItem(.separator())
+        let pin = NSMenuItem(title: "Keep in Front", action: #selector(Handler.pin), keyEquivalent: "")
+        pin.target = handler
+        menu.addItem(pin)
         let close = NSMenuItem(title: "Close Dashboard", action: #selector(Handler.close), keyEquivalent: "w")
         close.target = handler
         menu.addItem(close)
@@ -127,6 +134,8 @@ enum DashboardMenu {
         @objc func refresh() { controller?.state.refresh() }
         @objc func search() { controller?.state.focusSearch() }
         @objc func close() { controller?.hide() }
+        @objc func pin() { controller?.togglePin() }
+        @objc func setup() { controller?.openSetup() }
         @objc func reviewShortcuts() { onPullRequests { showReviewShortcuts() } }
         @objc func switchPR() { onPullRequests { showCompactPicker() } }
         @objc func reviewBranch() { onPullRequests { startBranchReview() } }
@@ -140,7 +149,9 @@ enum DashboardMenu {
         }
 
         func validateMenuItem(_ item: NSMenuItem) -> Bool {
+            if item.action == #selector(setup) { return true }
             guard let controller, controller.isOpen else { return false }
+            if item.action == #selector(pin) { item.state = controller.state.isPinned ? .on : .off }
             if let raw = item.representedObject as? String {
                 if item.action == #selector(pickTab(_:)) { item.state = controller.state.tab.rawValue == raw ? .on : .off }
                 if item.action == #selector(pick(_:)) { item.state = controller.state.pane.rawValue == raw ? .on : .off }

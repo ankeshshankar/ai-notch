@@ -176,12 +176,10 @@ final class ReviewQueueTests: XCTestCase {
         guard case .previousRunning(let run, let restarts) = PRQueueView.of(key: key, head: b, ledger: ledger) else { return XCTFail("expected previousRunning") }
         XCTAssertEqual(run.head, a)
         XCTAssertFalse(restarts)
-        XCTAssertEqual(PRQueueView.of(key: key, head: b, ledger: ledger).previousCommitText, "Reviewing · previous commit")
         // Being stopped for it.
         var stopping = running(a); stopping.supersededBy = b
         ledger.set(stopping)
         XCTAssertEqual(PRQueueView.of(key: key, head: b, ledger: ledger), .previousRunning(running: stopping, restarts: true))
-        XCTAssertEqual(PRQueueView.of(key: key, head: b, ledger: ledger).previousCommitText, "Restarting · new commit")
         // The older commit's own page is not the waiting one.
         XCTAssertEqual(PRQueueView.of(key: key, head: a, ledger: ledger), .plain)
         waiting.phase = .reviewing
@@ -198,7 +196,6 @@ final class ReviewQueueTests: XCTestCase {
         let view = PRQueueView.of(key: key, head: b, ledger: ledger)
         XCTAssertEqual(view, .behind(other))
         XCTAssertEqual(view.behindText, "It waits for the review of api #12; one runs at a time.")
-        XCTAssertNil(view.previousCommitText)
         // Nothing runs: plain.
         var idle = ReviewLedger()
         idle.set(ReviewRecord(key: key, head: b, phase: .queued, auto: true, queuedAt: 3))

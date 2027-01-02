@@ -18,13 +18,14 @@ enum ProductionCheck {
         expect(fine.errors.value == "0.1%" && fine.reply.value == "180 ms" && fine.errors.minutes == 60 && fine.people == 3860, "healthy: the three figures")
         let bad = F.state("alert")
         expect(bad.health == .bad && bad.count.open == 1 && bad.detail.contains("1 alert is open.") && bad.detail.contains("51 of 52"), "alert: \(bad.detail)")
-        expect(bad.cards.count == 1 && bad.cards[0].tone == .bad && bad.cards[0].over == "Production for 9 min" && bad.cards[0].url != nil && bad.cards[0].alerts, "alert: one red card with its time and page")
+        expect(bad.cards.count == 1 && bad.cards[0].tone == .bad && bad.cards[0].over == "Production for 9 min" && bad.cards[0].url != nil, "alert: one red card with its time and page")
         expect(bad.cards[0].detail.contains("after Backend 1.2.0 was released") && bad.cards[0].release != nil, "alert: names the release just before it: \(bad.cards[0].detail)")
         expect(bad.groups[0].tone == .failed && !bad.past.contains { $0.id.contains("m:100") }, "alert: its group is first, and it is not a past alert")
         let look = F.state("look")
         expect(look.health == .look && look.cards.count == 3 && look.cards.allSatisfy { $0.tone == .look }, "look: a warning, a worse release and a Watchdog story")
         expect(look.count.noData == 1 && look.detail.contains("1 has no data"), "look: a monitor without data is not called fine")
         expect(F.state("quiet").snoozedUntil != nil && look.snoozedUntil == nil, "quiet: says until when")
+        snooze(expect)
 
         // The server, by launch.json's limits: over the hour, and a sudden problem over the last 15 minutes.
         let sudden = F.state("sudden")
@@ -174,6 +175,24 @@ enum ProductionCheck {
         }
         print("production page: \(checks - failures)/\(checks) passed")
         return failures == 0 ? 0 : 1
+    }
+
+    /// "Snooze 1 h" is there whenever production is on and not quiet yet, whatever the page speaks of; "End snooze" in its place while it is.
+    private static func snooze(_ expect: (Bool, String) -> Void) {
+        typealias F = ProductionFixture
+        for name in F.names { expect(F.state(name).canSnooze == !["quiet", "missing"].contains(name), "\(name): Snooze 1 h is there whenever production is on and not quiet") }
+        for (what, id) in [("a worse release", "d"), ("a Watchdog story", "w")] {
+            var i = F.input("look")
+            i.snapshot.allMonitors[9].status = "OK"
+            if id == "d" { i.snapshot.watchdog = [] } else { i.snapshot.deploys = [] }
+            let s = ProductionState.make(i)
+            expect(s.cards.count == 1 && s.cards[0].id.hasPrefix(id) && s.canSnooze, "\(what) in front: Snooze 1 h is still there: \(s.cards.map(\.id))")
+        }
+        var unwell = F.input("healthy"); unwell.server = F.server(F.hour(errors: 0.1, ms: 480), sudden: nil)
+        let s = ProductionState.make(unwell)
+        expect(s.health == .look && s.cards.isEmpty && s.canSnooze, "slow with no card: Snooze 1 h is still there")
+        var off = F.input("healthy"); off.snapshot.access = .notConfigured
+        expect(!ProductionState.make(off).canSnooze, "production that is not set up has nothing to quiet")
     }
 
     /// Draws the page off the screen and looks at strips that must stay empty: the columns `at`, in points.

@@ -333,7 +333,7 @@ struct IssuesBoard: View {
     }
     private static let again = "Signs in to Linear again in your browser, for reading only"
 
-    /// One line for each, under the line of the week, on the side where no issue is told.
+    /// One line for each, under the bar, on the side where no issue is told.
     @ViewBuilder private func notes(_ plan: IssuesPlan) -> some View {
         let texts = isLost ? [] : [state.beyond, state.authNote, known ? d.more.map { "\($0) issues were read." } : nil].compactMap(\.self)
         let wide = max(0, min(plan.width - plan.pad * 2 - (plan.isBig ? 620 : 430), 460))

@@ -49,17 +49,11 @@ final class AgentGroupsTests: XCTestCase {
         XCTAssertEqual(rows[1].elapsed, 150)
     }
 
-    func testStepAndStripWords() {
+    func testStepWords() {
         var s = session("s", .working)
         XCTAssertEqual(StepText.current(of: s), "Thinking")
         s.current = ToolNow(id: "t", name: "mcp__x__Edit", server: "x", since: 0)
         XCTAssertEqual(StepText.current(of: s), "Editing")
         XCTAssertEqual(StepText.current(of: session("w", .waiting)), "Waiting for you")
-        XCTAssertEqual(AgentStrip.counts(running: 3, agents: 5), "3 running \u{00B7} 5 helpers")
-        XCTAssertEqual(AgentStrip.counts(running: 0, agents: 1), "1 helper")
-        XCTAssertNil(AgentStrip.counts(running: 0, agents: 0))
-        XCTAssertEqual(AgentStrip.needsYou(1), "1 needs you")
-        XCTAssertEqual(AgentStrip.needsYou(3), "3 need you")
-        XCTAssertNil(AgentStrip.needsYou(0))
     }
 }

@@ -14,6 +14,7 @@ struct AgentsSide: View {
     @State private var allEarlier = false
     @State var showsChanges = false
     @State private var asksQuit = false
+    @State var showsDetails = false
     let width: CGFloat
     /// The times' own column, with a clear space after the longest.
     private var clock: CGFloat { isBig ? 76 : 66 }
@@ -33,7 +34,7 @@ struct AgentsSide: View {
                         .help([detail?.line(row.place) ?? row.place, row.agent, row.model].compactMap { $0 }.joined(separator: "\n"))
                 }
                 Spacer(minLength: 0)
-                if row.controls.canAsk { controls }
+                if row.controls.canAsk || actions.details != nil { controls }
             }.frame(height: isBig ? 40 : 34)
             if let asked { Text(asked).font(.page(note, 500)).foregroundStyle(row.controls.trouble ? PageInk.bad : PageInk.need).padding(.top, 6) }
         } known: {
@@ -45,7 +46,7 @@ struct AgentsSide: View {
             memory.padding(.top, isBig ? 10 : 6).padding(.bottom, isBig ? 12 : 8)
             HStack(spacing: 8) {
                 Button("Open chat") { actions.open(row.id) }.buttonStyle(.page(main: isMain, key))
-                    .disabled(!row.canOpen).help(row.canOpen ? "Brings its window to the front" : "The app this chat runs in is not known")
+                    .disabled(!row.canOpen).help(row.canOpen ? "Brings its window to the front" : row.isRun ? "A program started it, so it has no window" : "The app this chat runs in is not known")
                 Button("See changes") { showsChanges = true }.buttonStyle(.page(key))
                     .disabled(known.isEmpty).help(known.isEmpty ? changesNote ?? "" : "Each edit this chat made")
                     .popover(isPresented: $showsChanges, arrowEdge: .leading) { AgentsChanges(chat: row.name, files: known, transcript: row.transcript ?? "", lines: actions.lines) }
@@ -57,16 +58,21 @@ struct AgentsSide: View {
 
     private var controls: some View {
         Menu {
-            if row.controls.takesNote { Button(row.controls.hasNote ? "Change the note\u{2026}" : "Send a note\u{2026}") { actions.note(row.id) } }
-            Button(row.controls.isPaused ? "Resume" : "Pause") { actions.pause(row.id) }
-            if !row.controls.isStopping {
-                Divider()
-                if row.controls.quits { Button("Quit this agent\u{2026}", role: .destructive) { asksQuit = true } }
-                else { Button("Stop before its next step", role: .destructive) { actions.stop(row.id) } }
+            if actions.details != nil { Button("All details\u{2026}") { showsDetails = true } }
+            if row.controls.canAsk {
+                if actions.details != nil { Divider() }
+                if row.controls.takesNote { Button(row.controls.hasNote ? "Change the note\u{2026}" : "Send a note\u{2026}") { actions.note(row.id) } }
+                Button(row.controls.isPaused ? "Resume" : "Pause") { actions.pause(row.id) }
+                if !row.controls.isStopping {
+                    Divider()
+                    if row.controls.quits { Button("Quit this agent\u{2026}", role: .destructive) { asksQuit = true } }
+                    else { Button("Stop before its next step", role: .destructive) { actions.stop(row.id) } }
+                }
             }
         } label: { Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold)).foregroundStyle(PageInk.line).frame(width: 28, height: 28).contentShape(Rectangle()) }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .help("Pause, stop or send a note").accessibilityLabel("Actions for \(row.name)")
+            .help(row.controls.canAsk ? "All details, pause, stop or send a note" : "All details").accessibilityLabel("Actions for \(row.name)")
+            .popover(isPresented: $showsDetails, arrowEdge: .leading) { actions.details?(row.id) }
             .confirmationDialog("Quit \(row.name)?", isPresented: $asksQuit) { Button("Quit", role: .destructive) { actions.stop(row.id) } } message: { Text("Its process ends now. Work it has not saved is lost.") }
     }
     private var asked: String? {

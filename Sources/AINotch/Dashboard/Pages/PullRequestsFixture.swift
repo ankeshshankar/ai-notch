@@ -6,7 +6,7 @@ import ReviewCore
 /// the real ones, so a picture also shows the counting.
 @MainActor
 enum PullRequestsFixture {
-    static let names = ["normal", "empty", "many", "long", "one", "reading", "failed", "old", "off", "files", "unread", "twelve", "sixty", "calm"]
+    static let names = ["normal", "empty", "many", "long", "one", "reading", "failed", "old", "off", "files", "unread", "twelve", "sixty", "calm", "muted"]
 
     static func pr(_ id: Int, _ title: String, _ repo: String, mine: Bool, openedHours: Double, approved: Int = 0, of: Int = 2, build: BuildState? = .succeeded, step: Bool = false,
                    answer: PRReview = .none, changes: Bool = false, draft: Bool = false, comments: Int = 0, now: Double) -> PullRequest {
@@ -93,6 +93,8 @@ enum PullRequestsFixture {
         // My own pull request with every approval and green tests waits for me to merge it.
         let input = PullRequestsData.Input(prs: prs, counts: .make(sessions: [], pullRequests: prs.map(WorkPullRequest.init), runs: [], issues: [], now: now), runs: name == "normal" ? ["acme/backend#101": PullRequestRun(url: URL(string: "https://bitbucket.org/acme/backend/pipelines/results/101"), step: "Unit tests")] : [:],
                                            reviews: reviews, work: work, query: query, now: now)
-        return PullRequestsState(data: .make(input), source: source, changes: changes, merged: PullRequestsState.today(merged, [], query: query, now: day + 86_000), mergedSource: mergedSource, query: query, readAt: now - 60, now: now)
+        return PullRequestsState(data: .make(input), source: source, changes: changes, merged: PullRequestsState.today(merged, [], query: query, now: day + 86_000), mergedSource: mergedSource, query: query, readAt: now - 60, now: now,
+                                 // One of each kind of row, and every one with a long title.
+                                 muted: Set(prs.filter { name == "long" || name == "muted" && [101, 201, 105].contains($0.ref.id) }.map(\.id)))
     }
 }

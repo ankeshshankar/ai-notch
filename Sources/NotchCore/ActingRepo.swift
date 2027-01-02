@@ -15,7 +15,7 @@ public enum ActingRepo {
     public static func isNoise(_ path: String) -> Bool {
         let p = WorkTree.real(path)
         let home = WorkTree.real(NSHomeDirectory())
-        for prefix in ["/private/tmp", "/tmp", "/private/var/folders", "/var/folders", home + "/Library/Caches", home + "/.cache"] where p == prefix || p.hasPrefix(prefix + "/") { return true }
+        for prefix in ["/private/tmp", "/tmp", "/private/var/tmp", "/var/tmp", "/private/var/folders", "/var/folders", home + "/Library/Caches", home + "/.cache"] where p == prefix || p.hasPrefix(prefix + "/") { return true }
         return p.contains("/node_modules/") || p.contains("/.cache/")
     }
 

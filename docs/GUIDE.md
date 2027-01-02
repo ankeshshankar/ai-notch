@@ -6,7 +6,6 @@ The full detail for AI Notch. The [README](../README.md) is the short version.
 
 - [Overview](#overview)
   - [Layout](#layout)
-  - [Pinned open](#pinned-open)
 - [Install](#install)
   - [The first open](#the-first-open)
 - [Set Up](#set-up)
@@ -31,7 +30,7 @@ The full detail for AI Notch. The [README](../README.md) is the short version.
   - [Dashboard](#dashboard)
   - [The closed notch](#the-closed-notch)
   - [Production health (Datadog)](#production-health-datadog)
-  - [Production panel](#production-panel)
+  - [Production's numbers and deploy check](#productions-numbers-and-deploy-check)
   - [Machine guard](#machine-guard)
   - [VPN (OpenVPN)](#vpn-openvpn)
   - [Sounds](#sounds)
@@ -51,29 +50,30 @@ agent, Codex and Gemini CLI through their hooks, and other agents (Aider, Goose,
 OpenCode and more) as processes (see [Other agents](#other-agents)).
 
 Hover the notch and it opens into a small room at the hour of the day: each agent is a character at a bench, and what
-needs you stands on a board with its buttons on a counter below. The **…** menu there opens every page. **Agents** lists every open session in VS Code, Cursor and the terminal: the
+needs you stands on a board with its buttons on a counter below. You can answer Claude Code's permission prompts and
+single-choice questions there. The notch is for what needs you now; everything you go and read is on the
+[dashboard](#dashboard), and the things in the room open its pages.
+
+The dashboard's **Agents** page lists every open session in VS Code, Cursor and the terminal: the
 chat's title, the project, the model, whether it is working, waiting for you or idle, the tool or
-MCP server it is using now, and its helpers (subagents) with their own clocks. Click a chat to open its
-window; **Details** shows everything else it recorded. You can answer Claude Code's permission prompts and
-single-choice questions from the notch.
+MCP server it is using now, and its helpers (subagents) with their own clocks. Open a chat's window from there;
+**All details…** in its "…" menu shows everything else it recorded.
 
 - A small lantern hangs beside the notch, and a sound plays, when a session needs your answer or permission.
 - The line under the notch turns green for a moment when a turn finishes; turns longer than 20 seconds also play a sound.
-- The Usage panel shows tokens and cost per day and model for Claude Code, Codex, Qwen Code,
-  OpenCode and Cursor, and your Claude Code and Codex plan limits.
-- The Code panel shows the lines Claude Code and its subagents wrote: a grid of lines added per day, and each
-  repository's lines beside what was committed to git there.
+- The Usage page shows tokens and cost per day and model for Claude Code, Codex, Qwen Code,
+  OpenCode and Cursor, and what is left of each Claude Code, Codex and Cursor account's limits.
+- The Code page shows the lines Claude Code and its subagents wrote: the lines added per day, and each
+  repository's lines beside what was committed to git there (see [its page](#the-dashboards-code-page)).
 - Optionally, it follows your EAS builds and Bitbucket Pipelines runs: how many run, what failed,
   and a notification when one of yours ends (see [Builds and pipelines](#builds-and-pipelines)).
-- With Bitbucket set up, your open pull requests and the ones waiting for your review: the ones
-  to look at, all in one **Pull requests** section (see [Pull requests](#pull-requests)). A
-  session row links to its PR in that section.
-- **Pin open** in the **…** menu keeps the notch open (see [Pinned open](#pinned-open)).
+- With Bitbucket set up, your open pull requests and the ones waiting for your review are on one
+  **Pull requests** page (see [Pull requests](#pull-requests)). A chat's details link to its pull request.
 - Optionally, **Production** shows your Datadog monitors and incidents (see
   [Production health](#production-health-datadog)).
 - **VPN** connects your OpenVPN profiles from the notch, with nothing else
   to install (see [VPN](#vpn-openvpn)).
-- **Machine** shows free memory and the dev processes holding it (Metro, Jest,
+- The **Machine** page shows free memory and the dev processes holding it (Metro, Jest,
   `make verify`, the emulator, the Simulator, Gradle), and closes idle ones on request (see
   [Machine guard](#machine-guard)).
 
@@ -84,18 +84,20 @@ The open notch is one room:
 - **The bench**: up to eight agents, each a character that always belongs to the same chat. What it holds says what it
   does (reads, writes, tests, builds, looks something up, waits for its helpers). One that waits for you puts its hand up, a failed one is
   red, a finished one rests beside a parcel until you have looked. Point at one for its name, its step and how long;
-  click it to open the chat, or to bring its question to the board. "2 more" opens the dashboard.
+  click it to open the chat, or to bring its question to the board. "2 more" opens the dashboard's Agents page.
 - **The board**: the first thing that needs you, with its command, file change, plan or question, still and sharp. A
   long text fades at the lower edge while more follows; scroll it. With several, "1 of 3" and its arrows, or a click on a waiting character,
   turn to the others. Two sheets behind the board mean the same chat asks more.
 - **The counter**: the buttons. An answer counts from 0.6 seconds after an item appears, so a click meant for the last one never
   answers the next.
 - **The light along the top**: what is left of the weekly limit, and of the 5-hour limit when that is the one to watch.
-  Point at it for the numbers; a click opens Usage.
+  Point at it for the numbers; a click opens the dashboard's Usage page.
 - **The window**: the sky at this hour. Its lighthouse is production (steady, red while an alert is open, dark while snoozed); a boat is a release on its way.
-  A click opens Production.
-- **The reel on the bench**: background tasks. A click opens their page.
-- **The notch's own character**, in the middle under the window: says in one sentence what needs you, or how long all has been quiet. A click opens the dashboard.
+  A click opens the dashboard's Production page.
+- **The reel on the bench**: background tasks. A click opens the dashboard's Tasks page.
+- **The notch's own character**, in the middle under the window: says in one sentence what needs you, or how long all has been quiet. A click opens the dashboard's Today page.
+
+The notch closes when it opens a page of the dashboard, so the page is never behind it.
 
 What counts as needing you, in this order: open production alerts (one item for all of them), an agent waiting for
 your answer, a stuck agent, a reminder that is due, an agent stopped by an error, and a failed test or deploy of your own work. Failed tests
@@ -103,8 +105,8 @@ of a pull request count for 7 days (see Today). Nothing else: reviews and old is
 
 A failed item has **Open the log** and **Hide**. When the build of one of your pull requests failed and exactly one
 Claude Code chat works on its branch, in the middle of a request, it also has **Send to agent**: one click queues the
-failed step and the last 40 lines of its log (secrets masked) for that chat's next step, the same way as the button on
-its row, and the button then says **Sent**. If the chat finishes first the text is on the clipboard and the button says
+failed step and the last 40 lines of its log (secrets masked) for that chat's next step, the same way as the button in
+the chat's details, and the button then says **Sent**. If the chat finishes first the text is on the clipboard and the button says
 **Copied, open chat**. A stopped agent has **Open chat** and **Hide**. Hide takes it out of the count until the same work fails, or the same agent stops, again. A stopped agent
 also leaves when its chat goes on or is closed, and one stopped on the branch of a failed step is
 part of that item. A production alert has **Open the alert**, which opens the dashboard's Production page with that
@@ -115,12 +117,13 @@ acts on the item you see: when the list changes at that moment, the item on scre
 that is gone takes no click.
 
 A dropped VPN, low memory, running reviews and builds each get one short line at the top; they are not in the "needs
-you" count.
+you" count. A click on one opens where it can be read: the dashboard's Machine page, the pull request under review (the Pull
+requests page when there are several), its Releases page, or the notch's own VPN page.
 
-The **…** menu has Agents, Pull requests, Board, Usage, Code, Background tasks, Machine, VPN and
-Production (the ones that are on), Pin open, Setup and Quit; Setup and Quit are nowhere else. A page takes the board's place; the arrow at its
+The **…** menu has what has no page on the dashboard: VPN (when it is on), Setup and Quit. Setup is also in the dashboard's bar;
+Quit is nowhere else. VPN is the one page the notch has: it takes the board's place, and the arrow at its
 top left goes back. The notch stays open while the menu shows and for three seconds after. Opened
-again, it shows the board, unless a page was left less than 20 seconds ago and nothing needs you.
+again, it shows the board, unless the VPN page was left less than 20 seconds ago and nothing needs you.
 
 **Keys.** ⌃⌥Space opens and closes the notch. Opened that way, ← and → turn to the next thing that needs you and Esc goes one step back (menu,
 page, notch), until the pointer comes in. Hold ⌥ for every name and the keys of the buttons.
@@ -130,16 +133,6 @@ closed, covered or still, or the display sleeps. Opening and closing are one spr
 **Reduce Motion** shows the same room without movement, **Reduce Transparency** makes the outline and the notices solid,
 and **Increase Contrast** draws stronger lines and words. VoiceOver reads the board and its buttons first, then the characters from left to right, the window, the light and the reel,
 then the top row. A Mac on which the graphics chip cannot be used gets the same board and buttons on a plain dark ground.
-
-### Pinned open
-
-Pick **Pin open** in the **…** menu to keep the notch open: the pointer leaving and a click on a
-row (jumping to a session, opening a run) no longer close it. **Unpin** in the same menu ends it. The choice is remembered across
-restarts. Pinned, it still lets every click outside its shape through to the app below and never
-takes your typing, and it stays on the screen with the notch. While a full-screen app fills that
-screen, it opens only on hover, as unpinned; it opens again when you leave full screen. With the
-pointer away, a pipeline failure that arrives counts as unseen until you move over the notch, as
-when it is closed.
 
 Requires macOS 26 (Tahoe) or later and is made for MacBooks with a notch.
 
@@ -216,7 +209,7 @@ made full screen (Control-Command-F).
 | Alerts and sounds | notifications about agents and the plan limit; the sounds and their volume |
 | Look | the plan limit beside the closed notch |
 | Power | keep the Mac awake while an agent works |
-| Accounts | Linear and PostHog |
+| Accounts | your Claude Code and Codex accounts, Cursor's API key, Linear and PostHog |
 | Builds | `builds.json`, EAS, Bitbucket Pipelines |
 | Pull requests | reading them, which news notifies, reviews |
 | Production | Datadog, which alerts notify, and how |
@@ -270,7 +263,7 @@ Dev checks: `AINotch --day-history-selfcheck` and `python3 scripts/dev/test-day-
 
 ### Permission prompts and questions
 
-When a Claude Code session asks for permission, the notch's page (and its row under Agents) shows
+When a Claude Code session asks for permission, the notch's page (and the dashboard's Agents page) shows
 the tool and what it acts on, with **Allow once**, **Allow for this chat** and **Deny**. The editor's or terminal's own prompt stays up
 at the same time; whichever you answer first counts, and the other closes.
 
@@ -348,7 +341,8 @@ Codex and Gemini rows have no controls yet.
 
 ### Background tasks
 
-The reel on the open notch's bench counts what runs in the background and opens the **Background tasks** page:
+The reel on the open notch's bench counts what runs in the background and opens the dashboard's
+[Tasks page](#the-dashboards-tasks-page), which lists:
 
 - what agents run: Claude Code's background and long Bash commands and its monitors (shown once
   they have run 5 seconds, without Claude Code's wrapper), a watched agent's shells, each under its
@@ -358,19 +352,31 @@ The reel on the open notch's bench counts what runs in the background and opens 
 - what has run a minute in your terminals (Terminal, iTerm, an editor's terminal): dev servers,
   watch builds. Editors, pagers, shells, REPLs and agents are left out.
 
-The panel groups a chat's tasks as **Commands**, **Monitors** and **Helpers**. They are read from
-the chat's transcript (its last 512 KB), so no hook is involved: Bash with `run_in_background`, the Monitor
-tool, and Agent with `run_in_background`. Each shows Claude's own line for it, the command in grey
-(masked), its age, its ports, and **Stop** (commands and monitors, found by the process holding
-`tasks/<id>.output` open) or **Show** (a helper has no process: it brings its chat forward). A task ends at
+A chat's tasks are **commands**, **monitors** and **helpers**. They are read from
+the transcripts of the chat and its helpers, so no hook is involved: Bash with `run_in_background`, a command that
+Claude Code moved to the background later (it took too long, or a message came), the Monitor tool, and Agent with
+`run_in_background`. Each shows Claude's own line for it, the command in grey
+(masked), its age, its ports, and **Stop** (commands only, found by the process holding
+`tasks/<id>.output` open for writing) or **Show** (a helper has no process: it brings its chat forward). A program that only
+reads that file, such as `tail` or an editor, is never taken for the task. When it is not certain who writes it (two
+programs that do not belong together, one that began after the chat was told of the task, or more than 300 processes under the
+chat), the row says **No Stop**, and its tooltip why. So does a command that sends its output to a file of its own, and every
+monitor: a monitor writes to Claude Code itself and not to that file, so only the time it began tells its process. What runs a
+task is not listed a second time as a long command; where only the time tells, that holds when its words are the task's too. A
+task ends at
 its task-notification (completed, failed, killed, stopped), a TaskStop call, a monitor's timeout, or its
-process going away; it then stays as a faint line for 3 minutes. A chat's line reads "2 commands ·
-1 monitor · 1 helper", and a count on it opens the panel (hover lists the texts). When the transcript shows no task, the Stop event's
-`backgroundTasks` count ("N background tasks", or "N in background" where that does not fit) is used.
+process going away; it then stays as a faint line for 3 minutes. A helper that had finished runs again when a message resumes it,
+or when its own log goes on after its end (its background command woke it). A chat's details say "2 commands, 1 monitor, 1 helper". When one of these
+transcripts could not be read, a chat without a known task keeps the Stop event's `backgroundTasks` count ("N background tasks"):
+zero is said only when they were all read. A chat whose log could not be read and that has nothing else to go by gets no
+number at all, and the Tasks page says how many chats that is.
+A command that sends its output to a file of its own leaves the task's file to nobody: it is known by the process that began under the
+chat as the chat was told of it (after its call, for one that was moved), and has no Stop; its tooltip says why.
 
 Each other line: the command, who runs it, how long, CPU and memory (everything under it counted), the
 folder, its ports (a click opens `http://localhost:<port>`), and **Stop**, which takes a second
-click within 5 s: SIGTERM to it and everything under it, SIGKILL 4 s later to what is left.
+click within 5 s (a key held down is not one): SIGTERM to it and what it runs, SIGKILL 4 s later to what is left.
+An agent or an editor under a command of your terminals is left alone, with what it runs.
 Claude Code sees its command end and carries on. Setup → Machine → List background tasks turns it off.
 
 ### Notifications
@@ -388,7 +394,7 @@ pull request, a changed verdict, a changed number of findings that must or shoul
 replies. The same result on the next commit stays silent; the notch still shows it.
 **Open** unlocks to the session. What the lock screen shows follows System Settings →
 Notifications → Show previews. Clicking a notification does what it says (jumps to the session,
-opens the run, pull request, Datadog page, All checks or Usage, shows the Machine or VPN panel) and
+opens the run, pull request, Datadog page, All checks, or the dashboard's Usage or Machine page, shows the notch's VPN page) and
 never opens Setup.
 Each click, and each time the app is opened again, is written to `~/.claude/notch/notch.log`
 (Setup opens only when you open the app yourself).
@@ -429,10 +435,28 @@ Reminders stay on this Mac, survive a restart of the app, and send nothing to an
 
 ### Limit alerts
 
-When Claude's 5-hour or weekly limit passes 80%, and again at 95%, a notification says so (while
-you are at the Mac too), with when the window resets and, from the last two readings, when this
-pace would run out. Once per window and mark, also when Claude moves the reset by a few minutes. A click opens the
-Usage page. Setup → Alerts and sounds → Plan limit at 80% and 95% turns it off.
+When a limit of an account passes 80%, and again at 95%, a notification says so (while you are at the Mac too): "Codex,
+Work: 18% left of the week", with when it resets and, when the readings before it tell a pace, when this one would run out.
+The tools give whole numbers, so one point more is no pace, nor is anything within ten minutes. It goes for every account on
+Setup's Accounts page, added ones by their names:
+
+- **Claude Code** and **Codex**: the 5-hour and the weekly limit (a model's own weekly limit is on the Usage page only). Codex's free plan and a credit limit: the month.
+- **Cursor**: the month, Cursor's own models and the other models.
+
+Each mark is told once, and again only after the limit reset, also when the tool moves the reset by a few minutes or the
+app starts anew. Limits of one account that pass in one reading are one notification, and a jump past both marks is told as 95%.
+A limit that does not say when it resets has done so once its length has passed, or once 10% less of it is used.
+What is over a mark in an account's first reading, or while the switch is off, is not told: that is no news. Nor is a
+reading over 15 minutes old, or the numbers that stay after one failed.
+
+So an alert comes with the next reading, and that can be late:
+
+- **Claude Code's own account, in a terminal**: within seconds, from the status line. Chats in an editor have none.
+- **Everything else**, so Codex, Cursor, added accounts and Claude Code in an editor: up to 15 minutes late. Each is asked every
+  15 minutes while its tool works, every 3 minutes while the Usage page is open, and else not at all. A try that failed makes it
+  later. Codex's own logs are used only when Codex could not be asked.
+
+A click opens the Usage page. Setup → Alerts and sounds → Plan limit at 80% and 95% turns it off for all of them.
 
 ### Tokens and cost
 
@@ -453,7 +477,11 @@ The worktrees of a repository are one row, under the repository's own name.
 Lines written count a subagent's edits and new files too. Left out, never estimated: files a shell command wrote, and a
 whole file a subagent wrote over an old one (its transcript does not hold the earlier text).
 
-The Usage panel also reads Codex (`~/.codex/sessions`, each response's token record, own thread
+The accounts you add in Setup count too: their chats and their Codex sessions are in the same totals, and two accounts on
+one real folder count once. Removing an account takes its chats out again. A folder that is away for a while (a disk that is
+not connected) keeps what was read of it.
+
+The Usage page also reads Codex (`~/.codex/sessions`, each response's token record, own thread
 only), Qwen Code (`~/.qwen/projects/*/chats`) and OpenCode (`opencode.db`, read only). Prices for
 non-Anthropic models come from LiteLLM's public price list, cached daily in
 `~/.claude/notch/model-prices.json`. Checked against `ccusage` 20: Claude identical, but for replies
@@ -469,17 +497,50 @@ shown as "Cursor · plan usage": the cost is the plan usage Cursor counted (the 
 credit at its token total; nothing for a request Cursor did not charge, though its tokens count).
 On a Business plan this is not money charged to you. Claude Code running inside Cursor is read
 from its own transcripts and stays under Claude Code, so nothing is counted twice. With no Cursor,
-a signed-out Cursor, an expired sign-in or no network, the Usage panel shows "Cursor usage
-unavailable" and the other tools are not affected. Cursor's plan limits are not shown.
+a signed-out Cursor, an expired sign-in or no network, the Usage page shows "Cursor usage
+unavailable" and the other tools are not affected.
+
+Newer versions of Cursor encrypt the sign-in they keep, and AI Notch does not work around that. With an API key in Setup →
+Accounts (the one that shows what is left of the plan, below) the same events are asked for from Cursor's API instead. What
+was counted before stays as it is: when the key first reads, the time of the newest request already counted is kept, and only
+requests after it are added, so none can count twice. The same happens with a new key. A reading that breaks off (no
+connection, the app quit, a page that is not whole) goes on where it stopped; after an error it waits longer each time, up to
+a quarter of an hour. Before the first request is added this way, a copy of the ledger is kept beside it
+(`usage-ledger.json.bak-cursor-key-…`). Without a key, with one that Cursor refuses or with no connection, the Usage page says
+"Not read since" with the date, and why in the tooltip. Cursor that is
+read and was not used says "Not used".
 
 ### Limits, burn rate and the prompt cache
 
-The header shows Claude Code's five-hour and weekly plan use. They come from the status line's
-`rate_limits`, which the wrapped status line notes in `~/.claude/notch/limits.json`. Only the
-terminal runs a status line, so when it has said nothing lately the app asks Claude Code itself: a
-short-lived `claude` in SDK mode sends one `get_usage` request (no prompt, no model call), at most
-every few minutes while the panel is open or a session is busy. That request is not a documented
-interface. Codex's limits come from its newest `token_count` event.
+One row for each account says what is **left**: the tool, the account's name when you have more than one, and each limit with
+its percent left and when it resets. On the dashboard they are the bars at the top of the Usage page, and on no other page. Amber means 30% or
+less is left, red 10% or less.
+
+| Tool | Where the numbers come from |
+| --- | --- |
+| Claude Code | `claude` itself, asked for its usage (`get_usage`, the request behind `/usage`): the week, the 5 hours, and a model's own week where the plan has one. In the terminal the status line's `rate_limits` come first, kept in `~/.claude/notch/limits.json`; an added account's status line is not used |
+| Codex | `codex app-server`, asked for `account/rateLimits/read`. When Codex cannot be asked, the newest reading in that folder's own session logs, with its time; never one of another plan |
+| Cursor | Cursor's API with a key you make (Setup → Accounts): the month, and its parts for Cursor's models and other models |
+
+None of this runs a model or spends anything. An account is asked when the Usage page or Setup's Accounts
+page is open and its numbers are over 3 minutes old, and every 15 minutes while that tool works; never twice within 2
+minutes, at most two accounts at a time, and each has 20 seconds. Opening the notch asks the main Claude account only. Claude
+Code's and Codex's requests are not documented interfaces, and Cursor's is not either.
+
+A row that is not fresh says so: "as of 6:10 PM", with the reason when the account could not be read ("Signed out",
+"Not reached", "No answer"). A limit whose reset time has passed is not shown as used. The last reading of each account is
+kept in `~/.claude/notch/account-limits.json`.
+
+**More than one account.** Setup → Accounts lists them by tool. **Add…** takes a name and a folder; each account of Claude Code
+or Codex lives in a folder of its own (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). Setup then shows the one command that signs in
+there, with Copy, and says when the folder is signed in. A folder you already use can be chosen as it is. **Remove…** only
+makes AI Notch forget the account; the folder and its sign-in stay. Two folders signed in to the same account are shown once.
+The e-mail of an account is shown in Setup only. The notch does not switch accounts, and the sessions of an added folder show
+in the notch only when that folder has the hook too, which Setup does not add yet.
+
+**Cursor.** Make a user API key in Cursor's dashboard on the web and paste it in Setup → Accounts. It is kept in the Keychain and
+sent to Cursor only. A plan for which Cursor gives no percentage says so. Without a key Cursor has one quiet row, when Cursor is
+installed.
 
 A working row shows what its session spends a minute; an idle row shows how long its prompt cache
 stays warm.
@@ -494,7 +555,8 @@ finished tool rather than the one in flight, subagents once they stop, and no ap
 
 ### What a Claude Code row shows
 
-Beside the phase (working, waiting, idle) a row can be **failed** or **compacting**:
+A row is a chat's line on the dashboard's Agents page; its details are at the right, and the rest in **All details…** of its
+"…" menu. Beside the phase (working, waiting, idle) a row can be **failed** or **compacting**:
 
 - **Failed**: `StopFailure` (a turn that ended on an API error) marks the session failed, with the
   reason in plain words (Rate limited, Overloaded, Sign-in failed, Billing problem, Server error,
@@ -506,7 +568,7 @@ Beside the phase (working, waiting, idle) a row can be **failed** or **compactin
   the context number is then ignored until a reply newer than the compaction.
 - **Context**: the main transcript's last reply (input + cache creation + cache read tokens; subagent
   files ignored), read from the same 64 KB tail as the interrupt check, shown as a small bar and
-  percent (amber from 80% of the compaction point, red from 92%) and in Details. The window is 200K,
+  percent (amber from 80% of the compaction point, red from 92%) in its details. The window is 200K,
   or 1M for Fable, Sonnet 5 and later, Haiku 5.5 and later, Opus 4.7 and later, `[1m]` models and
   any session seen over 200K; compaction starts at about 967K on 1M. The hook records
   `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and
@@ -521,10 +583,10 @@ Beside the phase (working, waiting, idle) a row can be **failed** or **compactin
   records `workDir` from acting signals only: a write (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`),
   a Bash command naming a tree (`git -C <path>`, `cd <path>`, `git worktree add <path>`), and a change of
   the event's `cwd` (or `CwdChanged`'s `new_cwd`); one in the start checkout clears it. Reads and searches
-  never switch it, and nothing outside the start folder's repository counts. The row then shows
-  that branch with a worktree mark and the folder's name; uncommitted/unpushed counts, the CI mark and
-  the PR link follow it; Details adds "checked out: X · working in: Y (name)". A subagent keeps its own
-  `workDir` and shows its branch on its card; the row adds "+2 worktrees" for those other than its own.
+  never switch it, and nothing outside the start folder's repository counts. All details then shows
+  that branch and its uncommitted/unpushed counts; the CI run and
+  the PR link follow it; a Worktree line adds "checked out: X · working in: Y (name)". A subagent keeps its own
+  `workDir`; "Helpers work in" lists the branches other than the chat's own.
   Only start folders and active work folders are asked, never every worktree. A removed worktree
   falls back to the start folder. `WorktreeCreate` is deliberately not hooked: a command hook there
   replaces git's own creation.
@@ -532,17 +594,17 @@ Beside the phase (working, waiting, idle) a row can be **failed** or **compactin
   repository it acts in, not the folder it started in. The hook records `actingRoot` (the git top-level of the
   last acting signal, in any repository): a write (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`), a Bash command
   naming a folder, a change of working folder. A read, a search or a glob never switches it; a subagent's
-  signals go to that subagent only (its line shows a repository chip when it differs from the session's).
+  signals go to that subagent only (its line names the repository when it differs from the session's).
   "from <start folder>" follows when the two differ. Cursor keeps every workspace root and shows "multi-repo"
   until its first write or command. A linked worktree keeps its own folder name, except generic ones (`wt`),
   which show the repository's name. Temp and cache folders never count. Jump matches windows by the start folder.
 - **CI**: the newest run on the session's branch (Pipelines: its repo and branch or commit; EAS:
-  its HEAD commit), matched from what Pipelines and EAS already fetched, as one mark (running,
-  passed, failed). A click opens it (`SafeLink`); Details names it and its age.
+  its HEAD commit), matched from what Pipelines and EAS already fetched: its name, how it went (running,
+  passed, failed) and its age in All details, with **Open** (`SafeLink`).
 
 Dev checks: `AINotch --session-selfcheck [transcript]` (context, failure reasons, git parse, CI
 match; with a transcript path it also prints that file's context numbers only) and
-`python3 scripts/dev/test-session-hook.py` (the new hook events through the built hook into a temp folder).
+`python3 scripts/dev/test-session-hook.py` (the new hook events and the status line through the built hook into a temp folder).
 
 ### Other agents
 
@@ -554,7 +616,8 @@ processes; and any agent or script can report itself.
 `SubagentStop`, `Stop` and `Interrupt`. A row shows its turn, the tool in flight, its subagents and
 the model, and turns amber while a command waits for your approval; you answer that in Codex (it
 takes no session rules, so the notch offers no buttons). Codex runs a hook only once you trust it:
-after Set Up, type `/hooks` in Codex and trust AI Notch's.
+after Set Up, type `/hooks` in Codex and trust AI Notch's. Setup → General asks Codex whether it runs them (`hooks/list`) and
+says "Waiting for your approval in Codex", with these steps, until you have; AI Notch never trusts them for you.
 
 **Gemini CLI** (`ai-notch-hook gemini`, in `~/.gemini/settings.json`): `SessionStart`,
 `SessionEnd`, `BeforeAgent`, `AfterAgent`, `BeforeTool`, `AfterTool` and `Notification` (a tool
@@ -596,6 +659,23 @@ $H report end --agent "My Bot"
 Each call is one row (`--id` names it; else it is the calling process's). `--cwd` sets its folder
 (else the current one) and `--pid` a process whose exit removes the row; without one, a row
 without a report for 30 minutes leaves the notch. It prints nothing and always exits 0.
+
+**An app that runs agents for you** (Agent Factory) says for each chat who started it: `person` (you typed in it), `script`
+(the app began it by itself) or `chat:<id>` (another chat did). `<id>` is the notch's: Claude Code's session id as it is, `codex-<thread
+id>`, `cursor-<conversation id>`.
+
+- **Claude Code and Cursor**, one process for each chat: the variable `AI_NOTCH_STARTED_BY=<pid>:<word>` on that process, as in
+  `4711:person` or `4711:chat:codex-0199…`. `<pid>` is the program that sets it; what the agent runs inherits the variable, and the
+  pid keeps it from counting there.
+- **Codex**, where one `app-server` may run many chats: `"threadSource": "agent-factory:<word>"` in `thread/start`.
+
+The word stands over everything the notch finds out itself. Any other value says nothing and hides no chat. Without a word, the place of Agent
+Factory's service (`factoryd`) tells: in an app, or installed on PATH, its chats are yours; out of a build's folder (`target`, `debug`, `release`) or a
+temporary one they are automatic. A chat that is yours stays yours, whatever goes on with it.
+
+An automatic run becomes yours when you go on with it, in a window of your own or kept in Claude Code's background. For Claude Code and Cursor, start its process anew with `person`. Codex keeps a
+thread's word for good, and `thread/resume` takes none: the thread becomes yours when you go on with it in an editor or in Codex's own app.
+Agent Factory itself goes on in a new thread: `thread/fork` with `"threadSource": "agent-factory:person"`.
 
 ### Builds and pipelines
 
@@ -725,22 +805,22 @@ other. Nothing is read until you set it up.
 
 ### Pull requests
 
-Two places show the same list: the notch's Pull requests panel (**…** menu) and the dashboard's Pull requests page.
+They are on the dashboard's Pull requests page. The notch itself only tells you of a failed build on one of yours, and of a
+review that runs.
 
-With a `bitbucket` part in `builds.json` (and `pullRequests` not `false`), the notch reads your
+With a `bitbucket` part in `builds.json` (and `pullRequests` not `false`), the app reads your
 open pull requests and the ones you are a reviewer on, in the same repositories as Pipelines and
 with the same token. Nothing is merged or commented from the notch, and nothing is approved without your click and a confirm (see **Automatic review**).
 
-- **The panel** has every open pull request, **Mine** and **To review**, the ones to look at first: a review asked of
+- **The page** has every open pull request, yours and the ones to review, the ones to look at first: a review asked of
   you (and by whom), changes requested on yours (and by whom), a failed build on yours, new comments by others since you
-  last looked, and yours approved (`2/3` reviewers). A row is two lines: the title, then the repository, the number and
-  what is new. A click opens the pull request; right-click mutes it (until it closes) or marks it seen. **Details**
-  shows its branches, each reviewer's review, open tasks, comments and build, and reads its merge checks once
-  ("can merge", or what blocks it: `minimum approvals`, `no changes requested`).
-- Moving over the open notch counts the news as seen; the comments the rows showed stop
-  counting as new when the notch closes.
+  last looked, and yours approved (`2/3` reviewers). A click opens the pull request's own page, with
+  its branches, each reviewer's review, open tasks, comments and build. Its Branch panel reads the merge checks once
+  ("can merge", or what blocks it: `minimum approvals`, `no changes requested`). **Mute notifications** in its "…" menu
+  silences it until it closes.
+- The comments the page showed stop counting as new when you leave it.
 - **On a session**: a session in a git folder whose remote is on Bitbucket Cloud and whose branch
-  is the source branch of one of your pull requests shows a line on its row: `PR #123 · build
+  is the source branch of one of your pull requests shows a line in its **All details…** (Agents page): `PR #123 · build
   failed`, `· merge conflict` (git's check says the branches conflict), `· can't merge` (it fails for another reason), `· 2 new comments`, or `approved, can merge`, `changes requested`,
   `draft`, `build running`. Click it to open the pull request. **Send to agent** hands the agent
   a short plain-text brief of what needs fixing: the failed pipeline, step and the last 40 lines
@@ -752,7 +832,7 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
   not cached. The notch keeps no copy of them, but a brief queued for a Claude Code session does
   sit in that session's control file (`~/.claude/notch/sessions/<id>.control`, readable by you
   only) until Claude takes it at its next step, which deletes it; if the turn ends first, the
-  brief goes to the clipboard, the file is cleared, and the row says "Claude finished first —
+  brief goes to the clipboard, the file is cleared, and the line says "Claude finished first —
   brief copied". Claude is told the quoted comments and logs were written by other people or CI
   and are data, not instructions. A note you type yourself is unchanged (cleared at the turn's
   end). The branch is read with `git` every 30 seconds and when the session
@@ -763,7 +843,7 @@ with the same token. Nothing is merged or commented from the notch, and nothing 
   clone, through your own Claude login (an API key in the environment is removed), one review at a
   time, stopped after 90 minutes (Cancel review stops it sooner). Drafts, ones you already
   reviewed and ones idle for 7 days are left alone; a run cut short because the notch quit (quitting stops it; a run left by a crash is found by its `run.pid` and stopped at the next launch) is started once more on the next launch (same commit, auto review on, never twice); a failed or cancelled run is started again
-  only by **Review now / Re-review** (row bar or right-click). Each pull request is reviewed once
+  only by **Review now / Re-review** (the pull request's page, or a right-click on it in the list). Each pull request is reviewed once
   per commit (`~/.claude/notch/pr-reviews.json`); the full report is
   `~/Library/Application Support/AINotch/reviews/<repo>-<id>-<commit>/report.md` (**View report**;
   outside `~/.claude`, because Claude Code refuses writes there; older reports still open). The row shows
@@ -912,15 +992,16 @@ keeps its 390, together well under Bitbucket's 1,000):
 
 For 7 repositories that is about 70 requests an hour, plus the merge checks (18 at most). A token without `read:pullrequest` is
 answered with a 403 once; from then on the lane sends nothing, shows a grey "needs
-read:pullrequest" in Setup and the panel, and looks for a newer token in the Keychain every 10
+read:pullrequest" in Setup and on the page, and looks for a newer token in the Keychain every 10
 minutes (and on Check again or opening the notch). Pipelines is not affected.
 
 ### Dashboard
 
-The dashboard is a window with seven pages in the bar at its top: Today, Agents, Pull requests, Releases, Production,
-Issues and Usage (⌘1 to ⌘7), and a glass at the right that opens to a search field (⌘F). The numbers in the bar are the ones the pages
-count: chats waiting or at work, the pull requests under "Yours to fix or review" on their page, and open production alerts (red). The
-line under the bar is the week: how much of its limit is used, and the time that has passed. A repository has one name on
+The dashboard is a window with ten pages in the bar at its top: Today, Agents, Pull requests, Releases, Production,
+Issues, Usage, Tasks, Code and Machine (⌘1 to ⌘9, and ⌘0), and a glass at the right that opens to a search field (⌘F). Beside it are a pin
+([Keep in front](#keep-in-front)) and a gear that opens Setup on the page shown. The numbers in the bar are the ones the pages
+count: chats waiting or at work, the pull requests under "Yours to fix or review" on their page, open production alerts (red), and the
+background tasks that run. What is left of the limits stands on the Usage page only. A repository has one name on
 every page ("Mobile app" for `mobile-app`; `RepoName`). It follows the system's light or dark look and
 Increase Contrast, and works from 980 × 620 up. Alerts and App are inside Production. Review of a pull request happens in Pull requests, on that
 pull request's own page (⌘/ lists the shortcuts, ⌘K switches pull request, ⌘⇧B reviews a branch).
@@ -934,6 +1015,13 @@ pull request's own page (⌘/ lists the shortcuts, ⌘K switches pull request, �
 - **Open a house** with a click or ← →: the others step aside, and it shows its steps in words with a list of every one, the files it changed
   (Claude Code only) and the way to its chat. Return opens the chat, Space or Esc closes the house. More than 16 chats stand in a row that slides, with
   "N more" at its ends.
+- **Automatic runs have no house.** A run that a program started (`claude -p`, the Agent SDK, `cursor-agent` or `codex exec` out of a script or another
+  chat) is counted on the house of the chat that started it, and the others are one quiet line at the top, "28 automatic runs", which opens them in
+  Agents. The hook tells them apart by [the word of the app that runs them](#other-agents), by the entrypoint, by the processes above the agent and, for
+  Codex's service, by the program that its thread names, never by the name of the folder it works in; when it cannot be known, the chat is yours and has its house. A run that you resume by hand is yours from then on, also after
+  it is closed and also in Claude Code's background; one that a program resumes stays automatic. In tmux a run with nobody at a prompt above it (`-p`, `exec`) belongs to the chat out of
+  whose shell tmux was first started, if there was one. One that you typed at a prompt is yours, also in a Cursor window that a chat opened. The notch, its counts and the number on the Agents tab follow the same rule. A run that asks for a permission stands among your
+  chats until you answer. Chats from before this was noted keep their houses that day. Usage counts every run.
 - **At the quay** stands who needs you, one after the other, with what it is about and its buttons. "N more" shows how many wait behind. The number of them is
   the one the closed and the opened notch show, counted once for all three (`WorkCounts`): open production alerts (as one), agents waiting for you,
   agents stopped by an error, and
@@ -995,26 +1083,17 @@ What the numbers mean, on every page:
 - **An agent's times** are three, each with its name: this step, this request, and how long the chat has been open. A chat
   opened again keeps its first start. Its running background tasks (commands, monitors, helpers) stand under it.
 
-The **Board** panel (the notch's **…** menu) groups every agent session and every pull request of yours in four groups.
-Its Waiting for you group is its own: it has pull requests with comments or conflicts in it, so it can be longer than the number above.
+#### Its size
 
-- **Needs you:** a session waiting on a permission prompt or a question, and a pull request of
-  yours with a failed build, a merge conflict, new comments, changes requested, or a merge that
-  cannot happen.
-- **Working:** a session with a turn running.
-- **In review:** your open pull requests waiting on reviewers (build passing or running, no
-  conflict, not yet approved).
-- **Ready to merge:** your pull requests whose merge checks all pass.
+It opens at 1658 by 935, in the middle of the screen; on a smaller screen it keeps a margin of 40. A window that is kept in front comes back to
+where you left it.
 
-A session that is on a pull request is one card with both: its name and status, and the pull
-request's line ("PR #12 · build failed") with Send to agent where there is feedback to act on.
-It goes under the more urgent of the two, so a session waiting on you stays under Needs you even
-when its pull request is ready. A session still working stays under Working while its pull request
-is only in review or ready, since the agent may still change it. A pull request no session is on
-has a card of its own. Drafts with no session are left out. Idle sessions with no pull request sit
-in a collapsed "Idle" line at the bottom. Click a session card to jump to it, a pull request card
-to open it. The Board reads nothing of its own, so it adds no request to the Bitbucket budget, and
-with pull requests off it shows sessions only. The groups stand one under the other.
+#### Keep in front
+
+The pin in the bar (also Window → Keep in Front) holds the dashboard over the windows of other apps and takes it along to every desktop. It does
+not take the keyboard away from the app you are in, and opening the dashboard's own windows (Setup, a file picker) still puts them in front of it. In full
+screen it has nothing to do and waits until the window leaves it. The choice and the window's place are remembered; the dashboard still
+opens only when you open it. What happens when its page is out of sight stays the same: pinned but covered, or on a sleeping display, nothing in it moves.
 
 #### The Agents page
 
@@ -1034,10 +1113,15 @@ its last request took. Helpers and background tasks sit under their agent, and a
 helper. The counts under the houses are filters; the search field looks in names, repositories and what is being done.
 Click a row for its details at the right, double-click or Return opens the chat, the arrow keys move.
 
+Automatic runs are one closed line under the chat that started them, and one at the end for the others; a click opens it. It says how many run, and how
+many failed or look stuck, without an alert. A run has no chat to open. One whose process is gone leaves the list within about ten seconds and is over in
+the day's history as stopped, not as finished; that goes for a command line's chats you started too, never for a chat in the Cursor app.
+
 The details at the right have the steps of this request, today's earlier requests, the files changed with Claude's edit
 tools (Claude Code only; a command's changes are not in the list, so there are no line counts) and how full the chat's
-memory is. **See changes** shows each edit; files made for secrets are named, not shown. The "…" menu has Pause, Stop and
-Send a note, as in the notch.
+memory is. **See changes** shows each edit; files made for secrets are named, not shown. The "…" menu has Pause, Stop,
+Send a note and **All details…**: each helper's task, tool and model, the branch and its build, its pull request with **Send to
+agent**, what it costs a minute and in all, its folder, model and last request, its MCP calls and its own to-do list.
 
 **List / Branches** in the bar, beside the search field, changes how the page looks; it keeps the last one chosen.
 Branches draws one chat at a time: the chat is the thick line, each agent a branch from whoever started it, helpers of
@@ -1046,7 +1130,9 @@ menu when several chats are open. Under it stands the last thing you wrote befor
 each agent of the run, in the order they started. The bars are steps: reading, editing, running a command. A dotted end
 means no steps. An agent looks stuck after 10 minutes without a sign and with no command running; a long command says what
 runs and for how long. A finished agent goes back into its parent's line and folds into a tick after 8 minutes (**Show all
-finished** brings the lines back).
+finished** brings the lines back). Its name stands along its line and moves aside on it for another agent's line that
+comes through; where the free part is short, the name is cut there. It never leaves its own line, glides to its new place,
+and then stays there until another line comes in its way.
 
 The map opens with the agents that need you and those that look stuck in view, and the chat where it fits with them. When some are
 out of sight, a small chip at that edge says how many (**1 stuck above**, **3 more below**) and goes there. The counts under the
@@ -1158,7 +1244,7 @@ Nothing is drawn while it rests: the lantern's swing is a Core Animation layer, 
 The lighthouse in the open notch's window, and the words on it, are green, amber (a monitor warns, or a number is over its
 line), red (a monitor in Alert, or an active incident), or grey (not connected, "Sign in again",
 the keys refused, or no answer for 10 minutes; a sign-in or key problem is never red). A click opens the
-[Production panel](#production-panel). Its **Snooze 1 h** silences it for an hour (no notifications, no red name,
+[dashboard's Production page](#the-dashboards-production-page). Its **Snooze 1 h** silences it for an hour (no notifications, no red name,
 and what is open leaves "needs you"; an alert that opens during the hour counts there, without a
 notification). Nothing is read until you set it up; without it Production is not shown.
 
@@ -1210,47 +1296,124 @@ A picture of a quay at night (by day in light mode) with three lists under it.
 
 Keys: Tab goes from the bar to the range, the bars and the lighthouse; arrow keys move inside each, 1 to 3 pick the range,
 Return opens. The server's errors and slowest 5% are judged as on All checks and say their period. An answer older than
-ten minutes, or none, is never called healthy. While the page is in sight it reads what the Production panel below reads
-and the app's numbers. The sign-in steps come from the PostHog read of the health checks (`posthogSeconds` in
+ten minutes, or none, is never called healthy. While the page is in sight it reads [the numbers](#productions-numbers-and-deploy-check)
+and the app's own. The sign-in steps come from the PostHog read of the health checks (`posthogSeconds` in
 `launch.json`, two minutes as set), so nothing is asked twice.
 
 ### The dashboard's Usage page
 
+The page answers three questions, from the top down: how much is left and will it last, what was used and when, and where it went.
 **Cost | Tokens**, beside the search, sets what the whole page counts: the houses, every list and the totals. It keeps your
 choice, and the time you chose stays as it is. Tokens are everything the models read and wrote, text read again from the
 cache too.
 
-The two bands under the bar are what is left of the week and of the 5-hour limit; the hatched part of the week is what
-today's pace will still use. The line below says whether the week lasts until its reset (hover it for how that is worked
-out). Each house is a day, as high as its cost or its tokens: the last 14 days, 30 days, or one house a month for this year (rest on the
-chosen time to see the others). Today's house has a floor for each chat in that chat's own colour; rest on a floor or on
-the chat's row and the other lights up. Under it are today by chat (the eight largest; "4 more" opens the rest), then by
-repository, by model, and by tool with the sum of all time and the lines written by AI. "Hours and totals" has both tokens
-and cost for today, 7 days, 30 days and all time, and today's tokens by hour. Prices are what the use would cost at the
-makers' prices; a plan is paid on its own.
+**What is left.** A row for each account ([how it is read](#limits-burn-rate-and-the-prompt-cache)), with the tool, and the account's name
+when there are more, at the left. The wide bar is its longest limit, the week, or the month for Cursor; the shorter ones beside it are its
+other limits: Claude Code's 5 hours and a model's own week, Codex's 5 hours, and Cursor's two parts of the month, **Cursor models** and
+**other models**. Cursor's two always stand there, also when they say the same as the month. Another tool's limit that says the same as
+the wide bar is in it and comes apart as soon as it differs. A limit that was touched but shows as 100% says "Over 99% left". The striped
+part, named above the bars at the right, is what today's pace will still take before the reset. Rest on a bar for the plan, the exact numbers and the
+time of an old reading. An account without numbers is in the quiet line under the bars, with the reason. With more accounts the
+rows are thinner and the street a little lower.
 
-Keys: Tab goes from the bar to the range, the houses, the chats and the repositories; arrow keys move inside each, 1 to 3
-pick the range, Return opens or closes a repository's working copies.
+The headline speaks for all accounts: who runs out first, which shorter bar is low although the wide ones
+last, or that all last until their reset (hover it for how that is worked out); "all" is said only when every account has
+numbers and no bar is low. Each account's forecast takes the pace of its own use on this Mac, today's (yesterday's before noon, a
+month's from the last 7 days), and the cost since the limit began for what one percent is worth. There is none in a week's first 12 hours, under 3%
+used, without a cost in those days, or when the limit was read over an hour ago; a limit that is not known is fog.
 
-The forecast takes today's pace (yesterday's before noon) and this week's own cost for what one percent is
-worth. There is none in the week's first 12 hours, under 3% used, without a cost that day, or when
-the limit was read over an hour ago; a limit that is not known is fog. "By repository" is Claude Code, and any tool that writes its chats into Claude's own
-files; the heading names them when their sum is not all that was spent. Codex, Cursor, OpenCode and Qwen Code do not say where they worked; hover the heading for
-their part. A click on a repository shows its working copies (the two largest are open): "Main copy", each worktree by what its folder adds to the
-repository's name, and one row for each reviewed pull request; past seven, the smallest are one row. They add up to the
-repository, also after a worktree is removed. "Today by chat" has every chat used today with today's use only, its
-subagents' included, whenever it began. Rows of their own, because no chat is known: "Deleted chats" (files gone today) and
-Cursor's and OpenCode's chats. "Lines written by AI" leaves out files written by shell commands, whole files a subagent wrote
-over, and other tools. After an update that rebuilds the ledger the page says it is reading until the first answer. No
-request is added.
+**When.** Each house is a day, as high as its cost or its tokens: the last 14 days, 30 days, or one house a
+month for this year (rest on the chosen time to see the others). The 7 days before are cooler and have their own sum under them.
+Today's house has a floor for each chat in that chat's own
+colour; rest on a floor or on the chat's row and the other lights up.
+**All tools, Claude Code, Codex, Cursor** above the houses show one tool alone: the houses, their sums and the three lists
+follow, the limits do not. Tools beyond those that fit are behind "more". A tool whose use could not be read has no button and no $0: it says since
+when it was not read, and the time shown is then not compared with the days before it, which still have that tool.
 
-### Production panel
+**Where.** Three lists, each with its sum:
 
-From the open notch's window or the **…** menu: **Now** (state, open incidents and alerting
-monitors, the deploy checks), **Performance** (each `health` number with its current value, a sparkline over the range,
-min–max and the change; amber over its line, red at twice it) and **Timeline** (newest first: monitor
-alerts, warnings and recoveries, incidents opened and resolved, deploys, Watchdog stories; a click opens
-it in Datadog through the link check). The range, 1 h / 24 h / 7 d (24 h by default), is remembered.
+- **Today by chat**: every chat used today with today's use only, its subagents' included, whenever it began. Automatic runs, the chats no
+  person started, are one line that opens. "Deleted chats" (files gone today) and Cursor's and OpenCode's chats have rows of their own,
+  because no chat is known for them.
+- **By repository**: Claude Code, and any tool that writes its chats into Claude's own files; the heading names them when their
+  sum is not all that was spent. With Claude Code alone the heading says how much of the sum is not its own ("$7 from deleted chats and
+  T3-Code"). Where Codex, Cursor, OpenCode and Qwen Code worked is not read yet; hover the heading for their part. A click on a
+  repository shows its working copies, and it then stays open or closed as you left it: "Main copy", each worktree by what its folder adds to the repository's name, and one row for each
+  reviewed pull request; past six, the smallest are behind "7 more copies". They add up to the repository, also after a worktree is removed.
+- **By tool and model**: each tool with its total, and its models under it, the largest first. A model used in two tools stands under both,
+  each with its own sum. Names are written as their makers write them ("GPT-6 Luna low", "Grok 4.7 medium"); a name AI Notch
+  does not know is shown as the tool gave it, with capitals and spaces. The tools add up to the houses. In Cost, a model with no known price
+  says "No price known" in the sum's place, and a tool with some such use "not all priced"; rest on the row for the tokens.
+
+With a tool whose repositories are not read, the middle list is **Day by day**: a house for each week, a window for each day, brighter the
+more the tool was used; rest on a window for its day. Under its chats stands what its tokens were: read again, read for the first time,
+kept to read again, and written.
+
+Every list shows whole rows only. What does not fit is behind "4 more", with its sum, and opens in the list.
+
+At the bottom are the sum of all time, of the one tool when only one is shown, and the lines written by AI. Those are Claude Code's, so they
+are not there with another tool; they leave out files written by shell commands, whole files a subagent wrote over, and other tools.
+**Hours and totals** has both cost and tokens for today, 7 days, 30 days and all time, with a line for each tool, or for the one
+shown, and today's tokens by hour. Prices are what the use would cost at the makers' prices; a plan is paid on its own. After an update that rebuilds the
+ledger the page says it is reading until the first answer. No request is added.
+
+Keys: Tab goes from the tools to the range, the houses and the three lists; arrow keys move inside each, 1 to 3
+pick the range, Return opens or closes a row that holds more.
+
+### The dashboard's Tasks page
+
+Everything that runs in the background ([what is listed](#background-tasks)), made to hold many chats at once. The reel in the open
+notch opens it.
+
+In the picture each chat is a house in the order the chats began, with a lit window for each task that runs; a failed one has a red
+window, a chat that ended is dark. Point at a house for its tasks; a click opens the chat's group in the list. With more chats than fit, the last
+place stands for the rest.
+
+In the list the tasks stand under their chat, which folds; chats that ended start folded. **All, Running, Failed, Ended** filter it, **Most
+active**, **Longest running** or **Most memory** orders it, and the search looks in names, commands, folders and ports. While the pointer is on the list, or a Stop
+waits for its second click, nothing in it moves: what is new waits behind "2 new". Most active follows a smoothed share of the processor in
+steps, so chats do not trade places all the time.
+
+Each line has the processor share (100% is one core), the memory, how long it runs, its ports (a click opens it) and **Stop**. Commands are
+masked. A helper has no process: no numbers, and **Show chat** in place of Stop. "Failed" is only what Claude Code reported as failed.
+
+The scan runs every 3 seconds while the page is seen, every 10 otherwise. Keys: Tab goes to the houses, then the list;
+↑ ↓ move, ← → fold and open a chat, Return opens the task's chat, Delete is Stop.
+
+### The dashboard's Code page
+
+The lines Claude Code and its subagents added with its edit tools; files written by a shell command are not in it, nor other tools' lines
+([how they are counted](#tokens-and-cost)).
+
+A house is a month and each of its windows a day, for 26 weeks: the brighter, the more lines that day. Point at a window for the day; a click keeps it, and
+the lists then show that day's repositories. **Back to today**, Esc or a second click lets it go. Until the first edit of today, the last
+day with edits stands under it. Under the picture are the last 30 days by repository, beside what
+was committed to git there (nothing until git has been read), and the lines since the first day on record. Git is read for the
+last 183 days, so the total since then has no git beside it. Lines in files that are in no repository, or in a temporary folder (also one with
+git in it), are in none of these numbers; over the repositories stands how many more they are ("1,240 more outside any repository"), and with them it is the Usage page's number for 30 days. A search counts only the repositories that match, everywhere on the page.
+
+Keys in the picture: ← → a week, ↑ ↓ a day, Return keeps it, Esc lets it go.
+
+### The dashboard's Machine page
+
+The [machine guard](#machine-guard) with room around it. The memory is a house: a window is one GB (½ GB on a small Mac, more on a large one),
+lit from the ground up by what is in use; the ones with closed shutters are compressed. The light turns amber when memory is nearly full and red when it is
+critical. The water beside it is the use since AI Notch started, on the same scale, with the compressed part under it; where nobody
+looked (the Mac slept) there is a gap. It comes from the scans that run anyway, at most 480 points that keep every peak, and is not written to disk.
+
+Under it is every development process with its size, processor share, state and buttons: Close, Shut down, Force quit, with the same second
+click, and **Close idle**. Point at one and as many windows light up as it holds. The list stands still while the pointer is on it or a button waits for its second
+click; a process that ends meanwhile says so. The search filters the list; Close idle is not offered then, as it always closes all of them. At the
+right are the switch for [the closed lid](#stay-awake-with-the-lid-closed) and the memory in numbers. With the guard off in Setup the page says so, with a button to it.
+
+Keys: Tab goes to the water, then the list; ← → move along the time (with ⌥ a tenth of it), ↑ ↓ through the processes, Delete presses the button of one.
+
+### Production's numbers and deploy check
+
+**All numbers** on the dashboard's Production page opens every `health` number with its current value, its line over the page's
+range, lowest to highest and the change (amber over its line, red at twice it); what each service's newest release did to
+them; and Datadog Watchdog's stories. The alerts, warnings and recoveries, incidents and releases themselves are on the page:
+the bars, the red marks beside "Past alerts" and the lists. The range, 24 hours, 7 or 30 days (24 hours by default), is remembered.
 
 - Built from: the monitor search's `last_triggered_ts`, monitor alert events (`source:alert`), the incident
   search, the Watchdog/deploy events, and what the app itself saw (kept 7 days, 300 entries, in
@@ -1313,7 +1476,7 @@ follow no redirects.
 
 #### Deploy check
 
-After you push, the Production panel says under **Now** whether the new version of that service is worse than the
+After you push, **All numbers** says under **Releases** whether the new version of that service is worse than the
 one before it, for prod only (`env:prod` and `env:production` count as one environment):
 
 ```
@@ -1340,8 +1503,8 @@ The numbers stay on one line, and only the worse parts are red (better ones gree
   and not in the stretch before), from the error spans (`@version` is the span facet).
 - **Deploys** is the service's feed of versions going live in the last day, newest first (a
   rollback counts; a version seen for one bucket does not).
-- **On the notch** "Deploy looks worse" is told once beside the closed notch, and the boat in its window is red while the check is new. The panel keeps the check for
-  an hour.
+- **On the notch** "Deploy looks worse" is told once beside the closed notch, and the boat in its window is red while the check is new. The page keeps the check for
+  an hour, and says it in its sky when the release is worse.
 - **Which service**: a `services` map in `builds.json`, repo to Datadog service. A repo with no
   entry gets no deploy check. The key is `workspace/repo`, the repo name or the folder name:
 
@@ -1358,8 +1521,8 @@ The numbers stay on one line, and only the worse parts are red (better ones gree
 - **Sign in again to see deploy checks**: a sign-in made before this version lacks `apm_read`;
   sign in again from Setup. Keys need `apm_read` too.
 
-**Watchdog.** Datadog's ongoing Watchdog stories for prod (one per title and service) show in the
-Production panel, and a new one is told once beside the closed notch; a click opens the story (on your org's own Datadog
+**Watchdog.** Datadog's ongoing Watchdog stories for prod (one per title and service) show on the
+Production page, and a new one is told once beside the closed notch; a click opens the story (on your org's own Datadog
 site). It is read every
 15 minutes, with `events_read` ("Sign in again to see Watchdog" without it). `"watchdog": false`
 in the `datadog` part turns it off. The same request brings the APM deployment events ("New APM
@@ -1391,7 +1554,7 @@ OAuth 2 in the browser, the flow of Datadog's own CLI
 - The access token (an hour) and the refresh token (about 30 days) go into one JSON item in your
   login Keychain, `ai-notch.datadog` / account `oauth` (with the expiry, the granted scopes, the
   client id and the site), not synced. The token renews 5 minutes before it ends and after a 401.
-  When Datadog refuses the refresh token, the tokens are wiped and Setup and the panel say "Sign in
+  When Datadog refuses the refresh token, the tokens are wiped and Setup and the page say "Sign in
   again", grey; the service-account keys, if stored, take over meanwhile.
 - **Sign Out** deletes that Keychain item. To revoke AI Notch in Datadog too: Organization Settings
   → Mobile and Third-Party Access → AI Notch → Users (an admin, or a role with
@@ -1413,17 +1576,17 @@ notification ("Datadog · 3 monitors alerting"). A monitor that changes state 3 
 going back into a state it had left, is told once as flapping, then not for 30 minutes (after
 which a different state is told once). Alert-level news (a monitor in Alert, an incident declared
 or escalated, a number going over) also shows its name in red beside the closed notch for 6 seconds, then as the red
-lantern; open, the alert stands on the board. It never takes your typing. Warn and recoveries only notify. A snooze (the panel's or the notification's
+lantern; open, the alert stands on the board. It never takes your typing. Warn and recoveries only notify. A snooze (the board's, the page's or the notification's
 **Snooze 1 h**) silences both for an hour. Each kind, the name beside the notch, notifying while unlocked, and an
 optional reminder every 2 hours for a monitor still alerting (off by default) are switches kept
 as `prod.alerts`. `notch.log` gets each change's kind and id (`prod: monitorAlert (m:123)`), never
 a monitor's or incident's name.
 
-#### After a push: production on the row
+#### After a push: production in the chat's details
 
 When a session runs `git push` or a deploy (`vercel --prod`, `fly deploy`, `kubectl apply`, `helm
-upgrade`, `terraform apply`, `eas submit`, `npm run deploy`, `gh pr merge`…), its row shows
-production's state for the next 20 minutes: "Production 4m after git push: all OK", amber on a warning,
+upgrade`, `terraform apply`, `eas submit`, `npm run deploy`, `gh pr merge`…), its **All details…** shows
+production's state for the next 20 minutes: "4 min after git push, all well", amber on a warning,
 red with the alerting monitor's name. It is all of production, not that service alone.
 
 #### Agent analytics in Datadog
@@ -1438,10 +1601,9 @@ started after that send. **Turn Off** takes all of it back out.
 
 ### Machine guard
 
-When memory runs low the page has a line for it, with the free memory and the biggest idle dev process
+When memory runs low the open notch has a line for it, with the free memory and the biggest idle dev process
 ("5.6 GB free · Metro idle 22m"): amber under `warnBelowMB` or at the kernel's warning level, red under 2 GB or at
-critical. It, or the **…** menu, opens the
-**Machine** panel across the full width, like Usage and Code:
+critical. A click on it opens the [dashboard's Machine page](#the-dashboards-machine-page):
 
 - a memory bar: used of total, compressed, and the pressure;
 - a row per dev process with its footprint (`ri_phys_footprint`, children included, as Activity
@@ -1488,13 +1650,13 @@ Closing:
   Simulator, and skips anything that used more than 5% of a core in the last minute.
 - `notch.log` gets the kind, the pid and the megabytes freed, nothing else.
 
-It scans every 10 seconds (every 2 while the Machine panel is open, and at once on a memory
+It scans every 10 seconds (every 2 while the dashboard's Machine page is seen, and at once on a memory
 pressure event) off the main thread: about 0.5–0.8 ms of CPU a scan. The screen redraws only when
 something shown changes (memory in 0.1 GB steps).
 
 "Memory nearly full" is told beside the closed notch when the pressure is critical or less than 2 GB has been
 free for 30 seconds. While the screen is locked, that also sends one notification naming the
-biggest dev process (Open shows the Machine panel; nothing is ever closed from a notification);
+biggest dev process (Open shows the dashboard's Machine page; nothing is ever closed from a notification);
 the next one comes only after 10 minutes back at normal. Setup → Machine turns it off.
 
 Optional settings, in `~/.claude/notch/builds.json`:
@@ -1508,7 +1670,7 @@ Optional settings, in `~/.claude/notch/builds.json`:
 
 ### VPN (OpenVPN)
 
-An OpenVPN client in the notch: the **VPN** panel (**…** menu), across the full width, like Machine. No other VPN app is needed: AI Notch carries OpenVPN
+An OpenVPN client in the notch: the **VPN** page, from the **…** menu, the one page the notch has of its own. No other VPN app is needed: AI Notch carries OpenVPN
 2.7 and its own helper, and macOS's built-in VPN (IKEv2, L2TP) is not used, as it has no OpenVPN.
 
 Setting it up:
@@ -1519,10 +1681,10 @@ Setting it up:
    `/Library/LaunchDaemons/info.ankeshshiv.notch.vpn.plist`. OpenVPN needs root to create the
    tunnel and change routes and DNS; the helper runs it, and only for your user (it checks who
    is asking on its socket, `/var/run/info.ankeshshiv.notch.vpn.sock`).
-2. **Import a profile…** (in Setup or the panel) takes an `.ovpn` file from your VPN provider or
+2. **Import a profile…** (in Setup or on the page) takes an `.ovpn` file from your VPN provider or
    admin. The helper checks it and keeps its own copy, readable only by root.
 
-In the panel each profile has Connect, Disconnect or Cancel;
+On the page each profile has Connect, Disconnect or Cancel;
 connected, its address, how long, and the traffic both ways. **Log** shows OpenVPN's last lines.
 A connection that was up and ended without Disconnect says "VPN is off" on the closed
 notch until you open it, and a notification (also while unlocked, since traffic stopped
@@ -1672,7 +1834,7 @@ external display is attached). That is a separate switch:
 
 #### Stay awake with the lid closed
 
-**Stay awake with the lid closed** (Setup → Power, and the Machine panel; off by default) keeps an
+**Stay awake with the lid closed** (Setup → Power and the dashboard's Machine page; off by default) keeps an
 Apple-silicon MacBook awake with the lid shut while any session works or a build/pipeline runs,
 and for the same 2 minutes after. Only the system's SleepDisabled flag does that
 (`pmset -a disablesleep 1`, root), so the switch asks AI Notch's helper (`ai-notch-vpnd`, the VPN's
@@ -1685,7 +1847,7 @@ root helper, helper version 2) for a **sleep-disable lease**:
   on expiry (app quit, killed or asleep), when the helper starts or stops, and on uninstall, so the
   flag never outlives the app by more than 90 s.
 - The helper clears only what it set (a marker in its root-owned folder). A flag already on when
-  the helper first sees it (set by hand) is left alone: the panel says "Sleep is already disabled
+  the helper first sees it (set by hand) is left alone: the page says "Sleep is already disabled
   by something else".
 - Held only on AC, or on battery above 20% (it stops at 20% and returns above 25%), and only while
   the Mac's thermal state is below serious (it returns after a minute at a lower one).
@@ -1698,8 +1860,8 @@ root helper, helper version 2) for a **sleep-disable lease**:
 **Heat: a Mac working with the lid shut has nowhere to put the heat. Do not carry it in a bag
 while this is active.** Dev check: `AINotch --awake-selfcheck` (plan, hysteresis and the controller
 against a fake helper on a temp socket), `ai-notch-vpnd selfcheck` (the lease on a fake pmset), and
-`AINotch --preview --panel Machine --lid-fixture active|armed|battery|hot|helper-missing|helper-old`
-(`--lid-on` for the switch on) for screenshots; a preview never contacts the helper.
+`AINotch --preview --lid-fixture active|armed|battery|hot|helper-missing|helper-old`
+(`--lid-on` for the switch on) for screenshots of Setup → Power and the Machine page; a preview never contacts the helper.
 
 ### Light and dark
 

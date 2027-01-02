@@ -86,6 +86,12 @@ private struct FileUsage: Codable {
     /// Claude Code: the replies counted here, and those another file counts, which this one began with (`ReplyIndex`).
     var replies: Data?
     var copied: Data?
+    /// In an added account's folder: that account. nil: a tool's own folder.
+    var account: String?
+    /// Codex, a log that began as a copy of one in an earlier folder: the bytes they share, which that one counts.
+    var copiedBytes: UInt64?
+    /// Claude Code, in an added folder: edits of replies another file counts, whose results are still to come.
+    var othersEdits: [String]?
 
     struct Recent: Codable { var day: String; var model: String; var tally: TokenTally; var time: Double?; var repo: String? }
 }
@@ -113,8 +119,8 @@ private struct Ledger: Codable {
     /// Cursor's usage events folded into day → model totals. Not in any transcript, so a rebuild
     /// keeps it (the dashboard could be read again, but only a page at a time).
     var cursor: CursorLedger?
-    /// Codex's plan limits from its newest `token_count` event (not a total: no version bump).
-    var codexLimits: ToolLimits?
+    /// Codex's plan limits from the newest `token_count` event of each account's logs (not a total: no version bump).
+    var codexLog: [String: AccountReading]?
     /// Each checkout's repository, noted while the folder exists, so a removed worktree keeps its place (no total: no version bump).
     var repoHomes: [String: String]?
 }
@@ -200,15 +206,20 @@ struct UsageSnapshot: Equatable, Sendable {
     var repoCost: [String: [String: TokenTally]] = [:]
     /// Checkout → its repository's main folder.
     var repoHomes: [String: String] = [:]
+    /// What each account cost per day, by its id: Claude Code's and Codex's, each from its own folder, and Cursor's.
+    var accountCost: [String: [String: Double]] = [:]
     /// The use of each chat on the last days (`UsageBuckets.keepHourDays`), by the id its hooks give it.
     var chats: [String: ChatUse] = [:]
     /// Each session's last minutes: its replies' cost (subagents included) and its prompt cache.
     var live: [String: LiveSpend] = [:]
-    var codexLimits: ToolLimits?
-    /// Whether Cursor's usage could be read (shown as a line in the Usage panel).
+    /// The newest limits in each Codex account's own logs, by account.
+    var codexLog: [String: AccountReading] = [:]
+    /// Whether Cursor's usage could be read (shown as a line in the Usage page).
     var cursor: CursorUsageStatus = .off
     /// The time of Cursor's newest usage event the ledger holds (nil: none yet).
     var cursorNewest: Double?
+    /// Since when some of Cursor's requests are still to be read: the API key could not read yet, or not to the end.
+    var cursorUnread: Double?
 
     /// The chats used on a day, also with a model whose price is not known.
     func chats(on day: String) -> [String: ChatUse] { chats.filter { ($0.value.cost[day] ?? 0) > 0 || ($0.value.tokens[day] ?? 0) > 0 } }
@@ -219,23 +230,6 @@ struct UsageSnapshot: Equatable, Sendable {
         return sum
     }
 
-    var allTime: TokenTally {
-        var sum = TokenTally()
-        for tally in byDay.values { sum.add(tally) }
-        return sum
-    }
-
-    /// Totals since `day` (nil: all time), by where Claude Code ran and by model.
-    func breakdown(sinceDay day: String?) -> (bySource: [(String, TokenTally)], byModel: [(String, TokenTally)]) {
-        var sources: [String: TokenTally] = [:]
-        var models: [String: TokenTally] = [:]
-        for row in rows where day.map({ row.day >= $0 }) ?? true {
-            sources[row.source, default: TokenTally()].add(row.tally)
-            models[row.model, default: TokenTally()].add(row.tally)
-        }
-        let sorted: ([String: TokenTally]) -> [(String, TokenTally)] = { $0.sorted { $0.value.cost > $1.value.cost }.map { ($0.key, $0.value) } }
-        return (sorted(sources), sorted(models))
-    }
 }
 
 /// Reads Claude Code's transcripts in the background, only the lines added since the last
@@ -258,8 +252,12 @@ final class UsageScanner: @unchecked Sendable {
     private let cursorSource = CursorUsageSource()
     private var cursorStatus: CursorUsageStatus = .off
     private var isPollingCursor = false
+    /// There is an API key, and it has read nothing yet.
+    private var isKeyWaiting = false
     /// After a poll that got nowhere, no new request until then (further apart each time).
     private var cursorNotBefore = Date.distantPast
+    /// The key the ledger was last told of. A newer one may be in use already: it must not go on where the ledger still stands.
+    private var cursorTurn = CursorLimitSource.turn
     /// A file untouched this long has written its last reply: its dedupe lists can go.
     /// (Repeats of one reply were at most 538 s apart in 1,169 transcripts.)
     private let settledAfter: Double = 3600
@@ -267,8 +265,11 @@ final class UsageScanner: @unchecked Sendable {
     private let prices: PriceBook
     /// Codex's configured `service_tier` (`~/.codex/config.toml`): the tier of a thread that does
     /// not record its own, as logs from before Codex recorded it.
-    private var codexDefaultTier: String?
+    /// By account: each folder has its own configuration.
+    private var codexDefaultTier: [String: String] = [:]
     private let home: URL
+    /// The folders of the accounts added in Setup, read beside the tools' own.
+    private var folders: [LogFolder]
     private let onUpdate: @Sendable (UsageSnapshot) -> Void
 
     private static let dayFormatter: DateFormatter = {
@@ -281,10 +282,12 @@ final class UsageScanner: @unchecked Sendable {
     static func day(of time: Double) -> String { dayFormatter.string(from: Date(timeIntervalSince1970: time)) }
     static func date(of day: String) -> Date? { dayFormatter.date(from: day) }
 
-    /// `home` and `prices` are a check's own: made-up transcripts, and no price list from the network.
-    init(ledger: URL? = nil, home: URL = FileManager.default.homeDirectoryForCurrentUser, prices: PriceBook = PriceBook(),
+    /// `home` and `prices` are a check's own: made-up transcripts, and no price list from the network. `folders`: nil reads
+    /// the accounts the user added.
+    init(ledger: URL? = nil, home: URL = FileManager.default.homeDirectoryForCurrentUser, folders: [LogFolder]? = nil, prices: PriceBook = PriceBook(),
          onUpdate: @escaping @Sendable (UsageSnapshot) -> Void) {
         self.home = home
+        self.folders = folders ?? LogFolder.added(AccountList.load().accounts, home: home.path)
         self.prices = prices
         root = home.appendingPathComponent(".claude/projects")
         // CLAUDE_NOTCH_LEDGER: a dev run (a preview) keeps its totals in a file of its own, never the real ledger.
@@ -351,8 +354,8 @@ final class UsageScanner: @unchecked Sendable {
         print("grouped\t\(rawRows.count) checkouts\t\(rows.count) repositories\ttokens \(raw.total) = \(folded.total)\tcost \(String(format: "%.4f = %.4f", raw.cost, folded.cost))")
         let todayHours = UsageBuckets.hours(of: Self.day(of: Date().timeIntervalSince1970), in: scanner.snapshot(scanning: false).byHour)
         print("hours today\t" + todayHours.map { String($0.total) }.joined(separator: ","))
-        if let codex = scanner.ledger.codexLimits {
-            print("codex limits\t\(codex.fiveHour.map { "5h \($0.usedPercent)%" } ?? "-")\t\(codex.weekly.map { "week \($0.usedPercent)%" } ?? "-")\tplan \(codex.plan ?? "-")\tas of \(Int(Date().timeIntervalSince1970 - codex.at))s ago")
+        for (account, log) in (scanner.ledger.codexLog ?? [:]).sorted(by: { $0.key < $1.key }) {
+            print("limits in the logs of \(account)\t\(log.windows.map { "\($0.label) \($0.used)%" }.joined(separator: "\t"))\tplan \(log.plan ?? "-")\tas of \(Int(Date().timeIntervalSince1970 - log.at))s ago")
         }
         let now = Date().timeIntervalSince1970
         for (session, entry) in scanner.live.sorted(by: { ($0.value.lastReplyAt ?? 0) > ($1.value.lastReplyAt ?? 0) }) {
@@ -379,7 +382,7 @@ final class UsageScanner: @unchecked Sendable {
 
     private func load() {
         defer {
-            if ledger.codexLimits == nil { ledger.codexLimits = backfillCodexLimits() }
+            if ledger.codexLog == nil { ledger.codexLog = backfillCodexLimits() }
             seedLive()
         }
         guard let data = try? Data(contentsOf: ledgerURL) else { return }
@@ -406,27 +409,73 @@ final class UsageScanner: @unchecked Sendable {
     /// A rescan now, off the main thread (the dashboard's Refresh).
     func scanNow() { queue.async { [self] in scan() } }
 
+    /// An account was added or removed.
+    func setFolders(_ next: [LogFolder]) {
+        queue.async { [self] in
+            guard next != folders else { return }
+            folders = next
+            scan()
+        }
+    }
+
+    /// An account that was removed takes its chats out of the totals. Nothing of it goes to the archive, so adding the folder
+    /// again counts it once.
+    private func dropRemoved() {
+        let known = Set(folders.map(\.account))
+        let gone = ledger.files.filter { $0.value.account.map { !known.contains($0) } ?? false }
+        guard !gone.isEmpty else { return }
+        for path in gone.keys { ledger.files[path] = nil }
+        var lost = Set<ReplyIndex.Key>()
+        for (path, usage) in gone {
+            let replies = usage.replies.map(ReplyIndex.keys) ?? []
+            index.release(replies, of: path)
+            lost.formUnion(replies.filter { index.owner(of: $0) == nil })
+        }
+        recountFiles(holding: lost)
+        // A copy of one of its Codex logs counts the part they share from now on.
+        let names = Set(gone.filter { $0.value.kind == "codex" }.keys.map { ($0 as NSString).lastPathComponent })
+        for (path, usage) in ledger.files where usage.copiedBytes != nil && names.contains((path as NSString).lastPathComponent) { recount.insert(path) }
+        ledger.codexLog = ledger.codexLog?.filter { $0.key == AccountTool.codex.rawValue || known.contains($0.key) }
+        isDirty = true
+    }
+
+    /// Replies nobody counts now: a file that left one to another counts it.
+    private func recountFiles(holding lost: Set<ReplyIndex.Key>) {
+        guard !lost.isEmpty else { return }
+        for (path, usage) in ledger.files where usage.copied.map({ !lost.isDisjoint(with: ReplyIndex.keys($0)) }) == true { recount.insert(path) }
+    }
+
     private func scan() {
         guard !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
         prices.waitForFirstLoad()
 
-        if let config = try? String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8),
-           let line = config.split(separator: "\n").first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("service_tier") }),
-           let value = line.split(separator: "=").last?.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) {
-            codexDefaultTier = value
+        for (account, folder) in [(AccountTool.codex.rawValue, home.appendingPathComponent(".codex").path)] + folders.filter({ $0.tool == .codex }).map({ ($0.account, ($0.path as NSString).deletingLastPathComponent) }) {
+            if let config = try? String(contentsOfFile: folder + "/config.toml", encoding: .utf8),
+               let line = config.split(separator: "\n").first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("service_tier") }),
+               let value = line.split(separator: "=").last?.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) {
+                codexDefaultTier[account] = value
+            }
         }
+        dropRemoved()
         var seen = Set<String>()
+        // An added folder that can't be reached now (a disk that is away) keeps what was read of it.
+        let away = Set(folders.filter { !FileManager.default.fileExists(atPath: $0.path) }.map(\.account))
+        if !away.isEmpty { seen.formUnion(ledger.files.filter { $0.value.account.map(away.contains) ?? false }.keys) }
         // Parsing leaves autoreleased objects behind; one pool per file keeps a rebuild's peak
         // to the largest file instead of the sum of them all.
-        for (path, sessionId, isAgent) in transcripts() {
+        for (path, sessionId, isAgent, account) in transcripts() {
             seen.insert(path)
-            autoreleasepool { read(path, sessionId: sessionId, isAgent: isAgent, kind: nil) }
+            autoreleasepool { read(path, sessionId: sessionId, isAgent: isAgent, kind: nil, account: account) }
         }
-        for path in codexLogs() {
+        // By name, which holds the thread: where a log of that name was first.
+        codexByName = [:]
+        for (path, account) in codexLogs() {
             seen.insert(path)
-            autoreleasepool { read(path, sessionId: (path as NSString).lastPathComponent, isAgent: false, kind: "codex") }
+            let name = (path as NSString).lastPathComponent
+            if codexByName[name] == nil { codexByName[name] = path } else if Self.isSameFile(path, codexByName[name]!) { continue }
+            autoreleasepool { read(path, sessionId: name, isAgent: false, kind: "codex", account: account) }
         }
         for path in qwenLogs() {
             seen.insert(path)
@@ -435,7 +484,7 @@ final class UsageScanner: @unchecked Sendable {
         // A file whose replies turned out to be another's is counted anew without them.
         while let path = recount.popFirst() {
             guard let known = ledger.files[path], seen.contains(path) else { continue }
-            autoreleasepool { read(path, sessionId: known.sessionId, isAgent: known.isAgent, kind: nil, anew: true) }
+            autoreleasepool { read(path, sessionId: known.sessionId, isAgent: known.isAgent, kind: known.kind, account: known.account, anew: true) }
         }
         readOpenCode()
         archiveReplies(of: ledger.files.keys.filter { !seen.contains($0) })
@@ -492,7 +541,8 @@ final class UsageScanner: @unchecked Sendable {
     private func rank(_ path: String, _ usage: FileUsage) -> ReplyIndex.Rank? {
         var info = stat()
         guard stat(path, &info) == 0 else { return nil }
-        return .init(began: usage.firstAt ?? .infinity, isAgent: usage.isAgent,
+        // A tool's own folder comes before an added one, whatever a copy says of its age: its chats are counted whole.
+        return .init(began: (usage.firstAt ?? .infinity) + (usage.account == nil ? 0 : 1e12), isAgent: usage.isAgent,
                      made: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9, path: path)
     }
 
@@ -551,6 +601,17 @@ final class UsageScanner: @unchecked Sendable {
         lastWrite = Date()
     }
 
+    /// Whether the ledger's file, where there is one, now has a copy beside it.
+    private func keepLedgerCopy() -> Bool {
+        guard FileManager.default.fileExists(atPath: ledgerURL.path) else { return true }
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX"); stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let name = ledgerURL.lastPathComponent + ".bak-cursor-key-" + stamp.string(from: Date()), folder = ledgerURL.deletingLastPathComponent()
+        var copy = folder.appendingPathComponent(name), number = 2
+        while FileManager.default.fileExists(atPath: copy.path) { copy = folder.appendingPathComponent("\(name)-\(number)"); number += 1 }
+        return (try? FileManager.default.copyItem(at: ledgerURL, to: copy)) != nil
+    }
+
     /// Writes a ledger not yet saved (quit, sleep).
     /// Waits at most 3 seconds, so a scan in progress cannot hold up quitting.
     func flush() {
@@ -575,18 +636,21 @@ final class UsageScanner: @unchecked Sendable {
         let first = state.nextRequest()
         let cutoff = first.cutoff
         let pages = state.complete ? 40 : 20
+        let turn = cursorTurn
         Task.detached(priority: .utility) { [self, cursorSource] in
-            let poll = await cursorSource.poll(from: first.page, stopBefore: cutoff, maxPages: pages)
+            let poll = await cursorSource.poll(from: first.page, stopBefore: cutoff, maxPages: pages, held: state, turn: turn)
             queue.async { self.mergeCursor(poll, cutoff: cutoff) }
         }
     }
 
     private func mergeCursor(_ poll: CursorUsageSource.Poll, cutoff: Double?) {
         isPollingCursor = false
+        if let key = poll.key { return mergeByKey(key.reading, turn: key.turn, poll.status) }
+        isKeyWaiting = false
         var state = ledger.cursor ?? CursorLedger()
         let outcome = state.take(poll.events, nextPage: poll.nextPage, ok: poll.status == .ok, cutoff: cutoff,
                                  repeated: poll.repeated, pageFailed: poll.pageFailed)
-        if outcome.changed || ledger.cursor == nil {
+        if outcome.changed || ledger.cursor != state {
             ledger.cursor = state
             isDirty = true
         }
@@ -609,6 +673,51 @@ final class UsageScanner: @unchecked Sendable {
         if outcome.goOn { pollCursor() }
     }
 
+    /// What the API key gave, or why it gave nothing.
+    private func mergeByKey(_ reading: CursorKeyReading, turn: Int, _ status: CursorUsageStatus) {
+        // Another key since it was asked: nothing of it counts.
+        guard turn == CursorLimitSource.turn else { return }
+        cursorNotBefore = .distantPast
+        if reading.tells {
+            var state = ledger.cursor ?? CursorLedger()
+            // The first time, the file as it was is kept beside it, and the ledger is written at once: with the floor.
+            if state.byKey != true {
+                guard keepLedgerCopy() else {
+                    cursorNotBefore = Date().addingTimeInterval(900)
+                    isKeyWaiting = true
+                    return setCursorStatus(.unavailable("The usage file could not be copied first, so nothing was added"))
+                }
+                lastWrite = .distantPast
+            }
+            state.take(reading)
+            if ledger.cursor != state {
+                ledger.cursor = state
+                isDirty = true
+            }
+        }
+        if case .unavailable(let why) = status { isKeyWaiting = ledger.cursor?.byKey != true && !CursorUsageSource.isForGood(why) } else { isKeyWaiting = false }
+        let statusChanged = effectiveCursorStatus(status) != effectiveCursorStatus(cursorStatus)
+        cursorStatus = status
+        if isDirty { publish() } else if statusChanged { onUpdate(snapshot(scanning: false)) }
+        // More pages to read and Cursor is answering: go on now, not in a minute.
+        if status == .ok, reading.run != nil { pollCursor() }
+    }
+
+    /// The API key was saved, replaced or removed. Written at once, or a restart would go on with what the old one had.
+    func cursorKeyChanged() {
+        let turn = CursorLimitSource.turn
+        queue.async { [self] in
+            cursorTurn = turn
+            cursorNotBefore = .distantPast
+            guard var state = ledger.cursor else { return }
+            state.keyChanged()
+            guard ledger.cursor != state else { return }
+            ledger.cursor = state
+            isDirty = true
+            writeLedger()
+        }
+    }
+
     /// Read fine, but with part of the history left out: the panel keeps saying so.
     private func effectiveCursorStatus(_ status: CursorUsageStatus) -> CursorUsageStatus {
         status == .ok && ledger.cursor?.partial == true ? .partial : status
@@ -620,16 +729,53 @@ final class UsageScanner: @unchecked Sendable {
         onUpdate(snapshot(scanning: false))
     }
 
+    /// `--cursor-usage-run <copy of a ledger>`: Cursor's part of the scan alone, as the app does it, into that file; then what
+    /// changed in it. Never the app's own ledger. `--key-changed`: first the key was changed in Setup. `--key-changes-in <s>`: that
+    /// happens while it reads. `--key-changes-at-poll before|after`: just then, while
+    /// the scanner's queue is held as by a scan. `--polls <n>`: that many, one after the other, and `--minute <s>`: the waits
+    /// between them in a test.
+    static func readCursorOnce(ledger: URL, _ args: [String] = []) -> Int32 {
+        guard ledger.resolvingSymlinksInPath() != FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/notch/usage-ledger.json").resolvingSymlinksInPath(),
+              FileManager.default.fileExists(atPath: ledger.path) else { print("needs a copy of a ledger"); return 2 }
+        let scanner = UsageScanner(ledger: ledger, home: ledger.deletingLastPathComponent(), folders: []) { _ in }
+        func number(_ name: String) -> Double? { args.firstIndex(of: name).flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } }
+        let change: @Sendable () -> Void = { CursorLimitSource.forget(); scanner.cursorKeyChanged() }
+        let changesAt = args.firstIndex(of: "--key-changes-at-poll").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        CursorUsageSource.minute = number("--minute") ?? 60
+        let before = scanner.queue.sync { scanner.load(); return scanner.ledger.cursor ?? CursorLedger() }
+        if args.contains("--key-changed") { change() }
+        if let wait = number("--key-changes-in") { DispatchQueue.global().asyncAfter(deadline: .now() + wait, execute: change) }
+        for poll in 0..<Int(number("--polls") ?? 1) {
+            if poll > 0 { usleep(UInt32(CursorUsageSource.minute * 1_000_000)) }
+            scanner.queue.sync {
+                if poll == 0, changesAt == "before" { change() }
+                scanner.pollCursor()
+                if poll == 0, changesAt == "after" { change() }
+            }
+            while scanner.queue.sync(execute: { scanner.isPollingCursor }) { usleep(50_000) }
+        }
+        let (after, status) = scanner.queue.sync { scanner.writeLedger(); return (scanner.ledger.cursor ?? CursorLedger(), scanner.effectiveCursorStatus(scanner.cursorStatus)) }
+        print("status: \(status)\nrequests: \(before.events) before, \(after.events) now\nby key: \(after.byKey == true ? "yes" : "no")")
+        for day in Set(before.byDay.keys).union(after.byDay.keys).sorted() where before.byDay[day] != after.byDay[day] {
+            func sum(_ l: CursorLedger) -> String { let t = (l.byDay[day] ?? [:]).values.reduce(into: TokenTally()) { $0.add($1) }; return "\(t.total) tokens $\(String(format: "%.2f", t.cost))" }
+            print("changed: \(day), \(sum(before)) before, \(sum(after)) now")
+        }
+        return 0
+    }
+
     /// Every main transcript (`<project>/<session>.jsonl`) and subagent transcript, each with the session that started
     /// it: `<project>/<session>/subagents/agent-*.jsonl`, and a workflow's in folders below (`…/workflows/<run>/`).
-    private func transcripts() -> [(String, String, Bool)] {
-        var found: [(String, String, Bool)] = []
-        for project in listing(root) {
-            for entry in listing(project) {
-                if entry.pathExtension == "jsonl" {
-                    found.append((entry.path, entry.deletingPathExtension().lastPathComponent, false))
-                } else {
-                    for file in agentLogs(entry.appendingPathComponent("subagents")) { found.append((file.path, entry.lastPathComponent, true)) }
+    /// The added accounts' after Claude Code's own, each with its account.
+    private func transcripts() -> [(String, String, Bool, String?)] {
+        var found: [(String, String, Bool, String?)] = []
+        for (root, account) in [(root, nil)] + folders.filter({ $0.tool == .claude }).map({ (URL(fileURLWithPath: $0.path), Optional($0.account)) }) {
+            for project in listing(root) {
+                for entry in listing(project) {
+                    if entry.pathExtension == "jsonl" {
+                        found.append((entry.path, entry.deletingPathExtension().lastPathComponent, false, account))
+                    } else {
+                        for file in agentLogs(entry.appendingPathComponent("subagents")) { found.append((file.path, entry.lastPathComponent, true, account)) }
+                    }
                 }
             }
         }
@@ -660,11 +806,37 @@ final class UsageScanner: @unchecked Sendable {
         return entries
     }
 
-    /// Codex's session logs: `~/.codex/sessions/<year>/<month>/<day>/*.jsonl`.
-    private func codexLogs() -> [String] {
-        let root = home.appendingPathComponent(".codex/sessions")
-        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
-        return walker.compactMap { ($0 as? URL).flatMap { $0.pathExtension == "jsonl" ? $0.path : nil } }
+    /// Codex's session logs: `~/.codex/sessions/<year>/<month>/<day>/*.jsonl`, then those of the added accounts.
+    private func codexLogs() -> [(String, String?)] {
+        // An added folder can be a link; the walk does not follow one it starts at.
+        ([(home.appendingPathComponent(".codex/sessions"), nil)] + folders.filter { $0.tool == .codex }.map { (URL(fileURLWithPath: RealPath.of($0.path)), Optional($0.account)) }).flatMap { root, account -> [(String, String?)] in
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
+            return walker.compactMap { ($0 as? URL).flatMap { $0.pathExtension == "jsonl" ? ($0.path, account) : nil } }
+        }
+    }
+
+    private var codexByName: [String: String] = [:]
+    private static func isSameFile(_ a: String, _ b: String) -> Bool {
+        var x = stat(), y = stat()
+        return stat(a, &x) == 0 && stat(b, &y) == 0 && x.st_dev == y.st_dev && x.st_ino == y.st_ino
+    }
+
+    /// How many bytes two logs share from their start, up to a whole line: a folder copied for a second account holds the first one's logs.
+    private static func shared(_ a: String, _ b: String) -> UInt64 {
+        guard let x = FileHandle(forReadingAtPath: a), let y = FileHandle(forReadingAtPath: b) else { return 0 }
+        defer { try? x.close(); try? y.close() }
+        var same: UInt64 = 0, line: UInt64 = 0
+        while true {
+            let isDone: Bool = autoreleasepool {
+                let p = (try? x.read(upToCount: chunkSize)) ?? Data(), q = (try? y.read(upToCount: chunkSize)) ?? Data()
+                let n = min(p.count, q.count)
+                let equal = p.prefix(n) == q.prefix(n) ? n : zip(p, q).prefix { $0 == $1 }.count
+                if let end = p.prefix(equal).lastIndex(of: 0x0A) { line = same + UInt64(p.distance(from: p.startIndex, to: end)) + 1 }
+                same += UInt64(equal)
+                return equal < chunkSize
+            }
+            if isDone { return line }
+        }
     }
 
     /// Qwen Code's chats: `~/.qwen/projects/<project>/chats/*.jsonl`.
@@ -680,9 +852,10 @@ final class UsageScanner: @unchecked Sendable {
         return found
     }
 
-    private func fresh(_ sessionId: String, _ isAgent: Bool, _ kind: String?) -> FileUsage {
+    private func fresh(_ sessionId: String, _ isAgent: Bool, _ kind: String?, _ account: String?) -> FileUsage {
         var usage = FileUsage(sessionId: sessionId, isAgent: isAgent)
         usage.kind = kind
+        usage.account = account
         if let kind { usage.entrypoint = kind }
         return usage
     }
@@ -738,7 +911,7 @@ final class UsageScanner: @unchecked Sendable {
         count(priced(tally, model: model, tier: nil, inputTotal: prompt), model: model, at: time, into: &usage)
     }
 
-    private func read(_ path: String, sessionId: String, isAgent: Bool, kind: String?, anew: Bool = false) {
+    private func read(_ path: String, sessionId: String, isAgent: Bool, kind: String?, account: String? = nil, anew: Bool = false) {
         // A file the ledger already holds, not grown and not yet settled, needs no open: one stat
         // (about 5,000 files are checked every 15 s, most of them long finished).
         if !anew, let known = ledger.files[path] {
@@ -748,7 +921,7 @@ final class UsageScanner: @unchecked Sendable {
                 if !Self.hasDedupeLists(known) || Date().timeIntervalSince1970 - mtime <= settledAfter { return }
             }
         }
-        var usage = ledger.files[path] ?? fresh(sessionId, isAgent, kind)
+        var usage = ledger.files[path] ?? fresh(sessionId, isAgent, kind, account)
         guard let handle = FileHandle(forReadingAtPath: path) else { return }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
@@ -756,7 +929,7 @@ final class UsageScanner: @unchecked Sendable {
         if size > 0, anew || size < usage.offset { // rewritten
             former = usage.replies.map(ReplyIndex.keys) ?? []
             index.release(former, of: path)
-            usage = fresh(sessionId, isAgent, kind)
+            usage = fresh(sessionId, isAgent, kind, account)
         }
         guard size > usage.offset else {
             if ledger.files[path] != nil, Self.hasDedupeLists(usage), Self.age(handle) > settledAfter {
@@ -764,6 +937,7 @@ final class UsageScanner: @unchecked Sendable {
                 usage.recentOrder = []
                 usage.seenIds = nil
                 usage.pendingEdits = nil
+                usage.othersEdits = nil
                 ledger.files[path] = usage
                 isDirty = true
             }
@@ -774,6 +948,7 @@ final class UsageScanner: @unchecked Sendable {
             // Whether the log has per-response records at all decides how it is counted, and the
             // first records can come after a replayed history's totals, so look before reading.
             if Self.contains(handle, Data("\"token_usage_record\"".utf8)) { usage.codexUsesRecords = true }
+            if account != nil, let first = codexByName[sessionId], first != path { usage.copiedBytes = Self.shared(path, first) }
         }
         try? handle.seek(toOffset: usage.offset)
 
@@ -791,7 +966,7 @@ final class UsageScanner: @unchecked Sendable {
                 let complete = pending[pending.startIndex...lastNewline]
                 for line in complete.split(separator: 0x0A) {
                     switch usage.kind {
-                    case "codex": takeCodex(line, into: &usage)
+                    case "codex": takeCodex(line, isCopy: usage.offset + UInt64(line.startIndex - complete.startIndex) < usage.copiedBytes ?? 0, into: &usage)
                     case "qwen": takeQwen(line, into: &usage)
                     default: take(line, of: path, into: &usage)
                     }
@@ -802,8 +977,7 @@ final class UsageScanner: @unchecked Sendable {
         }
         ledger.files[path] = usage
         // Replies it no longer holds: a file that left one to it counts it now.
-        let lost = Set(former.filter { index.owner(of: $0) == nil })
-        if !lost.isEmpty { for (other, u) in ledger.files where u.copied.map({ !lost.isDisjoint(with: ReplyIndex.keys($0)) }) == true { recount.insert(other) } }
+        recountFiles(holding: Set(former.filter { index.owner(of: $0) == nil }))
     }
 
     private static let chunkSize = 4 << 20
@@ -856,6 +1030,10 @@ final class UsageScanner: @unchecked Sendable {
         let ended = results.compactMap { r in usage.pendingEdits?.removeValue(forKey: r.id).map { (call: $0, result: r) } }
         if isEdit, let time, let result = entry["toolUseResult"] as? [String: Any], let file = result["filePath"] as? String,
            let (added, removed) = Self.lineCounts(result) {
+            if results.contains(where: { r in usage.othersEdits?.contains(r.id) == true }) {
+                usage.othersEdits?.removeAll { id in results.contains { $0.id == id } }
+                return
+            }
             let repo = repoRoot(ofFile: file)
             usage.byDayLines[Self.day(of: time), default: [:]][repo, default: LineTally()]
                 .add(LineTally(added: added, removed: removed, files: 1))
@@ -873,6 +1051,11 @@ final class UsageScanner: @unchecked Sendable {
            (message["model"] as? String)?.hasPrefix("<") == false, time != nil,
            !counts(ReplyIndex.key(message: id, request: entry["requestId"] as? String), in: path, &usage) {
             usage.tracker.noteToolUses(message["content"] as? [[String: Any]] ?? [], lineCwd: lineCwd, resolve: resolveRoot)
+            // A folder copied for a second account holds the first one's chats: their edits are counted there too.
+            if usage.account != nil {
+                let calls = (message["content"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "tool_use" }.compactMap { $0["id"] as? String }
+                if !calls.isEmpty { usage.othersEdits = Array(((usage.othersEdits ?? []) + calls).suffix(64)) }
+            }
             return
         }
         for block in (entry["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "tool_use" {
@@ -944,7 +1127,7 @@ final class UsageScanner: @unchecked Sendable {
     /// relaunch knows the burn rate and the caches at once. Only `live` is touched, never the ledger.
     private func seedLive() {
         let now = Date().timeIntervalSince1970
-        for (path, sessionId, isAgent) in transcripts() {
+        for (path, sessionId, isAgent, _) in transcripts() {
             guard let date = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date,
                   now - date.timeIntervalSince1970 < 4200,
                   let handle = FileHandle(forReadingAtPath: path) else { continue }
@@ -965,53 +1148,44 @@ final class UsageScanner: @unchecked Sendable {
         }
     }
 
-    /// Codex's limits from the ends of its newest logs, for a ledger that read them before it kept them.
-    private func backfillCodexLimits() -> ToolLimits? {
-        let logs = codexLogs().compactMap { path -> (String, Double)? in
-            guard let date = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date else { return nil }
-            return (path, date.timeIntervalSince1970)
-        }.sorted { $0.1 > $1.1 }.prefix(12)
-        var best: ToolLimits?
-        for (path, _) in logs {
-            guard let handle = FileHandle(forReadingAtPath: path) else { continue }
-            defer { try? handle.close() }
-            autoreleasepool {
-                let size = (try? handle.seekToEnd()) ?? 0
-                try? handle.seek(toOffset: size > 512 << 10 ? size - (512 << 10) : 0)
-                let tail = (try? handle.readToEnd()) ?? Data()
-                for line in tail.split(separator: 0x0A) where line.range(of: Data("\"rate_limits\"".utf8)) != nil {
-                    guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                          let payload = entry["payload"] as? [String: Any],
-                          let limits = Self.codexLimits(payload, entry: entry), limits.at > (best?.at ?? 0) else { continue }
-                    best = limits
+    /// Codex's limits from the ends of each account's newest logs, for a ledger from before it kept them.
+    private func backfillCodexLimits() -> [String: AccountReading] {
+        var best: [String: AccountReading] = [:]
+        for (account, logs) in Dictionary(grouping: codexLogs(), by: { $0.1 ?? AccountTool.codex.rawValue }) {
+            let newest = logs.compactMap { path, _ -> (String, Double)? in
+                guard let date = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate]) as? Date else { return nil }
+                return (path, date.timeIntervalSince1970)
+            }.sorted { $0.1 > $1.1 }.prefix(12)
+            for (path, _) in newest {
+                guard let handle = FileHandle(forReadingAtPath: path) else { continue }
+                defer { try? handle.close() }
+                autoreleasepool {
+                    let size = (try? handle.seekToEnd()) ?? 0
+                    try? handle.seek(toOffset: size > 512 << 10 ? size - (512 << 10) : 0)
+                    let tail = (try? handle.readToEnd()) ?? Data()
+                    for line in tail.split(separator: 0x0A) where line.range(of: Data("\"rate_limits\"".utf8)) != nil {
+                        guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                              let payload = entry["payload"] as? [String: Any], let limits = Self.codexLimits(payload, entry: entry),
+                              limits.at > (best[account]?.at ?? 0) else { continue }
+                        best[account] = limits
+                    }
                 }
             }
         }
         return best
     }
 
-    /// A `token_count` event's `rate_limits`: the Codex limit's windows, by their length.
-    static func codexLimits(_ payload: [String: Any], entry: [String: Any]) -> ToolLimits? {
-        guard let rates = payload["rate_limits"] as? [String: Any],
-              (rates["limit_id"] as? String).map({ $0 == "codex" }) ?? true,
-              let stamp = entry["timestamp"] as? String, let time = ISODate.exact(stamp)?.timeIntervalSince1970 else { return nil }
-        var five: LimitWindow?, week: LimitWindow?
-        for key in ["primary", "secondary"] {
-            guard let window = rates[key] as? [String: Any], let used = LimitsFile.number(window["used_percent"]) else { continue }
-            let minutes = (window["window_minutes"] as? Int) ?? 0
-            let reset = LimitsFile.number(window["resets_at"]) ?? LimitsFile.number(window["resets_in_seconds"]).map { time + $0 }
-            let limit = LimitWindow(usedPercent: used, resetsAt: reset, minutes: minutes)
-            if minutes > 0, minutes <= 24 * 60 { five = limit } else { week = limit }
-        }
-        guard five != nil || week != nil else { return nil }
-        return ToolLimits(fiveHour: five, weekly: week, plan: rates["plan_type"] as? String, at: time, source: "codex-log")
+    /// A `token_count` event's `rate_limits`.
+    private static func codexLimits(_ payload: [String: Any], entry: [String: Any]) -> AccountReading? {
+        (entry["timestamp"] as? String).flatMap { ISODate.exact($0) }.flatMap { CodexLimits.fromLog(payload, at: $0.timeIntervalSince1970) }
     }
 
     /// A Codex log line. Newer logs carry one `token_usage_record` per API response, and those
     /// alone count: in multi-agent threads `token_count` re-reports usage already counted. Older
     /// logs have only `token_count`, whose running total grows by one request each time. Input
     /// counts the cached part too, so that is split out; the price follows the thread's tier.
-    private func takeCodex(_ line: Data.SubSequence, into usage: inout FileUsage) {
+    /// `isCopy`: the line is in another folder's log too, which counts it; it still says what the thread runs on.
+    private func takeCodex(_ line: Data.SubSequence, isCopy: Bool, into usage: inout FileUsage) {
         let isTurn = line.range(of: Data("\"turn_context\"".utf8)) != nil
         let isRecord = line.range(of: Data("\"token_usage_record\"".utf8)) != nil
         let isSettings = line.range(of: Data("\"thread_settings_applied\"".utf8)) != nil
@@ -1047,9 +1221,10 @@ final class UsageScanner: @unchecked Sendable {
             if let id = payload["response_id"] as? String, isRepeat(id, in: &usage) { return }
             delta = counts(payload["usage"] as? [String: Any])
         } else {
-            if payload["type"] as? String == "token_count", let limits = Self.codexLimits(payload, entry: entry),
-               limits.at > (ledger.codexLimits?.at ?? 0) {
-                ledger.codexLimits = limits
+            let account = usage.account ?? AccountTool.codex.rawValue
+            if !isCopy, payload["type"] as? String == "token_count", let limits = Self.codexLimits(payload, entry: entry),
+               limits.at > (ledger.codexLog?[account]?.at ?? 0) {
+                ledger.codexLog = (ledger.codexLog ?? [:]).merging([account: limits]) { $1 }
             }
             guard payload["type"] as? String == "token_count", let info = payload["info"] as? [String: Any],
                   let total = info["total_token_usage"] as? [String: Any] else { return }
@@ -1060,14 +1235,14 @@ final class UsageScanner: @unchecked Sendable {
             delta = zip(now, before).map { $0 - $1 }
             if delta.contains(where: { $0 < 0 }) { delta = counts(info["last_token_usage"] as? [String: Any]) } // a reset total
         }
-        guard delta.contains(where: { $0 > 0 }) else { return }
+        guard !isCopy, delta.contains(where: { $0 > 0 }) else { return }
         var tally = TokenTally()
         tally.cacheRead = delta[1]
         tally.input = max(0, delta[0] - delta[1])
         tally.cacheWrite = delta[2]
         tally.output = delta[3]
         let model = usage.codexModel ?? "codex"
-        count(priced(tally, model: model, tier: usage.codexTier ?? codexDefaultTier, inputTotal: delta[0]), model: model, at: time, into: &usage)
+        count(priced(tally, model: model, tier: usage.codexTier ?? codexDefaultTier[usage.account ?? AccountTool.codex.rawValue], inputTotal: delta[0]), model: model, at: time, into: &usage)
     }
 
     /// OpenCode's assistant messages from its database, read-only: tokens, model, and the cost it
@@ -1165,6 +1340,7 @@ final class UsageScanner: @unchecked Sendable {
         for (day, models) in ledger.cursor?.byDay ?? [:] {
             for (model, tally) in models where !tally.isEmpty || tally.cost > 0 {
                 snap.byDay[day, default: TokenTally()].add(tally)
+                snap.accountCost[AccountTool.cursor.rawValue, default: [:]][day, default: 0] += tally.cost
                 rows["\(day)|cursor|\(model)"] = UsageRow(day: day, source: "cursor", model: model, tally: tally)
             }
         }
@@ -1173,7 +1349,10 @@ final class UsageScanner: @unchecked Sendable {
         func chat(_ u: FileUsage) -> String { u.kind == "codex" ? "codex-" + (u.codexThread ?? u.sessionId) : u.sessionId }
         for usage in ledger.files.values {
             var fileTotal = TokenTally()
+            // A file without an account is in the tool's own folder.
+            let account = usage.kind == nil ? usage.account ?? AccountTool.claude.rawValue : usage.kind == "codex" ? usage.account ?? AccountTool.codex.rawValue : nil
             for (day, tally) in usage.byDay {
+                if let account { snap.accountCost[account, default: [:]][day, default: 0] += tally.cost }
                 if day >= recent {
                     snap.chats[chat(usage), default: ChatUse(kind: usage.kind)].cost[day, default: 0] += tally.cost
                     snap.chats[chat(usage)]?.tokens[day, default: 0] += tally.total
@@ -1201,7 +1380,7 @@ final class UsageScanner: @unchecked Sendable {
             if usage.isAgent { snap.agentShare[usage.sessionId, default: TokenTally()].add(fileTotal) }
             if !usage.isAgent, let first = usage.firstAt { snap.firstAt[usage.sessionId] = first }
         }
-        for (path, usage) in ledger.files where !usage.isAgent { snap.chats[chat(usage)]?.path = path }
+        for (path, usage) in ledger.files where !usage.isAgent && (usage.account == nil || snap.chats[chat(usage)]?.path == nil) { snap.chats[chat(usage)]?.path = path }
         // Lines by repository, its worktrees added to it; the cost keeps them apart, with whose they are beside it.
         let homes = homes(of: Set(snap.lines.values.flatMap(\.keys)).union(snap.repoCost.values.flatMap(\.keys)))
         snap.lines = RepoHome.fold(snap.lines, homes) { $0.add($1) }
@@ -1213,9 +1392,10 @@ final class UsageScanner: @unchecked Sendable {
             live[session] = kept
         }
         snap.live = live
-        snap.codexLimits = ledger.codexLimits
+        snap.codexLog = ledger.codexLog ?? [:]
         snap.cursor = effectiveCursorStatus(cursorStatus)
         snap.cursorNewest = ledger.cursor.flatMap { $0.newestAt > 0 ? $0.newestAt : nil }
+        snap.cursorUnread = ledger.cursor?.unreadSince ?? (isKeyWaiting ? snap.cursorNewest : nil)
         snap.byHour = UsageBuckets.pruned(snap.byHour, keepingSince: recent)
         snap.earliestDay = snap.byDay.filter { !$0.value.isEmpty }.keys.min()
         snap.rows = Array(rows.values)

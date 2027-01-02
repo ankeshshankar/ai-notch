@@ -8,14 +8,14 @@ struct AgentsStreet {
     var scene = BandScene.empty, size: BandSize, heads: [Head] = []
 
     /// Where the planks and the flat ground begin, in the window's points.
-    static func quay(_ room: PageRoom, isEmpty: Bool) -> CGFloat { isEmpty ? (room.h * 0.76).rounded() : room.pick(432, 300) + room.extra }
+    static func quay(_ room: PageRoom, isEmpty: Bool) -> CGFloat { isEmpty ? (room.h * 0.76).rounded() : room.pick(418, 286) + room.extra }
     var quay: CGFloat { CGFloat(size.quay) + DK.bar }
     var ground: CGFloat { CGFloat(size.foot) + DK.bar }
     static func label(_ f: AgentsFilter) -> String { f.word.prefix(1).uppercased() + f.word.dropFirst() }
 
     @MainActor init(_ s: AgentsSnapshot, room: PageRoom, filter: AgentsFilter?, query: String) {
         // Without a list under it the picture has the whole window.
-        let isEmpty = !s.source.hasData || s.rows.isEmpty, quay = Self.quay(room, isEmpty: isEmpty)
+        let isEmpty = !s.source.hasData || s.isEmpty, quay = Self.quay(room, isEmpty: isEmpty)
         size = BandSize(width: Double(room.w), isBig: room.isBig, quay: Double(quay - DK.bar), foot: Double(quay + room.pick(40, 30) - DK.bar), window: Double(room.h))
         scene.isFog = !s.source.hasData && s.source.isSetUp
         guard s.source.hasData else { return }
@@ -57,6 +57,7 @@ struct AgentsStreet {
         func agents(_ n: Int) -> String { count(n) + (n == 1 ? " agent" : " agents") }
         if !s.source.isSetUp { return ("Agents are not set up", s.source.reason ?? "") }
         guard s.source.hasData else { return (s.source == .reading ? "Reading your agents" : "Your agents are not known now", "") }
+        if s.rows.isEmpty, !s.automatic.isEmpty { return ("None of your chats is open", "What programs started is in the list below.") }
         if s.rows.isEmpty { return ("No agents are open", "Chats from Claude Code, Cursor, Codex and others show here when they start.") }
         let others = works == 0 ? "" : " \(count(works)) \(works == 1 ? "works" : "work") on."
         if waits > 0 { return (agents(waits) + (waits == 1 ? " waits for you" : " wait for you"), "") }

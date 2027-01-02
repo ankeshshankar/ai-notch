@@ -31,6 +31,8 @@ final class StopWatcher: ObservableObject {
     @Published private(set) var stuck: [AgentStop] = []
     /// Those that have waited for an answer for the chosen time and were not put off.
     @Published private(set) var waits: [AgentStop] = []
+    /// Automatic runs that look stuck: marked on their own rows, told to nobody and counted nowhere.
+    @Published private(set) var hanging: [AgentStop] = []
     /// The question the notch opened for, until it is answered or put off.
     @Published private(set) var asking: AgentStop?
     /// "Not now" was pressed for these stuck ones: shown quietly, not counted.
@@ -72,11 +74,11 @@ final class StopWatcher: ObservableObject {
         if lastTick > 0, now - lastTick > Self.slept { awakeSince = now }
         lastTick = now
         guard StopAlerts.isOn else {
-            if !(stuck.isEmpty && waits.isEmpty && asking == nil && verdicts.isEmpty) { stuck = []; waits = []; asking = nil; verdicts = [:] }
+            if !(stuck.isEmpty && waits.isEmpty && hanging.isEmpty && asking == nil && verdicts.isEmpty) { stuck = []; waits = []; hanging = []; asking = nil; verdicts = [:] }
             return
         }
         let limit = Double(StopAlerts.minutes) * 60
-        var waiting: [AgentStop] = [], quiet: [AgentStop] = [], next: [Double] = [], seen = Set<String>(), unread: [(SessionState, String?)] = []
+        var waiting: [AgentStop] = [], quiet: [AgentStop] = [], hung: [AgentStop] = [], next: [Double] = [], seen = Set<String>(), unread: [(SessionState, String?)] = []
         for s in live where !s.id.hasPrefix("watch-") {
             let asks = s.phase == .waiting || pending.contains(where: { $0.request.session == s.id }) ? BranchesModel.source(s, pending: pending, tasks: []).asks : []
             for ask in asks {
@@ -84,8 +86,14 @@ final class StopWatcher: ObservableObject {
                 let stop = AgentStop(kind: .waits, session: s.id, agent: ask.agent, name: AgentNames.helper(ask.agent, in: s) ?? name(s), chat: name(s), since: ask.since, question: own ? ask.text : nil)
                 if now - ask.since >= limit { waiting.append(stop) } else { next.append(ask.since + limit) }
             }
-            // Only Claude Code keeps logs that can say whether something runs.
-            guard s.kind == .claude, s.transcriptPath != nil else { continue }
+            // Only Claude Code keeps logs that can say whether something runs. An automatic run without one is marked once
+            // it has reported nothing for that long.
+            guard s.kind == .claude, s.transcriptPath != nil else {
+                if s.isAutomatic, s.phase == .working, asks.isEmpty, now - max(s.updatedAt, awakeSince) >= limit {
+                    hung.append(AgentStop(kind: .stuck, session: s.id, agent: nil, name: name(s), chat: name(s), since: s.updatedAt))
+                }
+                continue
+            }
             var candidates: [String?] = s.runningAgents.map(\.id)
             if s.phase == .working, candidates.isEmpty { candidates = [nil] }
             for id in candidates {
@@ -93,21 +101,26 @@ final class StopWatcher: ObservableObject {
                       !tasks.contains(where: { $0.sessionId == s.id && $0.agent == id && $0.kind != .agent && $0.isRunning }) else { continue }
                 let key = "\(s.id)/\(id ?? BranchRun.chat)"
                 seen.insert(key)
-                guard now - max(mtime, awakeSince) >= limit else { next.append(max(mtime, awakeSince) + limit); continue }
+                guard now - max(mtime, awakeSince) >= limit else { if !s.isAutomatic { next.append(max(mtime, awakeSince) + limit) }; continue }
                 if let v = verdicts[key], v.mtime == mtime, v.quietSince != nil || now - v.readAt < Self.again {
                     guard let since = v.quietSince else { continue }
-                    guard now - max(since, awakeSince) >= limit else { next.append(max(since, awakeSince) + limit); continue }
-                    quiet.append(AgentStop(kind: .stuck, session: s.id, agent: id, name: AgentNames.helper(id, in: s) ?? name(s), chat: name(s), since: since))
+                    guard now - max(since, awakeSince) >= limit else { if !s.isAutomatic { next.append(max(since, awakeSince) + limit) }; continue }
+                    let stop = AgentStop(kind: .stuck, session: s.id, agent: id, name: AgentNames.helper(id, in: s) ?? name(s), chat: name(s), since: since)
+                    if s.isAutomatic { hung.append(stop) } else { quiet.append(stop) }
                 } else { unread.append((s, id)) }
             }
         }
         if verdicts.count > seen.count { verdicts = verdicts.filter { seen.contains($0.key) } }
-        read(unread, tasks: tasks, changed: changed, now: now)
+        // Your own chats first: many quiet runs never keep you waiting for word of one of them.
+        let mine = unread.filter { !$0.0.isAutomatic }
+        read(mine + unread.filter { $0.0.isAutomatic }, tasks: tasks, changed: changed, now: now)
 
         quiet = AgentWatch.order(quiet); waiting = AgentWatch.order(waiting)
         // One whose log is being read is not told of without it: those that stop together are one line.
-        let told = unread.isEmpty ? watch.step(waiting + quiet, next: next, now: now) : []
+        let told = mine.isEmpty ? watch.step(waiting + quiet, next: next, now: now) : []
         publish(quiet, waiting)
+        hung = AgentWatch.order(hung)
+        if hung != hanging { hanging = hung }
         guard !told.isEmpty else { return }
         keep()
         tell(told, posted: posted)
@@ -188,8 +201,9 @@ final class StopWatcher: ObservableObject {
 
     var isIdleForCheck: Bool { !isReading }
     /// Made-up stops, for a check; nothing is kept.
-    func injectForCheck(stuck: [AgentStop], waits: [AgentStop] = [], notNow: [AgentStop] = []) {
+    func injectForCheck(stuck: [AgentStop], waits: [AgentStop] = [], notNow: [AgentStop] = [], hanging: [AgentStop] = []) {
         watch.mute(notNow)
+        self.hanging = hanging
         publish(AgentWatch.order(stuck), AgentWatch.order(waits))
     }
 }

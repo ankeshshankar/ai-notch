@@ -102,12 +102,6 @@ public enum PRQueueView: Equatable, Sendable {
         return .plain
     }
 
-    /// The sidebar row, the PRs panel and the header chip: plain words instead of "Queued" while the older commit runs.
-    public var previousCommitText: String? {
-        if case .previousRunning(_, let restarts) = self { return restarts ? "Restarting · new commit" : "Reviewing · previous commit" }
-        return nil
-    }
-
     /// The queued page's second line when it waits behind another pull request's review.
     public var behindText: String? {
         guard case .behind(let record) = self else { return nil }

@@ -40,7 +40,7 @@ private struct ProductionLive: View {
     var body: some View {
         ProductionBoard(state: state, range: $window.range, actions: ProductionActions(
             open: { SafeLink.open($0, for: .datadog) }, snooze: { prod.snooze() }, unsnooze: { prod.unsnooze() },
-            setup: { prod.open() }, retry: { window.refresh() }), aimed: aimed)
+            setup: { prod.open() }, retry: { window.refresh() }, numbers: { AnyView(ProductionNumbers(prod: prod)) }), aimed: aimed)
             .onAppear {
                 if !Self.ranges.contains(window.range) { window.range = .day }
                 reads(window.visible); follow()
@@ -79,6 +79,8 @@ struct ProductionActions {
     var unsnooze: () -> Void = {}
     var setup: () -> Void = {}
     var retry: () -> Void = {}
+    /// The card with every health number, the releases and Watchdog (ProductionNumbers.swift); nil in pictures.
+    var numbers: (() -> AnyView)?
 }
 
 /// What of the picture the pointer or the keyboard is on.
@@ -103,6 +105,7 @@ struct ProductionBoard: View {
     @State private var group: String?
     @State private var allCards = false
     @State private var appCard = false
+    @State private var showsNumbers = false
     @FocusState private var focus: Part?
     /// The focus came with a press of the mouse, and no key was used since.
     @State private var isQuiet = false
@@ -434,10 +437,9 @@ struct ProductionBoard: View {
             ViewThatFits(in: .horizontal) { buttons(c, room, "Open the "); buttons(c, room, "Open ") }.frame(maxWidth: wide, alignment: .leading).padding(.top, big ? 16 : 10)
         }
         .animation(.easeInOut(duration: 0.15), value: c?.id)
-        .placed(room.pad, room.pick(90, 76))
+        .placed(room.pad, room.pick(76, 62))
     }
-    private var title: String { state.monitors == .reading && state.health == .unknown ? "Reading production" : isOff ? "Production is not connected" : state.title }
-    private var isOff: Bool { if case .off = state.monitors { state.health == .unknown } else { false } }
+    private var title: String { state.monitors == .reading && state.health == .unknown ? "Reading production" : state.isOff ? "Production is not connected" : state.title }
     /// "Production for 9 min": what it is, and since when.
     static func over(_ s: String) -> (what: String, rest: String) {
         for part in [" for ", ", "] { if let r = s.range(of: part) { return (String(s[..<r.lowerBound]), String(s[r.upperBound...])) } }
@@ -460,7 +462,11 @@ struct ProductionBoard: View {
             if let c, let url = c.release { Button(open + "release") { actions.open(url) }.buttonStyle(.page(h)).accessibilityLabel("Open the release") }
             if state.needsSetup { Button("Open setup", action: actions.setup).buttonStyle(.page(main: true, h)) }
             if isSnoozed { Button("End snooze", action: actions.unsnooze).buttonStyle(.page(h)) }
-            else if let c, c.alerts { Button("Snooze 1 h", action: actions.snooze).buttonStyle(.page(h)).help("AI Notch stops showing alerts for an hour. Datadog is not changed.") }
+            else if state.canSnooze { Button("Snooze 1 h", action: actions.snooze).buttonStyle(.page(h)).help("AI Notch stops showing alerts for an hour. Datadog is not changed.") }
+            if let numbers = actions.numbers, !state.isOff {
+                Button("All numbers") { showsNumbers = true }.buttonStyle(.page(h)).help("Every health number over the range, each release's effect on them, and Watchdog")
+                    .popover(isPresented: $showsNumbers, arrowEdge: .bottom) { numbers() }
+            }
         }
         .fixedSize()
     }
@@ -489,7 +495,7 @@ struct ProductionBoard: View {
             figure(state.reply.value, "slowest 5%, \(Self.span(state.reply.minutes))", help: state.reply.help, big)
             figure(state.people.map { $0.formatted() }, "people, 24 h", help: "People who used the app in the last 24 hours" + (state.people == nil ? ". Not read yet" : ""), big)
         }
-        .placedRight(at.end, at.room.pick(196, 136))
+        .placedRight(at.end, at.room.pick(182, 122))
     }
     private static func span(_ minutes: Int) -> String { minutes % 60 == 0 && minutes > 0 ? "\(minutes / 60) h" : "\(minutes) min" }
     private func figure(_ value: String?, _ name: String, help: String, isBad: Bool = false, _ big: Bool) -> some View {
@@ -523,7 +529,7 @@ struct ProductionBoard: View {
     }
     /// That line speaks for this source too: its cause is the same, or it is the same service. A section speaks only for itself.
     private func isSaid(_ s: DKSource, byDatadog: Bool) -> Bool {
-        if isOff, case .off(let top) = state.monitors, case .off(let own) = s { return own == top }
+        if state.isOff, case .off(let top) = state.monitors, case .off(let own) = s { return own == top }
         guard isNoted else { return false }
         switch (state.monitors, s) {
         case (.failed(let top, _), .failed(let own, _)): return byDatadog || own == top || ["network", "offline", "internet"].contains(where: top.lowercased().contains)

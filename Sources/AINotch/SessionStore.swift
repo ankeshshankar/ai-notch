@@ -23,19 +23,19 @@ final class SessionStore: ObservableObject {
     @Published private(set) var claudeLimits: ToolLimits?
     private var limitsMtime: Double = 0
     private var limitsCheckedAt: Double = 0
-    private var probeStartedAt: Double = 0
-    private var isProbing = false
     /// What each chat is called in its editor's list (by session id), read from its transcript.
     @Published private(set) var titles: [String: ChatTitles.Found] = [:]
     private let titleReader = ChatTitles()
     /// Agents without hooks, seen as processes.
     private let watcher = AgentWatcher()
+    /// Who started the chats whose files do not say.
+    private let origins = ChatOrigins()
     /// Permission prompts waiting for a click in the notch.
     let approvals = ApprovalCenter(preview: CommandLine.arguments.contains("--preview"))
     private var scanner: UsageScanner?
     private var git: GitStats?
     private var gitReadAt: Double = 0
-    /// A reading is owed: once after launch, or the Code panel was opened before the usage scan had named the repositories.
+    /// A reading is owed: once after launch, or the Code page was opened before the usage scan had named the repositories.
     private var gitWanted = true
     /// The widget's last snapshot, and when WidgetKit was last asked to reload (it has a daily budget).
     private var widgetRows: [WidgetSnapshot.Row] = []
@@ -51,6 +51,8 @@ final class SessionStore: ObservableObject {
     /// for `quietBeforeDrop`: a process still writing to its state file is not gone.
     private let goneAfter: Double = 1.5
     private let quietBeforeDrop: Double = 10
+    /// Second files of Cursor runs, which go with the next reload.
+    private var twins: Set<String> = []
     /// When each session's process first failed its check (session id → time); forgotten once it passes.
     private var failingSince: [String: Double] = [:]
     /// A finished turn shorter than this plays no sound.
@@ -84,8 +86,8 @@ final class SessionStore: ObservableObject {
     /// that has not changed is not read again.
     private var decoded: [String: (mtime: Date, size: Int, state: SessionState)] = [:]
 
-    var working: [SessionState] { sessions.filter { $0.phase == .working } }
-    var waiting: [SessionState] { sessions.filter { $0.phase == .waiting } }
+    var working: [SessionState] { listed.filter { $0.phase == .working } }
+    var waiting: [SessionState] { listed.filter { $0.phase == .waiting } }
 
     /// A finished turn shorter than this sends no notification.
     private let notifyAfterTurn: Double = 60
@@ -104,6 +106,7 @@ final class SessionStore: ObservableObject {
         scanner = UsageScanner { [weak self] snapshot in
             Task { @MainActor in self?.took(snapshot) }
         }
+        connectAccounts()
         scanner?.start()
         watcher.start()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -122,10 +125,24 @@ final class SessionStore: ObservableObject {
         if !Self.pollOnly { watchSessions() }
     }
 
+    /// What follows from the accounts' numbers: Claude Code's own go where the status line's do, and a mark that one passed is told.
+    /// `alerts`: a check's own in place of the app's, so nothing real is kept or sent.
+    func connectAccounts(alerts: LimitAlerts? = nil) {
+        let alerts = alerts ?? .shared
+        AccountStore.shared.onClaude = { [weak self] in self?.took($0) }
+        AccountStore.shared.onReadings = { alerts.check($0) }
+        AccountStore.shared.onFolders = { [weak self] in self?.scanner?.setFolders($0) }
+        AccountStore.shared.onCursorKey = { [weak self] in self?.scanner?.cursorKeyChanged() }
+    }
+
     /// Made-up sessions for a check: nothing is started, read or written.
     func injectForCheck(_ states: [SessionState]) { sessions = states }
+    /// One read of the sessions folder, for a check whose store was never started; the limits are left alone.
+    func reloadForCheck() { limitsCheckedAt = .infinity; reload() }
     /// What the clock does once a second, for a check whose store was never started.
     func tickForCheck() { now = Date().timeIntervalSince1970 }
+    /// One look at the limits file, and the accounts told of it, for a check whose store was never started.
+    func readLimitsForCheck() { (now, limitsCheckedAt) = (Date().timeIntervalSince1970, 0); readLimits() }
 
     func flushUsage() { scanner?.flush() }
     func rescanUsage() { scanner?.scanNow() }
@@ -199,7 +216,7 @@ final class SessionStore: ObservableObject {
             let isEmpty = state.turnStartedAt == nil && state.toolCount == 0 && state.firstPrompt == nil && state.sessionTitle == nil && state.agents.isEmpty
             if isEmpty, now - state.startedAt < 600 { continue }
             seenIds.insert(state.id)
-            if isGone(state, at: time) || isEmpty {
+            if isGone(state, at: time) || isEmpty || twins.contains(state.id) {
                 try? FileManager.default.removeItem(at: file)
                 try? FileManager.default.removeItem(at: NotchPaths.lock(state.id))
                 try? FileManager.default.removeItem(at: NotchPaths.control(state.id))
@@ -218,6 +235,7 @@ final class SessionStore: ObservableObject {
         // Agents the hooks do not cover, seen as processes; one a hook reports is left to the hook.
         watcher.setHooked(Set(live.compactMap(\.pid)))
         live += watcher.sessions.filter { row in !live.contains { $0.pid != nil && $0.pid == row.pid } }
+        (live, twins) = origins.settle(live, isHeadless: { [dayHistory] in dayHistory.isHeadless($0) })
         live = linked(live, now: time)
         live.sort(by: SessionOrder.before)
         approvals.reconcile(with: live)
@@ -242,7 +260,7 @@ final class SessionStore: ObservableObject {
             }
         }
         dayHistory.update(live.map { DayHistoryStore.Chat($0, name: name(of: $0)) }, now: time)
-        feedWidget(live)
+        feedWidget(live.filter { !isFolded($0) })
         // When each running helper's log last changed, and each chat's own (known from reading its end).
         let logs = live.reduce(into: readAgentActivity(live)) { found, s in if let path = s.transcriptPath, let mtime = tails[path]?.mtime { found[s.id] = mtime } }
         StopWatcher.shared.update(live, pending: approvals.pending, tasks: CommandsStore.shared.tasks, changed: logs, posted: waitPosted, name: { title(of: $0) }, now: now)
@@ -252,7 +270,7 @@ final class SessionStore: ObservableObject {
         readLimits()
     }
 
-    /// The limits file when it changed (every 2 s at most), then a probe if the numbers are old.
+    /// The limits file when it changed (every 2 s at most), then the accounts whose numbers are old are asked.
     private func readLimits() {
         guard now - limitsCheckedAt > 2 else { return }
         limitsCheckedAt = now
@@ -263,45 +281,32 @@ final class SessionStore: ObservableObject {
                 // The status line names no plan; the last probe did.
                 if limits.plan == nil { limits.plan = claudeLimits?.plan }
                 claudeLimits = limits
-                LimitAlerts.shared.check(limits)
             }
         }
-        askForLimits(soon: false)
+        AccountStore.shared.tick(now: now, busy: Set(sessions.compactMap { $0.phase == .idle ? nil : $0.kind.account }), feed: claudeLimits)
     }
 
-    /// The panel opened: numbers older than three minutes are refreshed.
-    func panelOpened() { askForLimits(soon: true) }
+    /// The notch opened: Claude Code's own numbers older than three minutes are refreshed.
+    func panelOpened() { AccountStore.shared.notchOpened(now: now) }
 
-    /// Asks Claude Code for its limits when they are stale: older than 3 minutes with the panel
-    /// open, or 15 minutes while a Claude Code session is busy; never twice within 2 minutes.
-    private func askForLimits(soon: Bool) {
-        let age = now - (claudeLimits?.at ?? 0)
-        let isBusy = sessions.contains { $0.kind == .claude && $0.phase != .idle }
-        guard !isProbing, now - probeStartedAt > 120, age > (soon ? 180 : 900), soon || isBusy else { return }
-        isProbing = true
-        probeStartedAt = now
-        UsageProbe.fetch { [weak self] limits in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isProbing = false
-                guard var limits else { return }
-                if limits.plan == nil { limits.plan = self.claudeLimits?.plan }
-                self.claudeLimits = limits
-                LimitsFile.save(limits)
-                LimitAlerts.shared.check(limits)
-                self.limitsMtime = ((try? FileManager.default.attributesOfItem(atPath: LimitsFile.url.path)[.modificationDate]) as? Date)?.timeIntervalSince1970 ?? 0
-            }
-        }
+    /// Claude Code's own folder was asked: its two main limits go where the status line's do.
+    private func took(_ limits: ToolLimits) {
+        var limits = limits
+        if limits.plan == nil { limits.plan = claudeLimits?.plan }
+        claudeLimits = limits
+        LimitsFile.save(limits)
+        limitsMtime = ((try? FileManager.default.attributesOfItem(atPath: LimitsFile.url.path)[.modificationDate]) as? Date)?.timeIntervalSince1970 ?? 0
     }
 
-    /// A new usage snapshot. The first complete one also reads the git history once, so the Code panel's first opening has it.
+    /// A new usage snapshot. The first complete one also reads the git history once, so the Code page's first opening has it.
     private func took(_ snapshot: UsageSnapshot) {
         usage = snapshot
+        AccountStore.shared.took(logged: snapshot.codexLog)
         if gitWanted { readGitHistory() }
     }
 
-    /// The notch's Code panel came on screen: the git history it compares with is read again when it is over five minutes old.
-    func codePanelOpened() {
+    /// The Code page came on screen: the git history it compares with is read again when it is over five minutes old.
+    func codePageOpened() {
         gitWanted = true
         readGitHistory()
     }
@@ -312,8 +317,11 @@ final class SessionStore: ObservableObject {
         gitWanted = false
         guard GitStats.isDue(lastReadAt: gitReadAt, now: now) else { return }
         gitReadAt = now
-        let repos = Set(usage.lines.values.flatMap(\.keys)).filter { !$0.isEmpty }
-        git?.refresh(Array(repos), days: 183)
+        git?.refresh(Self.repositories(usage.lines), days: 183)
+    }
+    /// The ones the Code page counts commits of: a temporary folder is not one of them, so nothing is read there.
+    nonisolated static func repositories(_ lines: [String: [String: LineTally]]) -> [String] {
+        Set(lines.values.flatMap(\.keys)).filter { !$0.isEmpty && !ActingRepo.isNoise($0) }.sorted()
     }
 
     /// A turn you interrupted raises no hook, so the session still says working; its transcript
@@ -517,8 +525,20 @@ final class SessionStore: ObservableObject {
         return ReviewSessionMatch.isReview(pid: state.pid, livePIDs: live) { ProcessList.entry($0)?.ppid }
     }
 
-    /// The sessions the notch lists as agents: every one but a review's own.
-    var listed: [SessionState] { sessions.filter { !isReviewSession($0) } }
+    /// A run that another chat or a script started, kept out of your own chats and their counts. One that asks you for
+    /// something stands among them until it is answered.
+    func isFolded(_ state: SessionState) -> Bool {
+        state.isAutomatic && state.phase != .waiting && !approvals.pending.contains { $0.request.session == state.id }
+    }
+
+    /// The sessions the notch lists as agents: your own chats, not a review's nor an automatic run.
+    var listed: [SessionState] { sessions.filter { !isFolded($0) && !isReviewSession($0) } }
+
+    /// The automatic runs the notch knows now, folded under the chat that started them or together.
+    var automatic: [SessionState] { sessions.filter { isFolded($0) && !isReviewSession($0) } }
+
+    /// The background tasks the notch counts: an automatic run's too, as the Tasks list shows them.
+    var runningTasks: Int { CommandsStore.shared.runningTotal(sessions: sessions.filter { !isReviewSession($0) }) }
 
     /// The sessions the notch, the Agents pane and the strip draw as agents: the listed ones that run, wait, have an open
     /// process, or finished a turn lately. One filter, so their counts agree.
@@ -532,12 +552,12 @@ final class SessionStore: ObservableObject {
     /// Its process is still there (not a state file left from days ago).
     func isOpen(_ state: SessionState) -> Bool {
         guard let pid = state.pid else { return false }
-        return !processIsGone(pid, lastReport: state.updatedAt)
+        return !processIsGone(pid, began: state.pidStartedAt, lastReport: state.updatedAt)
     }
 
     private func isGone(_ state: SessionState, at time: Double) -> Bool {
-        if let pid = state.pid {
-            guard processIsGone(pid, lastReport: state.updatedAt) else {
+        if state.pid != nil || isOverWithoutProcess(state, at: time) {
+            if let pid = state.pid, !processIsGone(pid, began: state.pidStartedAt, lastReport: state.updatedAt) {
                 failingSince[state.id] = nil
                 return false
             }
@@ -547,21 +567,24 @@ final class SessionStore: ObservableObject {
             failingSince[state.id] = first
             return time - first >= goneAfter && time - state.updatedAt > quietBeforeDrop
         }
-        // Cursor's chats name no process to watch, nor does an agent that reports itself without
+        failingSince[state.id] = nil
+        // Chats in the Cursor app name no process to watch, nor does an agent that reports itself without
         // --pid: one quiet for half an hour has left the notch.
         if state.kind != .claude { return now - state.updatedAt > 1800 }
         return now - state.updatedAt > orphanAfter
     }
 
-    /// No such process (or an exited one nobody has collected), or a different one now holding
-    /// its number: one that began after the
-    /// session's last report cannot be the agent that made that report.
-    private func processIsGone(_ pid: Int32, lastReport: Double) -> Bool {
+    /// No such process (or an exited one nobody has collected), or a different one now holding its number.
+    private func processIsGone(_ pid: Int32, began: Double?, lastReport: Double) -> Bool {
         if kill(pid, 0) != 0 { return errno == ESRCH }
         // kill() still succeeds on a process that has exited but is not yet collected.
         if ProcessList.isZombie(pid) { return true }
-        if let entry = ProcessList.entry(pid), entry.start > lastReport + 2 { return true }
-        return false
+        return ProcessList.entry(pid).map { RunLife.isGone(found: $0.start, began: began, lastReport: lastReport) } ?? false
+    }
+
+    /// A command-line Cursor run written down before its process was noted, with no process left that could be it.
+    private func isOverWithoutProcess(_ state: SessionState, at time: Double) -> Bool {
+        state.pid == nil && origins.isOver(state, claimed: Set(sessions.compactMap(\.pid)), now: time)
     }
 
     private func alert(for live: [SessionState]) {
@@ -569,6 +592,8 @@ final class SessionStore: ObservableObject {
         for session in live where !session.id.hasPrefix("watch-") {
             let before = phases[session.id]
             defer { phases[session.id] = session.phase }
+            // Nobody waits for an automatic run to end or looks after its context: only what it asks is told.
+            if session.isAutomatic, session.phase != .waiting { continue }
             alertContext(session, firstSight: before == nil)
             alertFailure(session, firstSight: before == nil)
             guard let before, before != session.phase else { continue }

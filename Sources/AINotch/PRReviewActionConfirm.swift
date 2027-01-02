@@ -87,7 +87,7 @@ struct PRReviewActionQuestion: View {
         HStack(spacing: 8) {
             Spacer()
             Button("Cancel", action: cancel).buttonStyle(.dk).keyboardShortcut(.cancelAction)
-            Button(button(facts), action: send).buttonStyle(.dkMain).keyboardShortcut(.defaultAction)
+            Button(button(facts), action: HeldKey.once(send)).buttonStyle(.dkMain).keyboardShortcut(.defaultAction)
                 .disabled(!gate.isAllowed || !ready || (combined != nil && pending.isEmpty))
         }
         .padding(.top, 18)

@@ -13,7 +13,7 @@ enum TodayCheck {
     private static let now = TodayFixture.clock
 
     static func run() -> Int32 {
-        words(); counts(); fallback(); lanes(); spans(); releases(); sources(); prompts(); StreetCheck.run(expect); live()
+        words(); counts(); fallback(); lanes(); runs(); spans(); releases(); sources(); prompts(); StreetCheck.run(expect); live()
         print("dashboard today check: \(checks - failures)/\(checks) passed")
         return failures == 0 ? 0 : 1
     }
@@ -123,6 +123,35 @@ enum TodayCheck {
         expect(all.first { $0.id == "old" }?.isOpen == false && all.first { $0.id == "w" }?.isOpen == true, "a closed chat stays in the day, and has no chat to open")
         expect(all[0].state(now: now).first == "Waiting for you, 4 min" && all[2].state(now: now).first == "Stopped by an error, 1 min ago", "a lane says its state")
         expect(all.first { $0.id == "b" }?.length(request: true, now: now) == "10 min", "the length of this request")
+    }
+
+    /// Runs that programs started: on the chat that started them, or in one number.
+    private static func runs() {
+        struct Day: DayHistoryReading {
+            var day: [DayLane]
+            func lanes(from: Double, to: Double) -> [DayLane] { day }
+        }
+        func lane(_ id: String, ago: Double, run: Bool = true, parent: String? = nil) -> DayLane {
+            var l = DayLane(id: id, title: id, requests: [DayRequest(id: id, title: id, start: now - ago * 60 - 60, end: now - ago * 60, outcome: .finished)])
+            l.isAutomatic = run; l.parent = parent
+            return l
+        }
+        func state(_ id: String, _ phase: Phase, _ starter: Starter? = nil, parent: String? = nil) -> SessionState { var s = session(id, phase); s.startedBy = starter?.rawValue; s.parentId = parent; return s }
+        let midnight = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: now)).timeIntervalSince1970
+        func read(_ shown: [SessionState], _ folded: [SessionState], _ day: [DayLane]) -> TodayDay { TodayDay.read(Day(day: day), chats: shown.map { ($0, $0.id) }, folded: folded, rows: [], span: .day, midnight: midnight, now: now) }
+        let mine = state("m", .working), past = [lane("closed", ago: 90, run: false), lane("early", ago: 600), lane("c1", ago: 20, parent: "m"), lane("c2", ago: 20, parent: "closed"), lane("s1", ago: 20), lane("live", ago: 1)]
+        let d = read([mine], [state("live", .working, .chat, parent: "m")], past)
+        expect(Set(d.lanes.map(\.id)) == ["m", "closed"], "houses for your own chats only: \(d.lanes.map(\.id))")
+        expect(d.lanes.first { $0.id == "m" }?.runs == 2 && d.lanes.first { $0.id == "closed" }?.runs == 1 && d.automatic == 2, "every run is counted once, on its chat when that is known")
+        expect(d.first == now - 91 * 60, "a script at dawn does not move the start of your day")
+        let asks = read([mine, state("live", .waiting, .chat, parent: "m")], [], past)
+        expect(asks.lanes.first?.id == "live" && asks.lanes.first { $0.id == "m" }?.runs == 1, "a run that asks for a permission has its own house while it does")
+        let quiet = read([], (0..<30).map { state("r\($0)", .working, .script) }, [])
+        expect(quiet.lanes.isEmpty && quiet.automatic == 30 && quiet.first == nil, "only automatic runs: no house, and their number")
+        for c in [TodayFixture.Case.own, .runs, .quiet] {
+            let s = TodayFixture.today(c, span: .day).snapshot
+            expect(s.lanes.count == (c == .own ? 4 : 0) && s.automatic + s.lanes.reduce(0) { $0 + $1.runs } == (c == .quiet ? 0 : 30), "the pictures: \(c)")
+        }
     }
 
     private static func spans() {

@@ -213,6 +213,8 @@ struct TodayLane: Identifiable, Equatable {
     var isComplete = true
     /// Its agents that ask you or look stuck; `quietSince`: the chat itself does.
     var asks = 0, stuck = 0, quietSince: Double?
+    /// The automatic runs that count for it: it started them, itself or through another run.
+    var runs = 0
 
     /// The mark before the name: amber for a question, red for one that looks stuck.
     var mark: (tone: DKTone, symbol: String?) {
@@ -256,8 +258,9 @@ struct TodayLane: Identifiable, Equatable {
     }
 
     /// Lanes from the day's history with the live chats laid over it: waiting first, then failed, working and finished.
-    static func make(history: [DayLane], sessions: [(state: SessionState, title: String)], from: Double, now: Double) -> [TodayLane] {
-        var stored = [String: DayLane](); for l in history { stored[l.id] = l }
+    /// Your own chats only. An automatic run is among `sessions` while it asks you for something; the others are `folded`.
+    static func make(history: [DayLane], sessions: [(state: SessionState, title: String)], folded: Set<String> = [], from: Double, now: Double) -> [TodayLane] {
+        var stored = [String: DayLane](); for l in history where !folded.contains(l.id) { stored[l.id] = l }
         var out = [TodayLane]()
         for (s, title) in sessions {
             let known = stored.removeValue(forKey: s.id)
@@ -270,7 +273,7 @@ struct TodayLane: Identifiable, Equatable {
                                  requests: requests, isComplete: known?.waitsAreComplete ?? false))
         }
         // Chats closed since: only the history has them.
-        for l in stored.values {
+        for l in stored.values where !l.isAutomatic {
             let requests = l.requests.filter { ($0.end ?? now) > from }
             guard let last = requests.last else { continue }
             let tone: DKTone = switch last.outcome { case .failed: .failed; case .finished: .done; default: .idle }
@@ -365,14 +368,6 @@ struct TodayProduction: Equatable {
     static func == (a: Self, b: Self) -> Bool { a.source == b.source && a.alerts == b.alerts && a.warnings == b.warnings && a.server == b.server }
 }
 
-struct TodayLimit: Equatable {
-    var used: Double
-    var resetsAt: Double?
-    var readAt: Double
-    /// Older than this, the line says when it was read.
-    static let staleAfter: Double = 3600
-}
-
 // MARK: The time range
 
 enum TodaySpan: String, CaseIterable, Hashable {
@@ -403,11 +398,12 @@ struct TodaySnapshot: Equatable {
     var oldIssues: [TodayRow] = []
     var waitingOnOthers: Int?
     var lanes: [TodayLane] = []
+    /// Today's automatic runs that no chat of yours is known to have started; the others count on a lane.
+    var automatic = 0
     var releases: [TodayRelease] = []
     var tasks: [TodayTask] = []
     var stopped: [TodayTask] = []
     var production = TodayProduction(source: .reading)
-    var limit: TodayLimit?
     var builds: DKSource = .reading
     var reviews: DKSource = .reading
     var issues: DKSource = .reading

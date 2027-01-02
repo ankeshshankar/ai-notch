@@ -43,7 +43,7 @@ struct IssuesPicture: View, Equatable {
         let key = key, plan = plan
         StreetStill(key: key) { p, size in Self.draw(&p, key, plan, width: size.width) }
             .frame(width: plan.width, height: plan.ground)
-            // It joins the window's own sky under the line of the week.
+            // It joins the window's own sky under the bar.
             .mask { VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 56); Color.black } }
             .background(alignment: .bottom) { IssuesBareCounter(strip: plan.strip) }
     }

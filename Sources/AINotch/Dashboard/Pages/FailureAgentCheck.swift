@@ -86,7 +86,7 @@ enum FailureAgentCheck {
 
     /// Escape cancels, Return starts, and a second Return while it starts does nothing.
     private static func keys(_ expect: Say) {
-        func press(_ name: String, _ key: String, _ code: UInt16) -> [String] {
+        func press(_ name: String, _ key: String, _ code: UInt16, held: Bool = false) -> [String] {
             var did: [String] = []
             guard let state = FailureFixture.sheet(name) else { return [] }
             let actions = FailureSheetActions(cancel: { did.append("cancel") }, start: { did.append("start") }, choose: { did.append("choose") }, useCopy: { did.append("copy") }, again: { did.append("again") })
@@ -96,13 +96,18 @@ enum FailureAgentCheck {
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code) { _ = host.performKeyEquivalent(with: event) }
+            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: held, keyCode: code) {
+                // Through the queue, so that it is the app's current event, as a real one is.
+                NSApplication.shared.postEvent(event, atStart: true)
+                if let current = NSApp.nextEvent(matching: .keyDown, until: Date().addingTimeInterval(1), inMode: .default, dequeue: true) { _ = host.performKeyEquivalent(with: current) }
+            }
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             window.close()
             return did
         }
         let enter = ("\r", UInt16(36)), escape = ("\u{1b}", UInt16(53))
         expect(press("mine-send", enter.0, enter.1) == ["start"], "Return starts from the full sheet")
+        expect(press("mine-send", enter.0, enter.1, held: true) == [], "but not a Return still held from before the sheet")
         expect(press("mine-send", escape.0, escape.1) == ["cancel"], "Escape cancels")
         expect(press("mine-send-unsaved", enter.0, enter.1) == ["copy"], "unsaved changes: Return takes the safe way and starts nothing")
         expect(press("mine-send-missing", enter.0, enter.1) == ["choose"], "missing folder: Return chooses a folder")

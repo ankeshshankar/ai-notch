@@ -117,7 +117,7 @@ private final class StreetStage: NSView {
     // The words.
     private var names: [String: StreetWord] = [:], lineCount: [String: Int] = [:]
     private var ticks: [Int: StreetWord] = [:]
-    private let nowWord = StreetWord(), atWord = StreetWord(), range = StreetWord(), calm = StreetWord(), hover = StreetWord(), empty = StreetWord(), who = StreetWord(), filed = StreetWord(), before = StreetWord(), after = StreetWord(), note = StreetWord()
+    private let nowWord = StreetWord(), atWord = StreetWord(), range = StreetWord(), calm = StreetWord(), hover = StreetWord(), empty = StreetWord(), who = StreetWord(), filed = StreetWord(), before = StreetWord(), after = StreetWord(), note = StreetWord(), runs = StreetWord()
     private struct Label { var word: StreetWord, isHead: Bool, minute: () -> Double, at = 0.0 }
     private let pace = StreetPace()
     private var isAllNew = true, spare: [StreetWord] = [], fills: [() -> Void] = []
@@ -157,7 +157,7 @@ private final class StreetStage: NSView {
         stage.addSubview(back); stage.addSubview(picture); stage.addSubview(words)
         picture.isHidden = true
         for v in [atLine, leads] { v.wantsLayer = true; v.isHidden = true; words.addSubview(v) }
-        for w in [nowWord, atWord, range, note, calm, empty, who, filed, before, after] { words.addSubview(w.piece) }
+        for w in [nowWord, atWord, range, note, calm, empty, who, filed, before, after, runs] { words.addSubview(w.piece) }
         words.addSubview(hover.piece)
         MotionPrefs.shared.$reduce.sink { [weak self] on in self?.engine.isStill = on; self?.engine.hasFades = on; self?.wake() }.store(in: &bag)
         MotionGate.start()
@@ -305,15 +305,20 @@ private final class StreetStage: NSView {
         let had = engine.shelf
         engine.resize(bounds.width, bounds.height)
         if had != engine.shelf || !isStarted { isStarted = true; scene(jump: true) }
-        if let metal {
-            let scale = window?.backingScaleFactor ?? 2, size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
-            metal.frame = bounds
-            if metal.contentsScale != scale { metal.contentsScale = scale }
-            if metal.drawableSize != size { metal.drawableSize = size; streetKey = nil }
-        }
+        fit()
         CATransaction.commit()
         if input?.isPicture == true { still() } else { frame(0); wake() }
     }
+
+    /// The surface the street is drawn on is as large as the page.
+    private func fit() {
+        guard let metal, bounds.width > 0, bounds.height > 0 else { return }
+        let scale = window?.backingScaleFactor ?? 2, size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+        metal.frame = bounds
+        if metal.contentsScale != scale { metal.contentsScale = scale }
+        if metal.drawableSize != size { metal.drawableSize = size; streetKey = nil }
+    }
+    var surface: CGSize? { metal?.drawableSize }
 
     private var isSeen: Bool { window.map { $0.occlusionState.contains(.visible) } ?? false && !MotionGate.suspended }
     /// Another page covers it whole.
@@ -403,11 +408,14 @@ private final class StreetStage: NSView {
         guard let r else { return }
         renderer = r
         let made = r.makeLayer()
-        made.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         back.root.addSublayer(made)
         metal = made
         streetKey = nil
-        needsLayout = true
+        // With the shaders already made by another page this runs inside `layout`, and a layout asked for there never comes.
+        fit()
+        CATransaction.commit()
         wake()
     }
     /// The way to another page: closer to what stands for it, and out of sight.
@@ -433,7 +441,10 @@ private final class StreetStage: NSView {
         case .linear: CGPoint(x: W - sm.right * 0.4, y: c)
         case .builds: CGPoint(x: engine.lightX, y: (engine.topY + engine.nowY) / 2)
         case .production, .health: CGPoint(x: engine.lightX, y: sm.lamp)
-        case .usage: CGPoint(x: W / 2, y: 62)
+        case .usage: CGPoint(x: W / 2, y: sm.top)
+        case .tasks: engine.reels.first.flatMap { box(of: $0) }.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: engine.strayX, y: engine.floorY - 8)
+        case .code: CGPoint(x: sm.left + 330, y: engine.topY + 40)
+        case .machine: CGPoint(x: W / 2, y: engine.floorY + 30)
         }
     }
 
@@ -526,11 +537,23 @@ private final class StreetStage: NSView {
         let span = input.query.isEmpty ? input.span : .day
         range.show(span, ink) { StreetRange(chosen: span, ink: ink) { [weak self] s in self?.pick(s) } }
         range.piece.put(s.isBig ? 18 : 12, s.line, 1)
+        placeRuns(input)
         if emptyA.x > 0.01 {
-            let text = !e.find.isEmpty ? "Nothing matches \u{201C}\(e.find)\u{201D}" : input.span == .day ? "No agent worked today" : "No agent worked in the last \(input.span == .hour ? "hour" : "4 hours")"
+            let text = !e.find.isEmpty ? "Nothing matches \u{201C}\(e.find)\u{201D}" : input.snapshot.automatic > 0 ? "None of your chats worked " + (input.span == .day ? "today" : input.span == .hour ? "in the last hour" : "in the last 4 hours")
+                : input.span == .day ? "No agent worked today" : "No agent worked in the last \(input.span == .hour ? "hour" : "4 hours")"
             empty.show([text, "\(big)"], ink) { Text(text).font(StudioFont.system(big ? 15 : 13.5, 500)).foregroundStyle(ink.length).lineLimit(1).truncationMode(.middle).frame(maxWidth: 460).fixedSize() }
         }
         empty.piece.put((s.left + (e.width - s.right - s.left) / 2 - empty.size.width / 2).rounded(), (e.nowY - 40).rounded(), emptyA.x)
+    }
+
+    /// What ran today without you, one quiet entry beside the time shown: no house, no mark. It opens them in Agents.
+    private func placeRuns(_ input: Input) {
+        let s = sm, n = input.snapshot.automatic
+        if n > 0 {
+            runs.show([AnyHashable(n)], ink) { StreetRuns(count: n, ink: ink) { [weak self] in self?.actions.automatic() } }
+        }
+        // Over the first house's wall, or right after longer words for the time.
+        runs.piece.put(max(s.left, (s.isBig ? 18 : 12) + range.size.width + 8), (s.line + (range.size.height - runs.size.height) / 2).rounded(), n > 0 ? 1 : 0)
     }
 
     private func placeNames() {
@@ -640,9 +663,9 @@ private final class StreetStage: NSView {
         }
         // Every step with its time is one click away when not all of them fit beside the windows.
         let hasMore = requests.reduce(0) { $0 + $1.stepCount } > steps.count, state = lane.map { $0.state(now: input.now) }?.first ?? "", isOpen = lane?.isOpen ?? false
-        let extra = lane?.isComplete == false ? "Earlier work not recorded" : nil, whole = lane.flatMap { wholeChat($0) }
-        let width = h.w.t, stands = ([[state, whole, extra], [state, whole], [state, extra]] as [[String?]]).map { $0.compactMap { $0 }.joined(separator: ". ") }
-        fills.insert({ [who, pace, ink = self.ink, weak self] in who.show([AnyHashable(h.id), AnyHashable(state), AnyHashable(whole), AnyHashable(width.rounded()), AnyHashable(hasMore), AnyHashable(isOpen), AnyHashable(s.isBig), AnyHashable(h.data.name)], ink, pace: pace) {
+        let extra = lane?.isComplete == false ? "Earlier work not recorded" : nil, whole = lane.flatMap { wholeChat($0) }, started = lane.flatMap { $0.runs > 0 ? AutomaticRuns.words($0.runs) : nil }
+        let width = h.w.t, stands = ([[state, whole, started, extra], [state, whole, started], [state, started, extra], [state, started], [state, extra]] as [[String?]]).map { $0.compactMap { $0 }.joined(separator: ". ") }
+        fills.insert({ [who, pace, ink = self.ink, weak self] in who.show([AnyHashable(h.id), AnyHashable(stands), AnyHashable(width.rounded()), AnyHashable(hasMore), AnyHashable(isOpen), AnyHashable(s.isBig), AnyHashable(h.data.name)], ink, pace: pace) {
             StreetWhoBox(name: h.data.name, state: stands, tone: h.data.mood == .waiting ? ink.need : h.data.mood == .failed ? ink.bad : nil, ink: ink, isBig: s.isBig, width: width, lane: hasMore ? lane : nil, now: input.now,
                          chat: isOpen ? { self?.chat(h.id) } : nil)
         } }, at: 0)
@@ -729,8 +752,9 @@ private final class StreetStage: NSView {
         noteA.go(next == nil ? 0 : 1)
         if isInstant { noteA.jump(noteA.t) }
         guard noteA.x > 0.01, let notice else { note.piece.put(0, 0, 0); return }
-        note.show([AnyHashable(notice), AnyHashable(s.isBig)], ink) { StreetNoticeView(notice: notice, ink: ink, isBig: s.isBig, width: engine.width - (s.isBig ? 216 : 208) - s.right, act: { [weak self] a in self?.notice(a) }) }
-        note.piece.put(s.isBig ? 216 : 208, s.line - 2, noteA.x)
+        let from = max(s.isBig ? 216.0 : 208, runs.piece.isLive ? runs.piece.seen.maxX + 16 : 0).rounded(.up)
+        note.show([AnyHashable(notice), AnyHashable(s.isBig), AnyHashable(from)], ink) { StreetNoticeView(notice: notice, ink: ink, isBig: s.isBig, width: engine.width - from - s.right, act: { [weak self] a in self?.notice(a) }) }
+        note.piece.put(from, s.line - 2, noteA.x)
     }
     private func notice(_ a: StreetNotice.Act) {
         switch a {
@@ -750,7 +774,7 @@ private final class StreetStage: NSView {
             let size = hover.size
             var x = made.at.x, y = made.at.y
             if made.isFree { if x + 16 + size.width > e.width - 8 { x -= 14 + size.width } else { x += 16 }; y -= 52 } else { x -= size.width / 2; y -= size.height - 40 }
-            tagPlace = CGPoint(x: min(max(8, x), e.width - 8 - size.width).rounded(), y: min(max(64, y), e.height - 12 - size.height).rounded())
+            tagPlace = CGPoint(x: min(max(8, x), e.width - 8 - size.width).rounded(), y: min(max(58, y), e.height - 12 - size.height).rounded())
         }
         tagA.go(made == nil ? 0 : 1)
         if isInstant { tagA.jump(tagA.t) }
@@ -768,6 +792,7 @@ private final class StreetStage: NSView {
             var lines = [lane.state(now: input.now).first ?? ""]
             if let r = lane.requests.last { lines.append(r.end == nil ? "\(r.title), \(TodayWords.length(input.now - r.start))" : r.title) }
             if let whole = wholeChat(lane) { lines.append(whole) }
+            if lane.runs > 0 { lines.append(AutomaticRuns.words(lane.runs)) }
             if let place = lane.repository { lines.append(place) }
             if !lane.isComplete { lines.append("Earlier work not recorded") }
             return Tag(title: h.data.name, lines: lines, isNeed: h.data.mood == .waiting, isBad: h.data.mood == .failed, at: at, isFree: isFree)
@@ -916,7 +941,7 @@ private final class StreetStage: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let p = convert(point, from: superview)
         guard bounds.contains(p), input?.isAway == false, p.y >= 56 else { return nil }
-        for w in [range, note, before, after] + (labelHouse == nil ? [] : [who, filed]) where w.piece.isLive && w.piece.seen.contains(p) { if let v = w.piece.hitTest(words.convert(p, from: self)) { return v } }
+        for w in [range, note, before, after, runs] + (labelHouse == nil ? [] : [who, filed]) where w.piece.isLive && w.piece.seen.contains(p) { if let v = w.piece.hitTest(words.convert(p, from: self)) { return v } }
         for i in engine.queue.prefix(2) where !i.isBusy {
             guard let c = cards[i.data.id] else { continue }
             for w in [c.buttons, c.words] where w.piece.isLive && w.piece.seen.contains(p) { if let v = w.piece.hitTest(words.convert(p, from: self)) { return v } }
@@ -972,6 +997,7 @@ private final class StreetStage: NSView {
         guard labelHouse != nil else { return [] }
         return labels.map(\.word.piece).filter(\.isLive) + [filed.piece, who.piece].filter(\.isLive)
     }
+    var spokenRuns: StudioPiece? { runs.piece.isLive ? runs.piece : nil }
     var spokenTurns: (before: StudioPiece?, after: StudioPiece?) { (before.piece.isLive ? before.piece : nil, after.piece.isLive ? after.piece : nil) }
 
     // MARK: Acting
@@ -1065,7 +1091,7 @@ private final class StreetStage: NSView {
         var all = names.map { ("name " + $0.key, $0.value.piece) } + ticks.map { ("time \($0.key)", $0.value.piece) } + parcels.map { ("parcel " + $0.key, $0.value.piece) } + labels.enumerated().map { ("step \($0.offset)", $0.element.word.piece) }
         all += counts.map { ("line " + $0.key.rawValue, $0.value.piece) }
         for i in engine.queue + engine.leaving { if let c = cards[i.data.id] { all += [("words " + i.data.id, c.words.piece), ("buttons " + i.data.id, c.buttons.piece)] } }
-        all += [("time shown", range.piece), ("notice", note.piece), ("calm", calm.piece), ("empty", empty.piece), ("who", who.piece), ("files", filed.piece), ("before", before.piece), ("after", after.piece), ("now", nowWord.piece)]
+        all += [("time shown", range.piece), ("notice", note.piece), ("calm", calm.piece), ("empty", empty.piece), ("who", who.piece), ("files", filed.piece), ("before", before.piece), ("after", after.piece), ("runs", runs.piece), ("now", nowWord.piece)]
         // The words themselves: without the room for a name's ring and the empty left of a time.
         return all.filter { $0.1.isLive }.map { what, piece in
             let box = piece.seen

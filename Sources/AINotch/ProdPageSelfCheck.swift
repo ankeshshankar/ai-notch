@@ -161,8 +161,8 @@ enum ProdPageSelfCheck {
         // Time text.
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
-        expect(ProdTimeline.timeText(now - 60, now: now, calendar: calendar) == ClockTime.at(now - 60, calendar: calendar), "time: today is the clock, with AM or PM")
-        expect(ProdTimeline.timeText(now - 2 * 86_400, now: now, calendar: calendar).hasSuffix("\u{00A0}" + ClockTime.at(now, calendar: calendar)), "time: another day adds the weekday")
+        expect(ClockTime.day(now - 60, now: now, calendar: calendar) == ClockTime.at(now - 60, calendar: calendar), "time: today is the clock, with AM or PM")
+        expect(ClockTime.day(now - 2 * 86_400, now: now, calendar: calendar).hasSuffix("\u{00A0}" + ClockTime.at(now, calendar: calendar)), "time: another day adds the weekday")
 
         // The page's model: range switch, visibility, local history.
         MainActor.assumeIsolated {

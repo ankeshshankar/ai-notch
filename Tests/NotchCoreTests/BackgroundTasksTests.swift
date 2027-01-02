@@ -289,6 +289,26 @@ final class BackgroundTasksTests: XCTestCase {
         }
     }
 
+    func testAHelperThatHadFinishedRunsAgain() {
+        func task(_ end: Double?) -> ChatBackgroundTask { .init(id: "a1", kind: .agent, startedAt: 100, end: end == nil ? nil : .completed, endedAt: end) }
+        XCTAssertEqual(BackgroundTasks.woken([task(200)], written: ["a1": 230]).map(\.isRunning), [true], "its log goes on after its end")
+        XCTAssertEqual(BackgroundTasks.woken([task(200)], written: ["a1": 201]).map(\.isRunning), [false], "its last words")
+        XCTAssertEqual(BackgroundTasks.woken([task(200)], written: [:]).map(\.isRunning), [false])
+        var shell = task(200); shell.kind = .shell
+        XCTAssertEqual(BackgroundTasks.woken([shell], written: ["a1": 230]).map(\.isRunning), [false])
+        // A message resumed it: from then on, under the name it had; its next end counts.
+        func answer(_ id: String, _ result: String, _ at: String) -> String {
+            #"{"type":"user","timestamp":"\#(at)","message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)","content":"{}"}]},"toolUseResult":\#(result)}"#
+        }
+        let first = [answer("t1", #"{"isAsync":true,"agentId":"a1","description":"Read the code"}"#, "2026-12-13T10:00:00.000Z"), notice("a1", status: "completed", at: "2026-12-13T10:05:00.000Z"),
+                     answer("t2", #"{"success":true,"resumedAgentId":"a1"}"#, "2026-12-13T11:00:00.000Z")]
+        let again = BackgroundTasks.parse(tail: transcript(first))
+        XCTAssertEqual(again.map(\.isRunning), [true])
+        XCTAssertEqual(again.first?.plain, "Read the code")
+        XCTAssertEqual(again.first?.startedAt, ISODate.seconds("2026-12-13T11:00:00.000Z"))
+        XCTAssertEqual(BackgroundTasks.parse(tail: transcript(first + [notice("a1", status: "completed", at: "2026-12-13T11:05:00.000Z")])).map(\.isRunning), [false])
+    }
+
     func testAnEarlierEndDoesNotEndALaterStartAndOldFinishedOnesAreForgotten() {
         let again = start(1) + [notice("bsh1", status: "completed", at: "2026-12-13T10:05:00.000Z")] + start(1, at: "2026-12-13T11:00:00.000Z")
         XCTAssertEqual(BackgroundTasks.parse(tail: transcript(again)).map(\.isRunning), [true])
@@ -308,6 +328,91 @@ final class BackgroundTasksTests: XCTestCase {
             append(call(3) + "\n", to: url)
             log.refresh()
             XCTAssertEqual((1...3).map { CommandPlain.lookup(command: "make part\($0)", in: log.notes) }, [nil, "Build part 2", "Build part 3"])
+        }
+    }
+
+    // MARK: Moved to the background later
+
+    /// What Claude Code adds to the output of a command the chat waited for, in its three wordings.
+    private func words(_ id: String) -> [String] {
+        ["Command was moved to the background (ID: \(id)) after running for 120s, the maximum for a foreground command.",
+         "Command was moved to the background (ID: \(id)) after running for 9s so that a message that arrived while it was running can reach you; it was not interrupted.",
+         "Command did not complete within its 300s timeout and was moved to the background (ID: \(id))."]
+    }
+    private func answer(_ n: Int, _ text: String, at: String, _ info: [String: Any]? = nil) -> String {
+        json(["type": "user", "timestamp": at, "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "u\(n)", "content": text]]]].merging(info.map { ["toolUseResult": $0] } ?? [:]) { a, _ in a })
+    }
+    private func waited(_ n: Int, at: String? = nil) -> String { use("u\(n)", "Bash", ["command": "serve \(n)", "description": "Run server \(n)"], at: at ?? t0) }
+    private let later = "2026-12-13T10:02:00.000Z"
+
+    func testACommandMovedToTheBackgroundIsATaskInAChatsLogAndInAHelpers() {
+        for (n, text) in words("mov1").enumerated() {
+            for isHelper in [false, true] {
+                // The call stands a little before its answer, or far before it: pictures and long outputs lie between.
+                for between in [[], busy(1), busy(3)] {
+                    file { url in
+                        let said = "a line of output\n\n\(text) Output is being written to: /tmp/x/tasks/mov1.output. Read it there.\nmore output"
+                        write([waited(0), waited(1)] + between + [answer(1, said, at: later, isHelper ? nil : ["stdout": "", "backgroundTaskId": "mov1"])], to: url)
+                        let log = BackgroundTaskLog(path: url.path)
+                        XCTAssertTrue(log.refresh())
+                        let what = "wording \(n), \(isHelper ? "a helper's" : "a chat's"), \(between.count) lines between"
+                        XCTAssertEqual(log.tasks.map(\.id), ["mov1"], what)
+                        XCTAssertEqual(log.tasks.first?.command, "serve 1", what)
+                        XCTAssertEqual(log.tasks.first?.plain, "Run server 1", what)
+                        XCTAssertEqual(log.tasks.first?.startedAt ?? 0, t0s, accuracy: 0.01, what)
+                        XCTAssertEqual(log.tasks.first?.answeredAt ?? 0, t0s + 120, accuracy: 0.01, what)
+                        XCTAssertEqual(log.tasks.first?.wasMoved, true, what)
+                        XCTAssertEqual(log.tasks.first?.outputFile?.hasPrefix("/tmp/x/tasks/mov1.output"), true, what)
+                        append(notice("mov1", status: "completed", at: "2026-12-13T10:30:00.000Z") + "\n", to: url)
+                        log.refresh()
+                        XCTAssertEqual(log.tasks.map(\.isRunning), [false], what)
+                    }
+                }
+            }
+        }
+    }
+
+    func testAMoveIsKnownWithoutItsCallAndATextAboutOneIsNotATask() {
+        let path = " Output is being written to: /tmp/x/tasks/mov1.output"
+        for text in words("mov1") {
+            let task = BackgroundTasks.parse(tail: answer(1, text + path, at: later)).first
+            XCTAssertEqual(task?.id, "mov1")
+            XCTAssertEqual(task?.startedAt, task?.answeredAt, "without the call only the move is known")
+            XCTAssertTrue(BackgroundTasks.parse(tail: answer(1, text, at: later)).isEmpty, "no path")
+            XCTAssertTrue(BackgroundTasks.parse(tail: answer(1, "log: " + text + path, at: later)).isEmpty, "inside another line")
+            XCTAssertTrue(BackgroundTasks.parse(tail: answer(1, text + path, at: later, ["stdout": "x"])).isEmpty, "a chat's own log has the id in a field: this is a command that printed another's log")
+            // The same words printed again after the end do not start it again.
+            let again = [waited(1), answer(1, text + path, at: later), notice("mov1", status: "completed", at: "2026-12-13T10:30:00.000Z"), waited(2, at: "2026-12-13T10:31:00.000Z"), answer(2, text + path, at: "2026-12-13T10:31:01.000Z")]
+            XCTAssertEqual(BackgroundTasks.parse(tail: transcript(again)).map(\.isRunning), [false])
+        }
+    }
+
+    func testANewlyMovedCommandHasTheGraceOfANewOne() {
+        var task = ChatBackgroundTask(id: "a", kind: .shell, startedAt: 1000)
+        task.answeredAt = 1600
+        XCTAssertTrue(BackgroundTasks.mayRun(task, chatStart: 900, hasProcess: false, now: 1610), "told ten seconds ago")
+        XCTAssertFalse(BackgroundTasks.mayRun(task, chatStart: 900, hasProcess: false, now: 1630))
+    }
+
+    func testALogIsReadOnlyWhenItWasReadToItsEnd() {
+        file { url in
+            let log = BackgroundTaskLog(path: url.path)
+            log.refresh()
+            XCTAssertFalse(log.isRead, "not there")
+            write([], to: url)
+            log.refresh()
+            XCTAssertTrue(log.isRead, "empty, and read")
+            write(start(1), to: url)
+            try! FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+            log.refresh()
+            XCTAssertFalse(log.isRead, "it may not be opened")
+            try! FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+            log.refresh()
+            XCTAssertTrue(log.isRead)
+            XCTAssertEqual(log.tasks.map(\.id), ["bsh1"])
+            let folder = BackgroundTaskLog(path: url.deletingLastPathComponent().path)
+            folder.refresh()
+            XCTAssertFalse(folder.isRead, "opened, but not to be read")
         }
     }
 }

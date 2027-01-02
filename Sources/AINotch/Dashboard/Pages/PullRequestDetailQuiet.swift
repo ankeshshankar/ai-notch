@@ -17,7 +17,7 @@ struct PullRequestDetailQuiet<Content: View>: View {
         let isBig = room.isBig, isOpen = Content.self != EmptyView.self
         let list = room.w - 2 * room.pad >= 1040 ? side : nil
         // A branch's own words need the room: a lower picture.
-        let quay = (isOpen ? room.pick(236, 176) : min(room.pick(372, 244) + room.extra * 0.7, room.h * 0.64)).rounded()
+        let quay = (isOpen ? room.pick(222, 162) : min(room.pick(358, 230) + room.extra * 0.7, room.h * 0.64)).rounded()
         let map = map(list, room, quay: quay), ground = quay + room.pick(40, 30), top = ground + 7
         BandPicture(scene: map.scene, size: map.size, hovered: hovered, words: list == nil ? "An empty quay" : PageAge.count(map.scene.parcels.count, "parcel") + " on the quay",
                     hands: BandHands(over: { hovered = $0 }, pick: actions.pick)).placed(0, DK.bar)

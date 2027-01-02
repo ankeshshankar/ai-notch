@@ -9,7 +9,7 @@ enum StubAddress {
     /// Whether this run talks to a test server: it then never reads or writes the real Keychain (`KeychainGuard`), so no
     /// real token reaches the test server.
     static var inUse: Bool { names.contains { read($0) != nil } }
-    static let names = ["CLAUDE_NOTCH_BITBUCKET_API", "CLAUDE_NOTCH_DATADOG_API", "CLAUDE_NOTCH_EAS_GRAPHQL", "CLAUDE_NOTCH_LINEAR_STUB", "CLAUDE_NOTCH_POSTHOG_STUB"]
+    static let names = ["CLAUDE_NOTCH_BITBUCKET_API", "CLAUDE_NOTCH_DATADOG_API", "CLAUDE_NOTCH_EAS_GRAPHQL", "CLAUDE_NOTCH_LINEAR_STUB", "CLAUDE_NOTCH_POSTHOG_STUB", "CLAUDE_NOTCH_CURSOR_API"]
 
     static func read(_ name: String) -> String? {
         guard let text = ProcessInfo.processInfo.environment[name], !text.isEmpty else { return nil }

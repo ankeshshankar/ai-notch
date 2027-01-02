@@ -36,6 +36,13 @@ enum DashRender {
 
     /// Draws a view in a window that stays off the screen, and saves it at twice the size.
     static func png(_ view: AnyView, size: CGSize, light: Bool, contrast: Bool = false, to path: String) -> Bool {
+        guard let data = draw(view, size: size, light: light, contrast: contrast)?.representation(using: .png, properties: [:]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return false }
+        print("rendered \(path)")
+        return true
+    }
+
+    /// The picture itself, at twice the size, once the view has had `turns` turns of the run loop to settle.
+    static func draw(_ view: AnyView, size: CGSize, light: Bool, contrast: Bool = false, turns: Int = 18) -> NSBitmapImageRep? {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -30000, y: -30000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -44,13 +51,11 @@ enum DashRender {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(DK.window).environment(\._colorSchemeContrast, contrast ? .increased : .standard))
         host.frame = CGRect(origin: .zero, size: size)
         window.contentView = host
-        for _ in 0..<18 { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return false }
+        for _ in 0..<turns { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
         rep.size = size
         host.cacheDisplay(in: host.bounds, to: rep)
-        guard let data = rep.representation(using: .png, properties: [:]), (try? data.write(to: URL(fileURLWithPath: path))) != nil else { return false }
-        print("rendered \(path)")
-        return true
+        return rep
     }
 }
 
