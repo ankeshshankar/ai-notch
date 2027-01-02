@@ -56,7 +56,14 @@ enum DashCardsPicture {
                             DeployReport(service: "acme-worker", at: now, note: "no version tag on its traces")]
         snapshot.watchdog = [WatchdogStory(id: "w1", title: "Latency is higher on POST /bookings", service: "acme-api", at: now - 1900)]
         let prod = ProdStore(made: snapshot, snoozedFrom: nil, known: nil, now: now)
-        func wave(_ base: Double, _ size: Double, _ last: Double) -> [Double] { (0..<96).map { base + size * sin(Double($0) / 6) + size * 0.4 * sin(Double($0) / 2.3) } + [last] }
+        func wave(_ base: Double, _ size: Double, _ last: Double) -> [Double] { 
+            var out: [Double] = []
+            for i in 0..<96 {
+                let t = Double(i), slow: Double = size * sin(t / 6), fast: Double = size * 0.4 * sin(t / 2.3)
+                out.append(base + slow + fast)
+            }
+            return out + [last]
+        }
         prod.page.take(ProdPageData(range: prod.page.range, series: [ProdSeries(label: "errors", unit: "%", amber: 1, values: wave(0.3, 0.1, 0.4)), ProdSeries(label: "p95", unit: "ms", amber: 500, values: wave(380, 60, 640)),
                                                                      ProdSeries(label: "requests", unit: "/s", values: wave(110, 30, 128)), ProdSeries(label: "queue age", unit: "s", note: "needs timeseries_query")]))
         return prod

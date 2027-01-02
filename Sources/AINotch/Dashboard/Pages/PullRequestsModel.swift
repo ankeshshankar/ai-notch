@@ -144,7 +144,11 @@ struct PullRequestsData: Equatable {
                          stale > 0 ? "\(stale) with tests that failed over 7 days ago" : nil, red > 0 ? "\(red) with failed tests you hid" : nil, done.isEmpty ? nil : "\(done.count) you approved"].compactMap { $0 }
             let rows = move.map { pr -> Row in
                 let held = pr.isDraft ? "Your draft" : !pr.changesRequestedBy.isEmpty ? "Changes asked by \(names(pr.changesRequestedBy))" : nil
-                let why = old[pr.id].map { "Tests failed \(PageAge.ago(i.now - $0))" + (held.map { ", " + $0.prefix(1).lowercased() + $0.dropFirst() } ?? "") } ?? held ?? (pr.build?.state == .failed ? "Tests failed, hidden by you" : "Ready to merge")
+                let why: String
+                if let since = old[pr.id] {
+                    let more: String = held.map { ", \($0.prefix(1).lowercased())\($0.dropFirst())" } ?? ""
+                    why = "Tests failed \(PageAge.ago(i.now - since))" + more
+                } else if let held { why = held } else { why = pr.build?.state == .failed ? "Tests failed, hidden by you" : "Ready to merge" }
                 return row(pr, why: why + comments(pr), status: approved(pr), now: i.now)
             } + done.map { row($0, why: "You approved it. By \($0.author.name)" + comments($0), status: approved($0), now: i.now) }
             let title = done.isEmpty ? "\(move.count) of yours to move" : move.isEmpty ? "\(done.count) you approved" : "\(rows.count) more pull requests"
